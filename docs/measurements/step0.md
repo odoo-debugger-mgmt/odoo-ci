@@ -68,3 +68,19 @@ Repo measured: psae-aimshee (18.0) at the sources of psxrunbot build 789451/7894
 - **sharjah at_install builds** (PR #116 790473 / PR #115 790467): 211 / 186 modules, 24 client modules passed to `-i`, `0 failed, 26 error(s) of 2326` / `1 failed, 14 error(s) of 2298`, 11.5 / 10 min. 12 failing classes are shared (`hr_work_entry_holidays`, `planning_holidays`, `planning_contract`, `hr_holidays_contract_gantt`), all `IndexError: string index out of range`, from `sharjah_hr_holidays/models/hr_employee.py:25`. PR #116 adds 12 more in the payroll stack (same error; in scope only on staging). PR #115 adds 1 of its own (Task 0.4).
 - **sharjah PR #116 / #115 post_install** (18.0, odoo `8c0aa46c49ab`, enterprise `2d2f00c18e60` trees): 211 / 186 modules, `40 failed, 52 error(s) of 3306` / `36 failed, 28 error(s) of 3264`, **119 / 116 min**. Failures by test are analysed in Task 0.4. Time by module (PR #116): website 1961 s, web 1613 s, account 808 s, account_reports 370 s, website_slides 313 s; total 7092 s. By class: web:WebSuite 1000 s (test_unit_desktop 997 s), website:TestUi 827 s, website:TestSnippets 632 s, web:MobileWebSuite 459 s.
 - Timing caveat: tests that freeze the clock (freezegun) log fake timestamps (2020-12-01 …), so the gaps between `Starting …` lines are only rough. Task 0.3 uses Odoo's own per-test stats report instead.
+
+## Template install
+Local run, 2026-10-02, at runbot's exact sources (`git archive` of odoo `2bce6a999c4e`, enterprise `cbe7b36fe9d`, psae-aimshee `8053638`; tree hashes verified equal to runbot's), venv-18.0 (Python 3.12.3), 12 cores / 30 GB:
+- `-i <5 client modules>` without tests: **149 s**, 204 MB max RSS, exit 0.
+- **119 modules installed**, the same as runbot. DB 65 MB, filestore 12 MB, 0 ERROR lines.
+- Cloning the template (`createdb -T`): **0.9 s**.
+
+## at_install build
+Runbot's at_install command replayed on a fresh DB (`-i <5 modules> --test-enable --test-tags "-post_install,<3 exclusions>"`):
+- **571 s** (runbot: 8 min). Task 6–9 integration tests ran on the same machine during part of it, so the time is a little high.
+- `16 failed, 1 error(s) of 2279 tests` (runbot: `2 failed, 0 error(s) of 2279 tests`): the same test count, and runbot's 2 failures are reproduced (`sale_purchase_stock` `TestSalePurchaseStockFlow.test_cancel_so_with_draft_po` / `test_mto_cancel_reset_to_quotation_and_update`).
+- The 15 extra failures are all **environment differences**, not code:
+  - 11 `phonenumbers` tests (`TestPhonenumbers*`, `TestPhonenumbersBlacklist`): the `phonenumbers` package is **not installed in venv-18.0**; runbot's image has it.
+  - 1 `base` `TestQWebBasic.test_render_barcode`: `No module named 'rlPyCairo'` / `'_rl_renderPM'`, a reportlab rendering backend missing from the venv.
+  - 2 `TestConfigManager` (`test_01_default_config`, `test_03_save_default_options`): the default `screenshots` path follows `$TMPDIR`, which the measurement sandbox sets (`/tmp/claude-10000/odoo_tests` vs `/tmp/odoo_tests`). This is an artifact of the measurement environment; a normal shell does not set `TMPDIR`.
+- Finding: a dev venv that lacks packages from Odoo's `requirements.txt` produces "failures" runbot never shows. odoo-ci should check the project venv against Odoo's requirements and warn before a run. Candidate for Phase 5; not in this plan.
