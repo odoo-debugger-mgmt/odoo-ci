@@ -1,0 +1,83 @@
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from odoo_ci.config import PostgresConfig
+from odoo_ci.odoo_cmd import OdooEnv
+from odoo_ci.worker import run_odoo, tail_lines
+
+FAKE_BOOTSTRAP = r'''
+import argparse, json, sys, time
+parser = argparse.ArgumentParser()
+parser.add_argument("--odoo-src")
+parser.add_argument("--events")
+ns, rest = parser.parse_known_args()
+with open(ns.events, "a") as f:
+    def emit(**e):
+        f.write(json.dumps(e) + "\n"); f.flush()
+    emit(event="start", test="t1")
+    emit(event="result", test="t1", status="pass")
+    emit(event="start", test="t2")
+    f.write('{"event": "result", "test": "t2", '); f.flush()
+    time.sleep(0.5)
+    f.write('"status": "fail"}\n'); f.flush()
+    if "--hang" in rest:
+        emit(event="start", test="t3")
+        time.sleep(600)
+    emit(event="exit", code=3)
+sys.exit(3)
+'''
+
+
+@pytest.fixture
+def fake(tmp_path):
+    path = tmp_path / "fake_bootstrap.py"
+    path.write_text(FAKE_BOOTSTRAP)
+    return path
+
+
+def env(tmp_path):
+    return OdooEnv(python=Path(sys.executable), odoo_src=tmp_path, addons_path=[], data_dir=tmp_path,
+                   pg=PostgresConfig(), version="18.0", demo=None)
+
+
+def run(tmp_path, fake, args, **kw):
+    seen = []
+    kw.setdefault("cancel", threading.Event())
+    kw.setdefault("timeout", 30)
+    result = run_odoo(env(tmp_path), args, tmp_path / "events", on_event=seen.append,
+                      stdout=tmp_path / "out", bootstrap=fake, **kw)
+    return result, seen
+
+
+def test_streams_events_including_lines_written_in_two_chunks(tmp_path, fake):
+    result, seen = run(tmp_path, fake, [])
+    assert result.returncode == 3 and not result.timed_out and not result.cancelled
+    assert result.unfinished == []
+    assert [(e["event"], e.get("test"), e.get("status")) for e in seen] == [
+        ("start", "t1", None), ("result", "t1", "pass"), ("start", "t2", None),
+        ("result", "t2", "fail"), ("exit", None, None)]
+
+
+def test_timeout_kills_the_process_and_reports_the_unfinished_test(tmp_path, fake):
+    t0 = time.monotonic()
+    result, _ = run(tmp_path, fake, ["--hang"], timeout=2)
+    assert result.timed_out and result.unfinished == ["t3"]
+    assert time.monotonic() - t0 < 20
+
+
+def test_cancel_kills_the_process(tmp_path, fake):
+    cancel = threading.Event()
+    threading.Timer(1.5, cancel.set).start()
+    result, _ = run(tmp_path, fake, ["--hang"], cancel=cancel, timeout=60)
+    assert result.cancelled and result.unfinished == ["t3"]
+
+
+def test_tail_lines(tmp_path):
+    path = tmp_path / "log"
+    path.write_text("\n".join(str(i) for i in range(100)))
+    assert tail_lines(path, 3) == "97\n98\n99"
+    assert tail_lines(tmp_path / "missing", 3) == ""
