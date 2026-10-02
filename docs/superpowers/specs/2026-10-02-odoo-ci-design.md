@@ -211,16 +211,26 @@ results compare directly (changed from al-gheena-pharma once the user supplied t
    builds against. Verify per version (16–19) that post_install tests run on an existing
    DB with `--test-tags` and no `-u`.
 
-Already known from the post-install log of build 789454 (psae-aimshee, 2026-10-01):
-- Post-install is a separate step on the installed DB: `--test-tags "-at_install,<exclusions>"`,
-  no `-i`/`-u`. Without `-at_install`, Odoo 16–19 also run at_install tests on an existing DB.
-- Runbot excludes known-broken tests per version with `-` tags (three for 18.0).
+Already known from runbot logs (psae-aimshee builds 789451/789454, sharjah-government
+790471/790477, alan-technology 788595; 2026-10-01/02):
+- Runbot splits a client branch into separate builds, each with its own DB. An **at_install**
+  build: fresh DB with demo data, `-i <client modules> --test-tags "-post_install,<exclusions>"`;
+  the at_install tests of the whole closure run in install order (aimshee: 2280 tests, 8 min).
+  A **post_install** build: installed DB, `--test-tags "-at_install,<exclusions>"`, no `-i`/`-u`.
+  Without `-at_install`, Odoo 16–19 also run at_install tests on an existing DB.
+- Client code can break a *standard* module's at_install test when it loads before that module
+  (aimshee: `sale_purchase_stock`), so a full run must reproduce the at_install build.
+- An install failure leaves later builds testing a half-installed DB (alan: 157 errors in `base`).
+- Runbot excludes known-broken tests per version with `-` tags (three for 18.0, none for 19.0).
 - Sources are mounted by git tree hash; odoo/enterprise were the branch heads of the build day.
-- 3320 tests, 82 min in one process. `web` alone takes 1492 s (its JS suite
-  `WebSuite.test_unit_desktop` takes 924 s), so whole-module sharding cannot finish a full run
-  in under ~25 min. Shards must go down to class/method (§7).
-- The PR's own failure came from a generic `base` view test, not from its module's tests. The
-  other 90 failures trace to untouched client modules (baseline candidates).
+  Staging is also built against Odoo master; that is out of scope here.
+- post_install is slow and lopsided: aimshee 3320 tests in 82 min (`web` 1492 s), sharjah
+  ~3300 tests in ~2 h (`website` 1961 s, `web` 1613 s). Whole-module shards cannot beat the
+  heaviest module; shards must go down to class/method (§7), floor ≈ `web:WebSuite.test_unit_desktop`
+  (924–997 s).
+- Failures caused by a PR often come from generic tests outside its modules: `base` view and
+  neutralize checks, the `web` JS suites, tours of the module whose views it changes. Most
+  other failures are baseline (61 of 64/92 sharjah failures appear on two different branches).
 
 Outcome decides: if (3) catches most real failures, build selection as designed; if not,
 ship phases 1–2 and treat selection as optional.
