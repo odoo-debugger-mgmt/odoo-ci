@@ -1,0 +1,116 @@
+from pathlib import Path
+
+import pytest
+
+from odoo_ci.errors import ScopeError
+from odoo_ci.manifest import module_containers, read_manifest, scan_addons
+from odoo_ci.scope import client_modules, compute_scope, dependents
+
+
+def mod(root: Path, name: str, **manifest) -> Path:
+    d = root / name
+    d.mkdir(parents=True)
+    data = {"name": name, "version": "1.0"}
+    data.update(manifest)
+    (d / "__manifest__.py").write_text(repr(data))
+    return d
+
+
+@pytest.fixture
+def std(tmp_path):
+    root = tmp_path / "std"
+    mod(root, "base", depends=[])
+    mod(root, "product", depends=["base"])
+    mod(root, "stock", depends=["product"])
+    mod(root, "sale", depends=["product"])
+    return root
+
+
+def test_scope_is_dependency_closure_plus_base(tmp_path, std):
+    client = tmp_path / "client"
+    mod(client, "acme_stock", depends=["stock"])
+    index = scan_addons([client, std])
+    assert compute_scope(["acme_stock"], index) == ["acme_stock", "base", "product", "stock"]
+
+
+def test_auto_install_true_needs_all_depends(tmp_path, std):
+    mod(std, "sale_stock", depends=["sale", "stock"], auto_install=True)
+    client = tmp_path / "client"
+    mod(client, "both", depends=["sale", "stock"])
+    mod(client, "only_stock", depends=["stock"])
+    index = scan_addons([client, std])
+    assert "sale_stock" in compute_scope(["both"], index)
+    assert "sale_stock" not in compute_scope(["only_stock"], index)
+
+
+def test_auto_install_list_triggers_on_subset_and_pulls_its_depends(tmp_path, std):
+    mod(std, "stock_bridge", depends=["stock", "sale"], auto_install=["stock"])
+    client = tmp_path / "client"
+    mod(client, "acme", depends=["stock"])
+    scope = compute_scope(["acme"], scan_addons([client, std]))
+    assert "stock_bridge" in scope and "sale" in scope
+
+
+def test_missing_dependency_names_the_chain(tmp_path, std):
+    client = tmp_path / "client"
+    mod(client, "acme", depends=["ghost"])
+    with pytest.raises(ScopeError, match="'ghost'.*acme -> ghost"):
+        compute_scope(["acme"], scan_addons([client, std]))
+
+
+def test_not_installable_dependency_is_an_error(tmp_path, std):
+    mod(std, "old", depends=["base"], installable=False)
+    client = tmp_path / "client"
+    mod(client, "acme", depends=["old"])
+    with pytest.raises(ScopeError, match="'old'"):
+        compute_scope(["acme"], scan_addons([client, std]))
+
+
+def test_first_addons_dir_wins(tmp_path, std):
+    client = tmp_path / "client"
+    mod(client, "sale", depends=["base"])
+    assert scan_addons([client, std])["sale"].path == client / "sale"
+
+
+def test_module_without_depends_depends_on_base(tmp_path, std):
+    client = tmp_path / "client"
+    mod(client, "bare")
+    assert scan_addons([client, std])["bare"].depends == ("base",)
+
+
+def test_client_modules_lists_installable_root_modules(tmp_path):
+    client = tmp_path / "client"
+    mod(client, "a")
+    mod(client, "b", installable=False)
+    (client / "docs").mkdir()
+    mod(client / "psae-internal", "inner")
+    assert client_modules(client) == ["a"]
+    assert client_modules(client, modules=("x", "y"), exclude=("y",)) == ["x"]
+    assert client_modules(client, exclude=("a",)) == []
+
+
+def test_module_containers_finds_dirs_holding_modules(tmp_path):
+    client = tmp_path / "client"
+    mod(client, "a")
+    mod(client / "psae-internal", "inner")
+    (client / "empty-submodule").mkdir()
+    (client / ".git").mkdir()
+    assert module_containers(client) == [client / "psae-internal"]
+
+
+def test_dependents_include_changed_and_transitive_users(tmp_path, std):
+    client = tmp_path / "client"
+    mod(client, "a", depends=["stock"])
+    mod(client, "b", depends=["a"])
+    mod(client, "c", depends=["sale"])
+    index = scan_addons([client, std])
+    assert dependents({"a"}, ["a", "b", "c"], index) == {"a", "b"}
+    assert dependents({"product"}, ["a", "b", "c"], index) == {"a", "b", "c"}
+
+
+def test_bad_manifest_raises_scope_error(tmp_path):
+    d = tmp_path / "broken"
+    d.mkdir()
+    (d / "__manifest__.py").write_text("{'name': ")
+    with pytest.raises(ScopeError, match="cannot parse"):
+        read_manifest(d / "__manifest__.py")

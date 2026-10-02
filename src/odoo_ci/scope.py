@@ -1,0 +1,71 @@
+"""Which modules a project installs (its scope) and which modules depend on others."""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from pathlib import Path
+
+from .errors import ScopeError
+from .manifest import ModuleInfo, is_module, module_info
+
+
+def client_modules(tree: Path, modules: tuple[str, ...] | None = None,
+                   exclude: tuple[str, ...] = ()) -> list[str]:
+    """Modules runbot installs for this repo: installable modules at the repo root by default."""
+    if modules is not None:
+        names = list(modules)
+    else:
+        names = [d.name for d in sorted(tree.iterdir())
+                 if d.is_dir() and is_module(d) and module_info(d).installable]
+    return [n for n in names if n not in exclude]
+
+
+def compute_scope(roots: Iterable[str], index: dict[str, ModuleInfo]) -> list[str]:
+    """Dependency closure of `roots` plus every auto_install module it triggers."""
+    scope: set[str] = set()
+
+    def add(name: str, chain: list[str]) -> None:
+        if name in scope:
+            return
+        info = index.get(name)
+        if info is None or not info.installable:
+            raise ScopeError(f"module {name!r} (required by {' -> '.join(chain)}) "
+                             "is not available or not installable")
+        scope.add(name)
+        for dep in info.depends:
+            add(dep, [*chain, dep])
+
+    for root in ["base", *roots]:
+        add(root, [root])
+
+    changed = True
+    while changed:
+        changed = False
+        for name, info in sorted(index.items()):
+            if name in scope or not info.installable or not info.auto_install:
+                continue
+            trigger = set(info.depends) if info.auto_install is True else set(info.auto_install)
+            if trigger <= scope:
+                add(name, [name])
+                changed = True
+    return sorted(scope)
+
+
+def dependents(changed: set[str], candidates: Iterable[str],
+               index: dict[str, ModuleInfo]) -> set[str]:
+    """Candidates that are in `changed` or depend on one of them, directly or not."""
+    memo: dict[str, bool] = {}
+
+    def hits(name: str, seen: frozenset[str]) -> bool:
+        if name in memo:
+            return memo[name]
+        if name in changed:
+            memo[name] = True
+            return True
+        info = index.get(name)
+        if info is None or name in seen:
+            return False
+        result = any(hits(dep, seen | {name}) for dep in info.depends)
+        memo[name] = result
+        return result
+
+    return {c for c in candidates if hits(c, frozenset())}
