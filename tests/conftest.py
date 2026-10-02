@@ -21,3 +21,24 @@ def pytest_collection_modifyitems(config, items):
 @pytest.fixture
 def fixtures_dir() -> Path:
     return Path(__file__).parent / "fixtures"
+
+
+from odoo_ci.config import SourceRepo, VersionConfig  # noqa: E402
+from tests.helpers import build_client_repo, make_config  # noqa: E402
+
+
+@pytest.fixture(scope="session")
+def odoo_cfg():
+    """Config for tests against a real Odoo checkout (only used by `odoo`-marked tests)."""
+    odoo = Path(os.environ["ODOOCI_TEST_ODOO"])
+    venv = Path(os.environ["ODOOCI_TEST_VENV"])
+    version = os.environ.get("ODOOCI_TEST_VERSION", "18.0")
+    data = Path(os.environ.get("ODOOCI_TEST_DATA", "~/.cache/odoo-ci-tests")).expanduser()
+    source = SourceRepo("odoo", odoo, f"origin/{version}")
+    return make_config(data, {version: VersionConfig(version, venv, {"odoo": source})},
+                       workers=2, max_templates=3, run_timeout=1800)
+
+
+@pytest.fixture
+def client_repo(tmp_path, fixtures_dir, odoo_cfg):
+    return build_client_repo(tmp_path, fixtures_dir, next(iter(odoo_cfg.versions)))

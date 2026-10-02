@@ -64,3 +64,15 @@ def make_config(data_dir: Path, versions: dict[str, VersionConfig] | None = None
     )
     values.update(overrides)
     return Config(**values)
+
+
+def build_client_repo(tmp: Path, fixtures_dir: Path, version: str) -> Path:
+    """A client repo holding the fixture modules, with origin/staging at HEAD."""
+    files = {}
+    addons = fixtures_dir / "addons"
+    for path in addons.rglob("*"):
+        if path.is_file() and "__pycache__" not in path.parts:
+            files[str(path.relative_to(addons))] = path.read_text()
+    repo = make_repo(tmp / "psae-fixture", files, branch=f"{version}-fixture")
+    add_origin(repo, tmp / "psae-fixture-origin.git", ["staging"])
+    return repo

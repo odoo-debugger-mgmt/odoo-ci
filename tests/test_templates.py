@@ -1,0 +1,131 @@
+import dataclasses
+import shutil
+import threading
+import time
+
+import pytest
+
+from odoo_ci.config import PostgresConfig
+from odoo_ci.errors import TemplateError
+from odoo_ci.gitutil import content_key, merge_base
+from odoo_ci.manifest import scan_addons
+from odoo_ci.odoo_cmd import build_odoo_env
+from odoo_ci.pgdb import PgAdmin
+from odoo_ci.project import resolve_project
+from odoo_ci.scope import client_modules, compute_scope
+from odoo_ci.sources import SourceManager
+from odoo_ci.store import Store
+from odoo_ci.templates import TemplateManager, template_key
+from tests.helpers import make_config
+
+
+def test_template_key_is_stable_and_sensitive():
+    base = dict(version="18.0", shas={"odoo": "a", "enterprise": "b"}, content_key="c",
+                scope=["base", "sale"], demo=None)
+    key = template_key(**base)
+    assert key == template_key(**{**base, "scope": ["sale", "base"],
+                                  "shas": {"enterprise": "b", "odoo": "a"}})
+    for change in ({"shas": {"odoo": "z", "enterprise": "b"}}, {"content_key": "d"},
+                   {"scope": ["base"]}, {"demo": False}, {"version": "17.0"}):
+        assert template_key(**{**base, **change}) != key
+
+
+class FakeSources:
+    def __init__(self):
+        self.kept = None
+
+    def gc(self, keep):
+        self.kept = keep
+        return []
+
+
+@pytest.mark.pg
+def test_gc_keeps_most_recently_used_templates(tmp_path):
+    cfg = make_config(tmp_path / "data", max_templates=2)
+    store = Store(tmp_path / "s.sqlite")
+    pg = PgAdmin(PostgresConfig(), cfg.data_dir / "odoo")
+    sources = FakeSources()
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    names = [f"odooci_tpl_gctest{i}" for i in range(4)]
+    try:
+        for i, name in enumerate(names):
+            pg.create_empty(name)
+            store.put_template(f"gctest{i}", name, pid, "ready", installed=["base"],
+                               snapshot={"odoo": f"/src/odoo@{i}"}, tree=f"/trees/t@{i}")
+            time.sleep(0.01)
+        for i in (3, 1):  # most recent last
+            store.touch_template(f"gctest{i}")
+            time.sleep(0.01)
+
+        dropped = TemplateManager(cfg, store, pg, sources).gc()
+
+        assert sorted(dropped) == [names[0], names[2]]
+        assert pg.exists(names[1]) and pg.exists(names[3]) and not pg.exists(names[0])
+        assert {t["key"] for t in store.list_templates()} == {"gctest1", "gctest3"}
+        assert {str(p) for p in sources.kept} == {"/src/odoo@1", "/src/odoo@3", "/trees/t@1", "/trees/t@3"}
+    finally:
+        for name in names:
+            pg.drop(name)
+
+
+def prepare(odoo_cfg, repo, tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pg = PgAdmin(odoo_cfg.postgres, odoo_cfg.data_dir / "odoo")
+    sources = SourceManager(odoo_cfg)
+    project = resolve_project(repo, odoo_cfg)
+    snapshot = sources.current(project.version)
+    base = merge_base(repo, "HEAD", project.base_ref)
+    tree, _ = sources.export_client_tree(project, base)
+    env = build_odoo_env(odoo_cfg, project, snapshot, tree)
+    roots = client_modules(tree)
+    kwargs = dict(project_id=store.upsert_project(repo, repo.name, project.version), env=env,
+                  snapshot=snapshot, content_key=content_key(repo, base), tree=tree, roots=roots,
+                  scope=compute_scope(roots, scan_addons(env.scan_dirs())), logdir=tmp_path,
+                  cancel=threading.Event())
+    return TemplateManager(odoo_cfg, store, pg, sources), store, pg, kwargs
+
+
+@pytest.mark.odoo
+@pytest.mark.pg
+def test_template_is_built_once_then_reused(odoo_cfg, client_repo, tmp_path):
+    tm, store, pg, kwargs = prepare(odoo_cfg, client_repo, tmp_path)
+    first = tm.ensure(**kwargs)
+    try:
+        assert pg.exists(first.dbname)
+        assert {"base", "odooci_fixture", "odooci_fixture_two"} <= set(first.installed)
+        created = store.get_template(first.key)["created_at"]
+
+        second = tm.ensure(**kwargs)
+
+        assert second.dbname == first.dbname
+        assert store.get_template(first.key)["created_at"] == created
+        assert pg.list("odooci_tmp_") == []
+    finally:
+        pg.drop(first.dbname)
+        store.delete_template(first.key)
+
+
+@pytest.mark.odoo
+@pytest.mark.pg
+def test_failed_install_raises_and_leaves_no_database(odoo_cfg, client_repo, tmp_path):
+    tm, store, pg, kwargs = prepare(odoo_cfg, client_repo, tmp_path)
+    broken_tree = tmp_path / "broken-tree"
+    shutil.copytree(kwargs["tree"], broken_tree)
+    module = broken_tree / "odooci_broken"
+    module.mkdir()
+    (module / "__init__.py").write_text("")
+    (module / "__manifest__.py").write_text(repr({
+        "name": "broken", "version": "1.0", "depends": ["base"], "data": ["data.xml"],
+        "license": "LGPL-3"}))
+    (module / "data.xml").write_text(
+        "<odoo><record id='x' model='res.partner'>"
+        "<field name='no_such_field'>1</field></record></odoo>")
+    env = dataclasses.replace(kwargs["env"], addons_path=[broken_tree, *kwargs["env"].addons_path[1:]])
+    kwargs.update(env=env, tree=broken_tree, roots=["odooci_broken"], scope=["base", "odooci_broken"],
+                  content_key="broken")
+
+    with pytest.raises(TemplateError, match="odooci_broken"):
+        tm.ensure(**kwargs)
+
+    assert pg.list("odooci_tmp_") == []
+    assert [t["status"] for t in store.list_templates()] == ["failed"]
