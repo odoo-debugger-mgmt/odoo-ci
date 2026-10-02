@@ -1,0 +1,37 @@
+"""Exception hierarchy. Every OdooCiError message is shown to users and agents as-is."""
+
+
+class OdooCiError(Exception):
+    """Base class for expected, user-facing errors."""
+
+
+class ConfigError(OdooCiError):
+    pass
+
+
+class ProjectError(OdooCiError):
+    pass
+
+
+class ScopeError(OdooCiError):
+    pass
+
+
+class SourceError(OdooCiError):
+    pass
+
+
+class GitError(OdooCiError):
+    pass
+
+
+class TemplateError(OdooCiError):
+    pass
+
+
+class RunError(OdooCiError):
+    pass
+
+
+class RunCancelled(Exception):
+    """Raised inside a run when its cancel event is set."""

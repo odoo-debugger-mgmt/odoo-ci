@@ -1,0 +1,35 @@
+[project]
+name = "odoo-ci"
+version = "0.1.0"
+description = "Local, change-aware runbot for Odoo PS client repos"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "httpx>=0.27",
+    "typer>=0.12",
+    "psycopg[binary]>=3.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+odoo-ci = "odoo_ci.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/odoo_ci"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "pg: needs a local PostgreSQL where the current user can create databases",
+    "odoo: needs a real Odoo checkout + venv (ODOOCI_TEST_ODOO, ODOOCI_TEST_VENV)",
+]
+
+[tool.ruff]
+line-length = 100
