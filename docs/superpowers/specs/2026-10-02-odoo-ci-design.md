@@ -199,16 +199,28 @@ marked `aborted`, interrupted background jobs requeued.
 
 ## Step 0 — measure before building (1–2 days, plain odoo-bin, no tool code)
 
-On `psae-al-gheena-pharma` (18.0):
+On `psae-aimshee` (18.0), at the exact sources of a real runbot build, so local and runbot
+results compare directly (changed from al-gheena-pharma once the user supplied that build's log):
 1. Time installing its scope from scratch (= template rebuild cost).
 2. Time the full suite with 1 worker vs 4–5 parallel workers on cloned DBs
-   (= background full run cost).
-3. Replay 2–3 past PRs that went red on runbot: would the static rules have selected the
-   tests that failed?
+   (= background full run cost), plus time per module / class / test (top 10).
+3. Replay past PRs that went red on runbot (aimshee#28, sharjah-government#115/#116,
+   alan-technology-llc#44): would the static rules have selected the tests that failed?
 4. With a real psxrunbot build log, confirm: module list (closure + auto_install), demo
    data on/off, test tags, at_install vs post_install handling, which Odoo commit runbot
    builds against. Verify per version (16–19) that post_install tests run on an existing
    DB with `--test-tags` and no `-u`.
+
+Already known from the post-install log of build 789454 (psae-aimshee, 2026-10-01):
+- Post-install is a separate step on the installed DB: `--test-tags "-at_install,<exclusions>"`,
+  no `-i`/`-u`. Without `-at_install`, Odoo 16–19 also run at_install tests on an existing DB.
+- Runbot excludes known-broken tests per version with `-` tags (three for 18.0).
+- Sources are mounted by git tree hash; odoo/enterprise were the branch heads of the build day.
+- 3320 tests, 82 min in one process. `web` alone takes 1492 s (its JS suite
+  `WebSuite.test_unit_desktop` takes 924 s), so whole-module sharding cannot finish a full run
+  in under ~25 min. Shards must go down to class/method (§7).
+- The PR's own failure came from a generic `base` view test, not from its module's tests. The
+  other 90 failures trace to untouched client modules (baseline candidates).
 
 Outcome decides: if (3) catches most real failures, build selection as designed; if not,
 ship phases 1–2 and treat selection as optional.

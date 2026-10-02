@@ -61,7 +61,7 @@ odoo-ci/
     worker.py                    # spawn one Odoo process, stream events
     templates.py                 # template DB build/reuse/GC
     testspec.py                  # test-tag specs, changed-module mapping
-    sharding.py                  # LPT sharding across workers (Task 12)
+    sharding.py                  # LPT sharding across workers (Task 12), class/method split (Task 12b)
     runner.py                    # executes one run end to end
     client.py                    # HTTP client + daemon autostart
     cli.py                       # Typer CLI
@@ -84,39 +84,118 @@ odoo-ci/
 
 No product code. Results go in `docs/measurements/step0.md`. **Stop after Task 0.5 and get the user's go-ahead** before Task 1: the runbot facts can change the design (e.g. which modules runbot installs).
 
+**Measured repo: psae-aimshee rather than al-gheena-pharma.** This differs from the spec. The user supplied a real runbot log for psae-aimshee (Task 0.1). That lets Tasks 0.2–0.3 rebuild **the exact sources of that runbot build** and compare result against result. Runbot names its source folders by **git tree hash**, not commit hash. The three tree hashes in the log resolve to these commits:
+
+| repo | runbot folder (tree) | commit |
+|---|---|---|
+| psae-aimshee | `6d233525726b` | `8053638` (head of PR #28, `18.0-6527157-manual-vat-ahmn`) |
+| odoo 18.0 | `02024715d946` | `2bce6a999c4e` (2026-10-01 08:09 UTC, same day as the build) |
+| enterprise 18.0 | `f9deaad59ee6` | `cbe7b36fe9d` (2026-09-30) |
+
+The local `odoo-18.0` / `enterprise-18.0` checkouts are at 2026-09-15, two weeks behind. Step 0 therefore exports the runbot commits with `git archive` into `$M0/src` and never checks anything out. That is also how the product will work (Task 4).
+
 Shared shell variables for Tasks 0.2–0.3 (paste into the shell first):
 
 ```bash
-export ODOO=/home/odoo/odoo-dev/odoo-18.0
-export ENT=/home/odoo/odoo-dev/enterprise-18.0
-export PY=/home/odoo/odoo-dev/venv-18.0/bin/python
-export REPO=/home/odoo/Dev/custom/psae-al-gheena-pharma
-export MODS=change_effective_date_app,psae_products_limit_visibility,psae_record_rules,psae_restrict_warehouse_invoice
 export M0=$HOME/.cache/odoo-ci-step0
-mkdir -p $M0
+mkdir -p $M0/src
+export PY=/home/odoo/odoo-dev/venv-18.0/bin/python
+export MODS=aimshee_gold_lot_costing,psae_barcode_tags,psae_gold_exchange,psae_gold_invoice_vat,psae_tiered_loyalty
+export ODOO=$M0/src/odoo ENT=$M0/src/enterprise REPO=$M0/src/psae-aimshee
+export EXCL='-.test_unit_desktop[@html_editor/toolbar/should not close cropper while loading media],-.test_unit_mobile[@html_editor/toolbar/should not close cropper while loading media],-/stock/tests/test_report_tours.py:TestStockReportTour.test_context_from_warehouse_filter'
+# once: export the runbot's exact sources (read-only git commands; developer checkouts untouched)
+for spec in "odoo:/home/odoo/odoo-dev/odoo-18.0:2bce6a999c4e" "enterprise:/home/odoo/odoo-dev/enterprise-18.0:cbe7b36fe9d" "psae-aimshee:/home/odoo/Dev/custom/psae-aimshee:8053638"; do
+  IFS=: read name src rev <<< "$spec"
+  [ -d $M0/src/$name ] || { mkdir -p $M0/src/$name && git -C $src archive $rev | tar -x -C $M0/src/$name; }
+  echo "$name $(git -C $src rev-parse $rev^{tree} | cut -c1-12)"   # must print the runbot folder hash above
+done
 ```
+
+If a commit is missing locally, run `git -C <src> fetch origin` first (a fetch is allowed; it does not touch the working tree).
 
 ### Task 0.1: Runbot facts from a real build log
 
 **Files:**
 - Create: `docs/measurements/step0.md`
 
-- [ ] **Step 1: Ask the user for one psxrunbot build log** of an 18.0 client branch (ideally al-gheena-pharma; red is better than green) and the build's page/URL. Save the log to `$M0/runbot-build.log`.
-
-- [ ] **Step 2: Extract the facts** and write them into `docs/measurements/step0.md` under `## Runbot facts`:
+- [ ] **Step 1: Collect the logs.** The user supplied the **post-install** step log of psxrunbot build 789454 (psae-aimshee, branch of PR odoo-ps/psae-aimshee#28, Odoo 18.0, 2026-10-01): `/home/odoo/Dev/claude-session-recovery/psxrunbot-post-install-2026-10-01.log`. It is 57 646 lines (11 MB): grep it, never open it whole. Ask the user for the **install** step log of the same build. It holds the `-i` module list, the demo-data flag and the at_install tests.
 
 ```bash
-grep -m5 -E "odoo-bin|odoo/odoo-bin|--test-tags|--test-enable|-i |--init" $M0/runbot-build.log
-grep -m3 -iE "without.demo|with.demo|demo" $M0/runbot-build.log
-grep -E "Loading module|module .* loaded|modules loaded" $M0/runbot-build.log | tail -3
-grep -cE " (ERROR|CRITICAL) " $M0/runbot-build.log
-grep -E "(FAIL|ERROR): " $M0/runbot-build.log | head -20
-grep -m3 -E "commit|revision|[0-9a-f]{12}" $M0/runbot-build.log
+cp /home/odoo/Dev/claude-session-recovery/psxrunbot-post-install-2026-10-01.log $M0/runbot-postinstall.log
+# after the user provides it:
+cp <install step log> $M0/runbot-install.log
 ```
 
-Record, one line each: exact command line (modules passed to `-i`, `--test-tags`), demo data on/off, number of installed modules, whether psae-internal modules are installed, which Odoo/enterprise commit was used (and whether it is the branch head at build time), whether at_install tests run during install (look for `at_install` test lines interleaved with `Loading module`), total failures/errors, and whether non-test ERROR lines make the build red.
+- [ ] **Step 2: Record the post-install facts.** These were already extracted from the post-install log (2026-10-02). Write them into `docs/measurements/step0.md` as they are:
 
-- [ ] **Step 3: Commit**
+```markdown
+## Runbot facts
+
+### Post-install step — build 789454 (psae-aimshee, PR #28 branch, 2026-10-01)
+- Command (Docker, Python 3.12): `python3 odoo/odoo-bin --addons-path psae-aimshee,odoo/addons,odoo/odoo/addons,enterprise -d 789454-18-0-all --test-enable --test-tags "-at_install,<exclusions>" --stop-after-init --log-level=test --max-cron-threads=0`
+- This is a separate step on the already-installed DB. There is no `-i`/`-u`, and the tags include `-at_install`, so only post_install tests run; the at_install tests ran in the install step. Odoo 16–19 *would* run at_install tests here without `-at_install`. `odoo/modules/loading.py` runs them when `test_enable and (needs_update or not updating)`.
+- Runbot excludes known-broken tests (18.0) with `-` tags:
+  - `-.test_unit_desktop[@html_editor/toolbar/should not close cropper while loading media]`
+  - `-.test_unit_mobile[@html_editor/toolbar/should not close cropper while loading media]`
+  - `-/stock/tests/test_report_tours.py:TestStockReportTour.test_context_from_warehouse_filter`
+
+  A `-` tag with a `[…]` parameter does not exclude the Python test. It passes a negative filter to the JS (hoot) suite.
+- Sources are read-only mounts pinned by commit: odoo `02024715d946`, enterprise `f9deaad59ee6`, psae-aimshee `6d233525726b`.
+- 119 modules loaded, 67 of them with tests. Result: `67 failed, 24 error(s) of 3320 tests`.
+- Wall time 12:03:56 → 13:25:57 = **82 min** in one process. The `odoo.tests.stats` module times add up to 4884 s.
+- Failing tests by module: sale_loyalty 72, sale_stock 8, sale_management 4, sale 3, account_avatax_stock 3, mail 2, base 2. The tracebacks point into the client modules `aimshee_gold_lot_costing` (`models/sale_order_line.py` lines 22 and 38) and `psae_tiered_loyalty`, not into the PR's module.
+- The PR's own module `psae_gold_invoice_vat` (4 tests, all pass) makes the build red through **`base`**. `TestInvisibleField.test_uncommented_invisible_field` logs an ERROR for `<field name="sale_order_id" invisible="1"/>` in `view_sale_order_gold_vat_wizard_form`. "Tests of changed modules" would miss this: a generic `base` test checks every view.
+
+### Time by module (runbot `odoo.tests.stats` lines)
+| module | tests | s |
+|---|---|---|
+| web | 95 | 1492 |
+| account | 1017 | 909 |
+| stock_barcode | 168 | 476 |
+| account_accountant | 229 | 262 |
+| mail | 286 | 225 |
+| account_edi_ubl_cii | 234 | 196 |
+| purchase_stock | 161 | 166 |
+| sale | 289 | 162 |
+| sale_stock | 148 | 122 |
+| purchase | 114 | 110 |
+
+### Time by class and by test (gaps between consecutive `Starting …` lines)
+| class | s | | test | s |
+|---|---|---|---|---|
+| web:WebSuite | 979 | | web:WebSuite.test_unit_desktop | 924 |
+| web:MobileWebSuite | 445 | | web:MobileWebSuite.test_unit_mobile | 439 |
+| stock_barcode:TestPickingBarcodeClientAction | 386 | | web_editor:TestOdooEditor.test_odoo_editor_suite | 103 |
+| account_accountant:TestBankRecWidget | 138 | | web:WebSuite.test_qunit_desktop | 51 |
+| web_editor:TestOdooEditor | 103 | | account:TestCompanyBranch.test_lock_dates | 44 |
+| stock_barcode:TestInventoryAdjustmentBarcodeClientAction | 89 | | account_accountant:TestBankRecWidget.test_tour_bank_rec_widget_ui | 34 |
+| purchase_stock:TestStockValuationWithCOA | 81 | | web:TestLogsAssetsGenerateTime.test_logs_assets_generate_time | 32 |
+| account:TestAccountMoveReconcile | 74 | | account:TestAccountMoveInInvoiceOnchanges.test_payment_move_state | 24 |
+| account:TestAccountMoveInalterableHash | 74 | | mail:TestBusPresence.test_receive_presences_as_portal | 21 |
+| account:TestAccountMoveOutInvoiceOnchanges | 72 | | mail:TestBusPresence.test_receive_presences_as_guest | 20 |
+
+### What the timings mean for sharding
+- If whole modules are the unit, no worker count can finish before `web` (1492 s ≈ 25 min). An even split over 5 workers would be 4884 / 5 ≈ 977 s.
+- Splitting by class and test lowers that floor to `web:WebSuite.test_unit_desktop`, one JS suite of 924 s ≈ 15 min. This is Task 12b.
+- Counting test methods is a poor stand-in for duration: web has 95 tests and takes 1492 s; account has 1017 tests and takes 909 s.
+- Odoo logs these `module: N tests Xs Q queries` lines at INFO after every test run. With `--log-handler odoo.tests.stats:DEBUG` it logs a "Detailed Tests Report" per class and per test method instead (`odoo/tests/result.py`, `log_stats`).
+```
+
+- [ ] **Step 3: Extract the install-step facts**
+
+```bash
+L="$M0/runbot-install.log"
+grep -m5 -E "odoo-bin|--test-tags|--test-enable|-i |--init" $L
+grep -m3 -iE "without.demo|with.demo|demo" $L
+grep -E "Loading module|module .* loaded|modules loaded" $L | tail -3
+grep -cE " (ERROR|CRITICAL) " $L
+grep -E "(FAIL|ERROR): " $L | head -20
+grep -m3 -E "volume|commit|revision|[0-9a-f]{12}" $L
+```
+
+Add under `### Install step`, one line each: the exact command line (modules passed to `-i`, `--test-tags`), demo data on or off, the number of installed modules, whether psae-internal modules are installed, whether the Odoo and enterprise commits above were the branch heads at build time, whether at_install tests run during install (look for `at_install` test lines between `Loading module` lines), the total of failures and errors, and whether ERROR lines outside tests make the build red.
+
+- [ ] **Step 4: Commit**
 
 ```bash
 cd /home/odoo/Dev/odoo-ci
@@ -154,29 +233,32 @@ grep -c " ERROR " $M0/install.log
 time createdb -T odooci_m0_tpl odooci_m0_clone && dropdb odooci_m0_clone
 ```
 
-Write under `## Template install`: elapsed seconds, installed module count, DB size, filestore size, ERROR count, clone time.
+Write under `## Template install`: elapsed seconds, installed module count, DB size, filestore size, ERROR count and clone time. Runbot loaded 119 modules for the same sources. A different count means the scope rule (closure + auto_install) or the demo flag is off: record which modules differ.
 
-- [ ] **Step 3: Commit** (same command as Task 0.1 Step 3, message `Step 0: template install timing`).
+- [ ] **Step 3: Commit** (same command as Task 0.1 Step 4, message `Step 0: template install timing`).
 
 ### Task 0.3: Time the full suite on 5 parallel workers
 
 **Files:**
 - Modify: `docs/measurements/step0.md`
 
-- [ ] **Step 1: Split installed modules into 5 groups by test count**
+- [ ] **Step 1: Split installed modules into 5 groups by expected duration.** A module's weight is its runbot time from the post-install log (Task 0.1). A module not in that log falls back to `0.5 + 2 × test methods`. The test-count heuristic alone would put `web` (95 tests, 1492 s) among the light modules.
 
 ```bash
 psql -Atc "select name from ir_module_module where state='installed' order by name" odooci_m0_tpl > $M0/installed.txt
 $PY - <<'EOF'
-import os, pathlib
+import os, pathlib, re
 m0 = pathlib.Path(os.environ["M0"])
+runbot = {m: float(s) for m, s in re.findall(r"odoo\.tests\.stats: (\w+): \d+ tests ([\d.]+)s",
+                                             m0.joinpath("runbot-postinstall.log").read_text(errors="ignore"))}
 dirs = [pathlib.Path(os.environ[k]) for k in ("REPO",)] + [pathlib.Path(os.environ["ODOO"]) / "addons", pathlib.Path(os.environ["ODOO"]) / "odoo" / "addons", pathlib.Path(os.environ["ENT"])]
 weights = {}
 for name in m0.joinpath("installed.txt").read_text().split():
     for d in dirs:
         tests = d / name / "tests"
         if (d / name / "__manifest__.py").exists():
-            weights[name] = 0.5 + 2 * sum(f.read_text(errors="ignore").count("def test_") for f in tests.rglob("*.py")) if tests.is_dir() else 0.5
+            heuristic = 0.5 + 2 * sum(f.read_text(errors="ignore").count("def test_") for f in tests.rglob("*.py")) if tests.is_dir() else 0.5
+            weights[name] = runbot.get(name, heuristic)
             break
 bins, loads = [[] for _ in range(5)], [0.0] * 5
 for name in sorted(weights, key=lambda n: -weights[n]):
@@ -187,9 +269,9 @@ for i, b in enumerate(bins):
 EOF
 ```
 
-Expected: five lines `index module_count weight` with similar weights.
+Expected: five lines `index module_count weight`. The group holding `web` weighs about 1500 and holds little else. That is expected at module granularity: no group can be lighter than its heaviest module.
 
-- [ ] **Step 2: Run the 5 workers concurrently and sample memory**
+- [ ] **Step 2: Run the 5 workers concurrently and sample memory.** The tags mirror runbot's post-install step: `-at_install` plus runbot's exclusions (`$EXCL`). Without `-at_install`, Odoo would also run every at_install test of these modules on the already-installed DB (Task 0.1). `--log-handler odoo.tests.stats:DEBUG` makes each worker log a per-class and per-test time report for Step 4.
 
 ```bash
 (while sleep 10; do free -m | awk '/Mem/{print $3}'; done > $M0/mem.txt) & MEMPID=$!
@@ -200,14 +282,15 @@ for i in 0 1 2 3 4; do
   (cd $ODOO && /usr/bin/time -f "%e" -o $M0/w$i.time $PY odoo-bin -d odooci_m0_w$i \
      --addons-path=$REPO,$ODOO/addons,$ENT --data-dir $M0/data --stop-after-init \
      --max-cron-threads 0 --http-interface 127.0.0.1 --http-port $((18069+i)) \
-     --test-enable --test-tags "$(cat $M0/group$i.txt)" --logfile $M0/w$i.log) &
+     --test-enable --test-tags "-at_install,$EXCL,$(cat $M0/group$i.txt)" \
+     --log-handler odoo.tests.stats:DEBUG --logfile $M0/w$i.log) &
 done
 wait $(jobs -p | grep -v $MEMPID) 2>/dev/null; wait
 end=$(date +%s); kill $MEMPID
 echo "wall: $((end-start)) s"; cat $M0/w*.time; sort -n $M0/mem.txt | tail -1
 ```
 
-This takes a long time (expected 30–90 min). Run it when the machine is otherwise idle.
+This takes a long time. Runbot's single process took 82 min. Expect at least 25 min here, because the group holding `web` cannot finish faster. Run it when the machine is otherwise idle.
 
 - [ ] **Step 3: Count results**
 
@@ -215,34 +298,89 @@ This takes a long time (expected 30–90 min). Run it when the machine is otherw
 grep -h "tests when loading database\|post-tests in\|at-install tests" $M0/w*.log | tail -10
 grep -hE " (ERROR|CRITICAL) " $M0/w*.log | grep -cE "(FAIL|ERROR): "
 grep -hE " (ERROR|CRITICAL) " $M0/w*.log | grep -vcE "(FAIL|ERROR): "
+grep -hE " (FAIL|ERROR): " $M0/w*.log | sed -E 's/.* (FAIL|ERROR): /\1 /' | sort -u > $M0/local-failures.txt
+grep -hE " (FAIL|ERROR): " $M0/runbot-postinstall.log | sed -E 's/.* (FAIL|ERROR): /\1 /' | sort -u > $M0/runbot-failures.txt
+diff $M0/runbot-failures.txt $M0/local-failures.txt
 for i in 0 1 2 3 4; do dropdb odooci_m0_w$i; rm -rf $M0/data/filestore/odooci_m0_w$i; done
 ```
 
-Write under `## Full suite`: wall time, per-worker times (sum ≈ single-process time), peak used memory (MB), number of test failures, number of non-test ERROR lines, and a comparison with the runbot result from Task 0.1 (same failures? which differ?).
+Write under `## Full suite`:
+- wall time;
+- per-worker times (their sum ≈ single-process time);
+- peak used memory (MB);
+- number of test failures and number of ERROR lines outside tests;
+- the comparison with runbot (`67 failed, 24 error(s) of 3320 tests`, same sources): the `diff` output, with a likely cause for each difference. Causes to check: demo data, Chrome/tours, the exclusions, timing-dependent tests.
 
-- [ ] **Step 4: Commit** (message `Step 0: full suite timing`).
+- [ ] **Step 4: Time per module, per class and per test, top 10.** Read the "Detailed Tests Report" that each worker logged at DEBUG. It has one line per key, in the form `<tab>key: 12.34s 567 queries`. A key is `module`, `module.Class` or `module.Class.method`.
+
+```bash
+$PY - <<'EOF'
+import os, pathlib, re
+m0 = pathlib.Path(os.environ["M0"])
+levels = {0: {}, 1: {}, 2: {}}  # dots in the key -> {key: seconds}
+for log in sorted(m0.glob("w[0-9].log")):
+    parts = log.read_text(errors="ignore").split("Detailed Tests Report:\n", 1)
+    if len(parts) < 2:
+        print("no detailed report in", log.name)
+        continue
+    for key, secs in re.findall(r"^\t([\w.]+): ([\d.]+)s \d+ queries$", parts[1], re.M):
+        level = levels[min(key.count("."), 2)]
+        level[key] = level.get(key, 0.0) + float(secs)
+total = sum(levels[0].values())
+for level, title in ((0, "module"), (1, "class"), (2, "test")):
+    print(f"\n| {title} | s | share |\n|---|---|---|")
+    for key, secs in sorted(levels[level].items(), key=lambda kv: -kv[1])[:10]:
+        print(f"| {key} | {secs:.0f} | {100 * secs / total:.0f}% |")
+floors = {t: max(levels[l].values(), default=0) for l, t in ((0, "module"), (1, "class"), (2, "test"))}
+print(f"\ntotal {total:.0f} s; even split on 5 workers {total / 5:.0f} s; "
+      + "; ".join(f"heaviest {t} {s:.0f} s" for t, s in floors.items()))
+EOF
+```
+
+Expected: three top-10 tables. Going by runbot (Task 0.1), they should be led by `web` / `web.WebSuite` / `web.WebSuite.test_unit_desktop`. Write the tables and the last line under `## Timing breakdown`, then compare them with runbot's tables: the same leaders, and the local/runbot time ratio for the top 3 modules. End the section with one line: **Task 12b: in scope** if the heaviest module takes longer than the even split on 5 workers, otherwise **not needed**. Runbot's numbers already give 1492 s > 977 s, so it is in scope unless the local run disagrees.
+
+- [ ] **Step 5: Commit** (message `Step 0: full suite timing`).
 
 ### Task 0.4: Replay past red PRs against the static rules
 
 **Files:**
 - Modify: `docs/measurements/step0.md`
 
-- [ ] **Step 1: Ask the user for 2–3 PRs that went red on runbot** (any 16–19 client repo): repo, branch, and the runbot failure list (or the log).
+- [ ] **Step 1: Collect the failure lists.** The user supplied four PRs. `gh` shows a red `ci/psxrunbot` check on each (read 2026-10-02):
+
+| PR | branch → base | version | change | psxrunbot build |
+|---|---|---|---|---|
+| odoo-ps/psae-aimshee#28 (open) | `18.0-6527157-manual-vat-ahmn` → `staging` | 18.0 | new module `psae_gold_invoice_vat` (19 files, +296) | https://psxrunbot.odoo.com/runbot/batch/682795/build/789373 |
+| odoo-ps/psae-sharjah-government#116 (merged) | `18.0-4862482-appraisal-grievance-pjhe` → `staging` | 18.0 | new module `sharjah_hr_appraisal_grievance` (17 files, +2090) | https://psxrunbot.odoo.com/runbot/batch/683254/build/790315 |
+| odoo-ps/psae-sharjah-government#115 (open) | `18.0-6559490-enhancements-pjhe` → `pre-production` | 18.0 | 29 files in `sharjah_base`, `sharjah_dashboard`, `sharjah_employee_update`, `sharjah_hr`, `sharjah_hr_attendance`, …: fonts/SCSS, report templates, views, a JS widget, models | https://psxrunbot.odoo.com/runbot/batch/683244/build/790290 |
+| odoo-ps/psae-alan-technology-llc#44 (merged) | `19.0-6175232-custom-invoice-shob` → `staging` | 19.0 | `report/paperformat.xml` and manifests in `alan_account`, `alan_sale` (4 files, +6 −6) | https://psxrunbot.odoo.com/runbot/batch/682292/build/788264 |
+
+The listed builds ran for only 17–150 s, so the failing tests are in their child builds. psxrunbot needs a login, so ask the user for the child builds' logs and save them as `$M0/pr-<repo>-<number>.log`. For aimshee#28, `$M0/runbot-postinstall.log` already is such a log: its sources are the PR's head commit `8053638` (Task 0.1). Clone the repos that are not on this machine into `$M0/repos` with `gh repo clone odoo-ps/<repo> $M0/repos/<repo>`.
+
+What we already know about aimshee#28, to check against the rules in Step 2:
+- One failure is caused by the PR: `base` `TestInvisibleField.test_uncommented_invisible_field` flags `invisible="1"` on `sale_order_id` in the new wizard view. Rule (a) selects only `psae_gold_invoice_vat`'s own 4 tests, which pass, so **the rules miss it**. Candidate rule (d): an added or changed XML view → the `base` tests that check every view. List them by grepping `$ODOO/odoo/addons/base/tests/test_views.py` for classes that loop over all views.
+- The other 90 failures and errors (sale_loyalty, sale_stock, sale, …) trace into `aimshee_gold_lot_costing` and `psae_tiered_loyalty`, which the PR does not touch. If they also fail on a `staging` build, they are baseline failures ("not yours", Phase 5), not misses. Ask the user for one recent `staging` build log of psae-aimshee to confirm.
 
 - [ ] **Step 2: For each PR, apply the static rules from spec §5 by hand**
 
 ```bash
 cd <repo>
 git fetch origin
-BASE=$(git merge-base origin/<branch> origin/staging)
+BASE=$(git merge-base origin/<branch> origin/<base>)
 git diff --stat $BASE origin/<branch>
 git diff $BASE origin/<branch> -- '*.py' | grep -E "^\+.*(_inherit|_name|def (create|write|unlink|_compute)|required=True)"
 git diff --name-only $BASE origin/<branch> -- '*.xml' '*.csv'
 ```
 
-For each failing runbot test, write a row: `test | module | selected by rule? (which rule) | miss reason`. The rules: (a) tests of changed modules and client modules depending on them; (b) post_install tests of scope modules that define or `_inherit` a model touched by the diff; (c) high-blast-radius change (create/write/unlink/compute override, new required field, ACL/record rule, manifest depends) → every module touching that model.
+For each failing runbot test, write a row: `test | module | selected by rule? (which rule) | baseline? | miss reason`. The rules:
+- (a) tests of changed modules and of client modules that depend on them;
+- (b) post_install tests of scope modules that define or `_inherit` a model touched by the diff;
+- (c) a high-blast-radius change (create/write/unlink/compute override, new required field, ACL/record rule, manifest depends) → every module touching that model;
+- (d), a candidate from aimshee#28: an added or changed view → `base`'s all-view tests.
 
-- [ ] **Step 3: Summarize** under `## Replay`: hits / total failing tests per PR, and the misses with their reason.
+Mark a failure "baseline" when it also fails on the base branch: it is not a miss.
+
+- [ ] **Step 3: Summarize** under `## Replay`: per PR, the hits out of the failing tests the PR caused (baseline failures excluded) with and without rule (d), the misses with their reason, and the number of baseline failures.
 
 - [ ] **Step 4: Commit** (message `Step 0: replay of red PRs`).
 
@@ -252,9 +390,15 @@ For each failing runbot test, write a row: `test | module | selected by rule? (w
 - Modify: `docs/measurements/step0.md`
 - Modify (only if facts contradict it): `docs/superpowers/specs/2026-10-02-odoo-ci-design.md`
 
-- [ ] **Step 1: Write `## Decision`** in `step0.md`: template install cost, full-suite wall time on 5 workers, peak memory, replay hit rate, and the recommendation: (1) build Phase 3 selection as designed if the replay hit rate is high; (2) otherwise ship Phases 1–2 and treat selection as optional.
+- [ ] **Step 1: Write `## Decision`** in `step0.md`. Include: template install cost; full-suite wall time on 5 workers; peak memory; the heaviest module, class and test and whether Task 12b is in scope; the replay hit rate with and without rule (d); and the recommendation. Recommend (1) building Phase 3 selection as designed if the replay hit rate is high, (2) otherwise shipping Phases 1–2 and treating selection as optional.
 
-- [ ] **Step 2: Reconcile the spec** with Task 0.1 facts. Any of these differing from the plan must be fixed before Task 1, in this plan and the spec: which modules are installed (repo-root modules only? psae-internal modules too?), demo data default, test tags used, Odoo commit used by runbot. The plan's defaults are: repo-root installable modules, Odoo's own demo default per version, tags `/module` per installed module, tracked branch head.
+- [ ] **Step 2: Reconcile the spec** with the Task 0.1 facts. Any of these that differ from the plan must be fixed before Task 1, in this plan and in the spec: which modules are installed (repo-root modules only? psae-internal modules too?), the demo data default, the test tags used, and the Odoo commit runbot used. The plan's defaults are: repo-root installable modules, Odoo's own demo default per version, tags `/module` per installed module, and the tracked branch head. The post-install log already decides three of these, and each needs a plan change before Task 1. Put each to the user with the default proposed here:
+  1. **at_install tests.** The plan's workers pass `--test-tags /m,…` to a DB that is already installed, so Odoo also runs every at_install test of those modules there (`loading.py`: `test_enable and (needs_update or not updating)`). Those tests then run with every downstream module installed, which is not how runbot runs them. Runbot runs at_install tests during install and uses `-at_install` in the post-install step. The spec (§6) already says *prepare* "runs selected at_install tests", but Task 9 does not. Proposed default:
+     - workers always prefix `-at_install` (Task 9 `_run_tests`);
+     - `_prepare` runs the at_install tests of the modules it installs or updates, with `--test-enable --test-tags "/m1,/m2,-post_install"`, and records them like worker results (Tasks 7 `odoo_args` and 9 `_prepare`);
+     - at_install tests of unchanged modules are not run, because runbot ran them at install and they change only with the Odoo snapshot.
+  2. **Exclusions.** Runbot excludes known-broken tests per version (the three 18.0 `-` tags in Task 0.1). Proposed default: an `exclude_tests` list per version in `config.toml`, seeded for 18.0 with those three tags and appended to every worker's `--test-tags` (Tasks 1 `VersionConfig` and 9 `_run_tests`). Otherwise odoo-ci reports failures that runbot hides.
+  3. **Odoo commit.** Runbot built against the odoo/enterprise heads of the build day; folders are named by tree hash (Task 0.1). This matches the plan's "tracked branch head + daily fetch". No change is needed, but record it in the spec's assumptions as confirmed.
 
 - [ ] **Step 3: Commit** (message `Step 0: decision`), then **report to the user and wait for go-ahead.**
 
@@ -5341,6 +5485,209 @@ Expected: 7 passed (the existing tests now run on 2 workers too).
 ```bash
 git add src/odoo_ci/sharding.py src/odoo_ci/runner.py tests/test_sharding.py tests/test_runner_odoo.py
 git commit -m "Shard tests across parallel workers
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+```
+
+### Task 12b (conditional): Split a module heavier than its share across workers
+
+**Build this only if** Step 0's `## Timing breakdown` ends with **Task 12b: in scope**, meaning one module takes longer than the even split of the full suite over the workers. Runbot's numbers already meet that bar. In psae-aimshee's post-install step, `web` takes 1492 s against an even split of 4884 / 5 ≈ 977 s, so with whole-module shards a full run can never finish in under ~25 min. Inside `web`, `WebSuite` takes 979 s, and its `test_unit_desktop` (one JS suite) takes 924 s; `MobileWebSuite` takes 445 s. Splitting by class, and by method when a class is still too heavy, lowers the floor to ~924 s ≈ 15 min. This is the spec's "shards by test class" (§7), which Task 12 approximated at module level.
+
+Not in this task: splitting a single JS suite by hoot/QUnit filter, as in `/web:WebSuite.test_unit_desktop[@web/core]`. Odoo 16–19 accept such parameters. It would lower the floor below 924 s, but that only pays off with 6 or more workers (4884 / 6 ≈ 814 s), and each extra browser reloads the whole asset bundle. Revisit with Phase 5 history.
+
+**How the split works.** History gives a time for each `(module, class, method)`. A module is split when it weighs more than `total / workers` and its history has at least two classes, or one class with at least two methods. Each class with history becomes a unit `/m:Class`. A class that alone weighs more than the target becomes one unit per method, `/m:Class.method`. One more **remainder** unit `/m` has the module's weight minus its known tests. It catches tests without history, such as new classes, new methods of a split class, and setUpClass errors. LPT places all units, then each shard's tags are rendered:
+- A shard with the remainder gets `/m` plus `-<unit>` for every unit of `m` placed in **another** shard.
+- A shard without the remainder gets its units as plain includes.
+
+Exclusions in Odoo's tag selector apply to the whole process. So a shard only ever excludes units that run somewhere else, and every test runs exactly once.
+
+**Files:**
+- Modify: `src/odoo_ci/store.py` (add `Store.test_durations`)
+- Modify: `src/odoo_ci/sharding.py` (`plan_shards` gains `tests=`; new `_leaves`)
+- Modify: `src/odoo_ci/runner.py` (`Runner._shards` passes test history)
+- Test: `tests/test_store.py`, `tests/test_sharding.py`, `tests/test_runner_odoo.py` (one test each file, three in sharding)
+
+**Interfaces:**
+- Consumes: `Store._query`, `Store.module_durations` rule (latest `full`/`changed`/`module` run per module, Task 5); `lpt`, `heuristic_weight`, `plan_shards` (Task 12); `Runner._shards` (Task 12).
+- Produces: `Store.test_durations(project_id: int) -> dict[tuple[str, str, str], float]`, mapping `(module, klass, method)` to seconds from the same runs `module_durations` uses (rows with a NULL klass, method or duration are ignored). `plan_shards(specs, workers, history, index, tests: dict[tuple[str, str, str], float] | None = None) -> list[list[str]]`: same contract as Task 12 when `tests` is None or no module needs splitting; otherwise a split module's units may land in several shards, rendered as described above.
+
+- [ ] **Step 1: Write the failing store test.** Append to `tests/test_store.py`:
+
+```python
+def test_test_durations_per_method_from_the_latest_module_run(store, tmp_path):
+    pid, full = new_run(store, tmp_path / "repo", "full")
+    for klass, method, duration in (("A", "t1", 1.0), ("A", "t2", 2.0), ("B", "t1", 5.0)):
+        store.add_result(full, {"test_id": f"{klass}.{method}", "module": "m1", "klass": klass,
+                                "method": method, "status": "pass", "duration": duration})
+    store.add_result(full, {"test_id": "log:odoo.x", "module": "m1", "klass": "A", "method": "t1",
+                            "status": "error", "duration": None})
+    rerun = store.create_run(pid, "failed", {})
+    store.add_result(rerun, {"test_id": "A.t1", "module": "m1", "klass": "A", "method": "t1",
+                             "status": "pass", "duration": 9.0})
+
+    assert store.test_durations(pid) == {("m1", "A", "t1"): 1.0, ("m1", "A", "t2"): 2.0,
+                                         ("m1", "B", "t1"): 5.0}
+```
+
+- [ ] **Step 2: Write the failing sharding tests.** Append to `tests/test_sharding.py`:
+
+```python
+def test_plan_shards_splits_a_module_heavier_than_its_share_down_to_methods():
+    history = {"web": 100.0, "a": 20.0, "b": 20.0}
+    tests = {("web", "Suite", "test_desktop"): 60.0, ("web", "Suite", "test_qunit"): 5.0,
+             ("web", "Mobile", "test_mobile"): 30.0, ("web", "Small", "test_x"): 5.0}
+
+    shards = plan_shards(["/web", "/a", "/b"], 3, history, {}, tests)
+
+    assert shards == [["/web:Suite.test_desktop"], ["/web", "-/web:Suite.test_desktop"], ["/a", "/b"]]
+
+
+def test_plan_shards_remainder_excludes_only_units_placed_elsewhere():
+    tests = {("web", "A", "t1"): 40.0, ("web", "A", "t2"): 30.0, ("web", "B", "t"): 20.0}
+
+    shards = plan_shards(["/web"], 2, {"web": 100.0}, {}, tests)
+
+    assert shards == [["/web", "-/web:A.t2", "-/web:B"], ["/web:A.t2", "/web:B"]]
+
+
+def test_plan_shards_does_not_split_without_history_one_worker_or_a_narrow_spec():
+    tests = {("web", "A", "t1"): 40.0, ("web", "B", "t"): 40.0}
+    assert plan_shards(["/web", "/a"], 2, {"web": 80.0, "a": 1.0}, {}, None) == [["/web"], ["/a"]]
+    assert plan_shards(["/web"], 1, {"web": 80.0}, {}, tests) == [["/web"]]
+    assert plan_shards(["/web:A", "/a"], 2, {"web": 80.0, "a": 1.0}, {}, tests) == [["/web:A"], ["/a"]]
+    assert plan_shards(["/web", "/a"], 2, {"web": 80.0, "a": 1.0}, {}, {("web", "A", "t1"): 80.0}) \
+        == [["/web"], ["/a"]]
+```
+
+How the first expectation comes about: total 140, three workers, so the target is 46.7. `web` (100) is split. `Suite` (65) is still above the target with two methods, so it becomes two method units. `Mobile` (30) and `Small` (5) become class units, and the remainder `/web` has 100 − 100 = 0. LPT, longest first with ties broken by name: `Suite.test_desktop` 60 → bin 0; `Mobile` 30 → bin 1; `a` 20 → bin 2; `b` 20 → bin 2; `Small` 5 → bin 1; `Suite.test_qunit` 5 → bin 1; remainder 0 → bin 1. Bin 1 holds the remainder, so it renders as `/web` minus the one unit placed elsewhere.
+
+- [ ] **Step 3: Run to verify failure**
+
+Run: `uv run pytest tests/test_store.py tests/test_sharding.py -v`
+Expected: FAIL — `AttributeError: 'Store' object has no attribute 'test_durations'` and `TypeError: plan_shards() takes 4 positional arguments but 5 were given`.
+
+- [ ] **Step 4: Implement `Store.test_durations`** in `src/odoo_ci/store.py`, right after `module_durations`:
+
+```python
+    def test_durations(self, project_id: int) -> dict[tuple[str, str, str], float]:
+        """Seconds per (module, class, method), from the runs module_durations uses."""
+        rows = self._query(
+            """
+            SELECT r.module AS module, r.klass AS klass, r.method AS method, SUM(r.duration) AS total
+            FROM results r
+            JOIN (SELECT res.module AS module, MAX(res.run_id) AS run_id
+                  FROM results res JOIN runs ru ON ru.id = res.run_id
+                  WHERE ru.project_id = ? AND ru.mode IN ('full', 'changed', 'module')
+                    AND res.module IS NOT NULL AND res.duration IS NOT NULL
+                  GROUP BY res.module) last
+              ON last.module = r.module AND last.run_id = r.run_id
+            WHERE r.duration IS NOT NULL AND r.klass IS NOT NULL AND r.method IS NOT NULL
+            GROUP BY r.module, r.klass, r.method
+            """, (project_id,))
+        return {(r["module"], r["klass"], r["method"]): r["total"] for r in rows}
+```
+
+- [ ] **Step 5: Implement the split** in `src/odoo_ci/sharding.py`. Replace `plan_shards` and add `_leaves`:
+
+```python
+def _leaves(module: str, tests: dict[tuple[str, str, str], float], target: float) -> dict[str, float]:
+    """Units for a module being split: one per class, or one per method for a class over target."""
+    classes: dict[str, dict[str, float]] = {}
+    for (m, klass, method), seconds in tests.items():
+        if m == module:
+            classes.setdefault(klass, {})[method] = seconds
+    leaves: dict[str, float] = {}
+    for klass, methods in classes.items():
+        total = sum(methods.values())
+        if total > target and len(methods) > 1:
+            leaves.update({f"/{module}:{klass}.{method}": s for method, s in methods.items()})
+        else:
+            leaves[f"/{module}:{klass}"] = total
+    return leaves
+
+
+def plan_shards(specs: list[str], workers: int, history: dict[str, float],
+                index: dict[str, ModuleInfo],
+                tests: dict[tuple[str, str, str], float] | None = None) -> list[list[str]]:
+    by_module: dict[str, list[str]] = {}
+    for spec in specs:
+        by_module.setdefault(spec.lstrip("/").split(":")[0], []).append(spec)
+    weights = {m: history.get(m) or (heuristic_weight(index[m].path) if m in index else 1.0)
+               for m in by_module}
+    target = sum(weights.values()) / max(1, workers)
+    # Keys: a module name (whole module, rendered as its specs) or, for a split
+    # module, a tag spec: "/m" (remainder) and "/m:Class" or "/m:Class.method".
+    units: dict[str, float] = {}
+    split: dict[str, list[str]] = {}
+    for m, weight in weights.items():
+        leaves = {}
+        if workers > 1 and weight > target and by_module[m] == [f"/{m}"]:
+            leaves = _leaves(m, tests or {}, target)
+        if len(leaves) > 1:
+            split[m] = sorted(leaves)
+            units.update(leaves)
+            units[f"/{m}"] = max(0.0, weight - sum(leaves.values()))
+        else:
+            units[m] = weight
+    shards = []
+    for group in lpt(units, workers):
+        here = set(group)
+        tags: list[str] = []
+        for key in group:
+            if not key.startswith("/"):
+                tags += by_module[key]
+                continue
+            m = key[1:].split(":")[0]
+            if key == f"/{m}":
+                tags.append(key)
+                tags += [f"-{leaf}" for leaf in split[m] if leaf not in here]
+            elif f"/{m}" not in here:
+                tags.append(key)
+        shards.append(tags)
+    return shards
+```
+
+- [ ] **Step 6: Run the unit tests**
+
+Run: `uv run pytest tests/test_store.py tests/test_sharding.py -v`
+Expected: 9 + 8 passed (Task 12's five sharding tests are unchanged and still pass).
+
+- [ ] **Step 7: Pass test history from the runner.** In `src/odoo_ci/runner.py`, replace the `return` line of `_shards`:
+
+```python
+        return plan_shards(specs, self.cfg.workers, self.store.module_durations(run["project_id"]), index,
+                           self.store.test_durations(run["project_id"]))
+```
+
+- [ ] **Step 8: Add the integration test** to `tests/test_runner_odoo.py`. The first run records history. On the second run, `odooci_fixture` is the only module, so it is heavier than its share on 2 workers and gets split:
+
+```python
+def test_a_module_heavier_than_its_share_is_split_and_runs_each_test_once(stack):
+    first = start(stack, "module", modules=["odooci_fixture"])
+    second = start(stack, "module", modules=["odooci_fixture"])
+
+    assert second["workers"] == 2
+    assert {r["worker"] for r in stack.store.results(second["id"]) if r["klass"]} == {0, 1}
+    assert outcomes(stack, second["id"]) == outcomes(stack, first["id"])
+    ids = [r["test_id"] for r in stack.store.results(second["id"])]
+    assert len(ids) == len(set(ids))
+```
+
+- [ ] **Step 9: Run the integration tests**
+
+Run:
+```bash
+ODOOCI_TEST_ODOO=/home/odoo/odoo-dev/odoo-18.0 ODOOCI_TEST_VENV=/home/odoo/odoo-dev/venv-18.0 \
+  uv run pytest tests/test_runner_odoo.py -v
+```
+Expected: 8 passed.
+
+- [ ] **Step 10: Commit**
+
+```bash
+git add src/odoo_ci/store.py src/odoo_ci/sharding.py src/odoo_ci/runner.py \
+        tests/test_store.py tests/test_sharding.py tests/test_runner_odoo.py
+git commit -m "Split modules heavier than their share by class and method
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
