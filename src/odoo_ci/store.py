@@ -1,0 +1,252 @@
+"""SQLite persistence for projects, runs, results, templates and daemon metadata."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY,
+    root TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    last_used_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    mode TEXT NOT NULL,
+    args_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    phase TEXT,
+    head_sha TEXT,
+    base_sha TEXT,
+    dirty INTEGER,
+    snapshot_json TEXT,
+    tags_spec TEXT,
+    workers INTEGER,
+    warnings_json TEXT NOT NULL DEFAULT '[]',
+    error TEXT,
+    created_at REAL NOT NULL,
+    started_at REAL,
+    finished_at REAL
+);
+CREATE TABLE IF NOT EXISTS results (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    test_id TEXT NOT NULL,
+    module TEXT,
+    klass TEXT,
+    method TEXT,
+    status TEXT NOT NULL,
+    duration REAL,
+    message TEXT,
+    traceback TEXT,
+    log_tail TEXT,
+    label TEXT,
+    worker INTEGER,
+    logfile TEXT
+);
+CREATE INDEX IF NOT EXISTS results_by_run ON results(run_id, status);
+CREATE INDEX IF NOT EXISTS results_by_module ON results(module, run_id);
+CREATE TABLE IF NOT EXISTS templates (
+    key TEXT PRIMARY KEY,
+    dbname TEXT NOT NULL,
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    status TEXT NOT NULL,
+    installed_json TEXT,
+    snapshot_json TEXT,
+    tree TEXT,
+    build_seconds REAL,
+    error TEXT,
+    created_at REAL NOT NULL,
+    last_used_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+TERMINAL = ("passed", "failed", "error", "cancelled", "aborted")
+JSON_COLUMNS = {"args_json": "args", "snapshot_json": "snapshot",
+                "warnings_json": "warnings", "installed_json": "installed"}
+KEY_TO_COLUMN = {key: column for column, key in JSON_COLUMNS.items()}
+RUN_FIELDS = {"status", "phase", "head_sha", "base_sha", "dirty", "snapshot", "tags_spec",
+              "workers", "error", "started_at", "finished_at", "warnings"}
+RESULT_COLUMNS = ("test_id", "module", "klass", "method", "status", "duration", "message",
+                  "traceback", "log_tail", "label", "worker", "logfile")
+LIST_COLUMNS = "id, run_id, test_id, module, klass, method, status, duration, message, label, worker"
+RUN_SELECT = ("SELECT r.*, p.root AS project_root, p.name AS project_name, p.version AS version "
+              "FROM runs r JOIN projects p ON p.id = r.project_id")
+
+
+def _decode(row: sqlite3.Row) -> dict:
+    data = dict(row)
+    for column, key in JSON_COLUMNS.items():
+        if column in data:
+            raw = data.pop(column)
+            data[key] = json.loads(raw) if raw is not None else None
+    return data
+
+
+class Store:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        self._lock = threading.RLock()
+        with self._lock:
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA foreign_keys=ON")
+            self._db.executescript(SCHEMA)
+
+    def _query(self, sql: str, params=()) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(sql, params).fetchall()
+        return [_decode(r) for r in rows]
+
+    def _exec(self, sql: str, params=()) -> int:
+        with self._lock:
+            return self._db.execute(sql, params).lastrowid
+
+    # projects
+    def upsert_project(self, root: Path, name: str, version: str) -> int:
+        self._exec("INSERT INTO projects (root, name, version, last_used_at) VALUES (?, ?, ?, ?) "
+                   "ON CONFLICT(root) DO UPDATE SET name = excluded.name, "
+                   "version = excluded.version, last_used_at = excluded.last_used_at",
+                   (str(root), name, version, time.time()))
+        return self._query("SELECT id FROM projects WHERE root = ?", (str(root),))[0]["id"]
+
+    def active_projects(self, days: int = 14) -> list[dict]:
+        return self._query("SELECT * FROM projects WHERE last_used_at >= ? ORDER BY last_used_at DESC",
+                           (time.time() - days * 86400,))
+
+    # runs
+    def create_run(self, project_id: int, mode: str, args: dict) -> int:
+        return self._exec("INSERT INTO runs (project_id, mode, args_json, status, created_at) "
+                          "VALUES (?, ?, ?, 'queued', ?)",
+                          (project_id, mode, json.dumps(args), time.time()))
+
+    def update_run(self, run_id: int, **fields) -> None:
+        unknown = set(fields) - RUN_FIELDS
+        if unknown:
+            raise ValueError(f"unknown run fields: {sorted(unknown)}")
+        sets, values = [], []
+        for key, value in fields.items():
+            column = KEY_TO_COLUMN.get(key, key)
+            sets.append(f"{column} = ?")
+            values.append(json.dumps(value) if column in JSON_COLUMNS else value)
+        self._exec(f"UPDATE runs SET {', '.join(sets)} WHERE id = ?", (*values, run_id))
+
+    def add_warning(self, run_id: int, message: str) -> None:
+        with self._lock:
+            row = self._db.execute("SELECT warnings_json FROM runs WHERE id = ?", (run_id,)).fetchone()
+            warnings = [*json.loads(row["warnings_json"]), message]
+            self._db.execute("UPDATE runs SET warnings_json = ? WHERE id = ?", (json.dumps(warnings), run_id))
+
+    def _with_counts(self, run: dict) -> dict:
+        rows = self._query("SELECT status, COUNT(*) AS n FROM results WHERE run_id = ? GROUP BY status",
+                           (run["id"],))
+        run["counts"] = {r["status"]: r["n"] for r in rows}
+        return run
+
+    def get_run(self, run_id: int) -> dict | None:
+        rows = self._query(f"{RUN_SELECT} WHERE r.id = ?", (run_id,))
+        return self._with_counts(rows[0]) if rows else None
+
+    def list_runs(self, project_root: Path | None = None, limit: int = 20) -> list[dict]:
+        if project_root is None:
+            rows = self._query(f"{RUN_SELECT} ORDER BY r.id DESC LIMIT ?", (limit,))
+        else:
+            rows = self._query(f"{RUN_SELECT} WHERE p.root = ? ORDER BY r.id DESC LIMIT ?",
+                               (str(project_root), limit))
+        return [self._with_counts(r) for r in rows]
+
+    def next_queued(self) -> int | None:
+        rows = self._query("SELECT id FROM runs WHERE status = 'queued' ORDER BY id LIMIT 1")
+        return rows[0]["id"] if rows else None
+
+    def abort_unfinished(self) -> int:
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE runs SET status = 'aborted', phase = NULL, finished_at = ?, "
+                "error = 'the daemon stopped during this run' WHERE status = 'running'",
+                (time.time(),))
+            return cur.rowcount
+
+    # results
+    def add_result(self, run_id: int, result: dict) -> int:
+        columns = [c for c in RESULT_COLUMNS if c in result]
+        placeholders = ", ".join("?" for _ in columns)
+        return self._exec(f"INSERT INTO results (run_id, {', '.join(columns)}) VALUES (?, {placeholders})",
+                          (run_id, *(result[c] for c in columns)))
+
+    def results(self, run_id: int, statuses: list[str] | None = None) -> list[dict]:
+        sql, params = f"SELECT {LIST_COLUMNS} FROM results WHERE run_id = ?", [run_id]
+        if statuses:
+            sql += f" AND status IN ({', '.join('?' for _ in statuses)})"
+            params += list(statuses)
+        return self._query(sql + " ORDER BY id", params)
+
+    def result(self, result_id: int) -> dict | None:
+        rows = self._query("SELECT * FROM results WHERE id = ?", (result_id,))
+        return rows[0] if rows else None
+
+    def module_durations(self, project_id: int) -> dict[str, float]:
+        """Total test time per module in the latest full/changed/module run that ran it."""
+        rows = self._query(
+            """
+            SELECT r.module AS module, SUM(r.duration) AS total
+            FROM results r
+            JOIN (SELECT res.module AS module, MAX(res.run_id) AS run_id
+                  FROM results res JOIN runs ru ON ru.id = res.run_id
+                  WHERE ru.project_id = ? AND ru.mode IN ('full', 'changed', 'module')
+                    AND res.module IS NOT NULL AND res.duration IS NOT NULL
+                  GROUP BY res.module) last
+              ON last.module = r.module AND last.run_id = r.run_id
+            WHERE r.duration IS NOT NULL
+            GROUP BY r.module
+            """, (project_id,))
+        return {r["module"]: r["total"] for r in rows}
+
+    # templates
+    def put_template(self, key: str, dbname: str, project_id: int, status: str, *,
+                     installed: list[str] | None = None, snapshot: dict | None = None,
+                     tree: str | None = None, build_seconds: float | None = None,
+                     error: str | None = None) -> None:
+        now = time.time()
+        self._exec(
+            "INSERT INTO templates (key, dbname, project_id, status, installed_json, snapshot_json, "
+            "tree, build_seconds, error, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET dbname = excluded.dbname, project_id = excluded.project_id, "
+            "status = excluded.status, installed_json = excluded.installed_json, "
+            "snapshot_json = excluded.snapshot_json, tree = excluded.tree, "
+            "build_seconds = excluded.build_seconds, error = excluded.error, "
+            "created_at = excluded.created_at, last_used_at = excluded.last_used_at",
+            (key, dbname, project_id, status,
+             json.dumps(installed) if installed is not None else None,
+             json.dumps(snapshot) if snapshot is not None else None,
+             tree, build_seconds, error, now, now))
+
+    def get_template(self, key: str) -> dict | None:
+        rows = self._query("SELECT * FROM templates WHERE key = ?", (key,))
+        return rows[0] if rows else None
+
+    def touch_template(self, key: str) -> None:
+        self._exec("UPDATE templates SET last_used_at = ? WHERE key = ?", (time.time(), key))
+
+    def list_templates(self) -> list[dict]:
+        return self._query("SELECT * FROM templates ORDER BY last_used_at DESC")
+
+    def delete_template(self, key: str) -> None:
+        self._exec("DELETE FROM templates WHERE key = ?", (key,))
+
+    # meta
+    def get_meta(self, key: str) -> str | None:
+        rows = self._query("SELECT value FROM meta WHERE key = ?", (key,))
+        return rows[0]["value"] if rows else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self._exec("INSERT INTO meta (key, value) VALUES (?, ?) "
+                   "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
