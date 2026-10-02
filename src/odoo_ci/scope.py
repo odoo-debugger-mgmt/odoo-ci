@@ -69,3 +69,14 @@ def dependents(changed: set[str], candidates: Iterable[str],
         return result
 
     return {c for c in candidates if hits(c, frozenset())}
+
+
+def modules_to_install(head_scope: Iterable[str], base_scope: Iterable[str],
+                       installed: set[str]) -> list[str]:
+    """Modules prepare must install: those the change added to the scope.
+
+    compute_scope over-approximates auto_install (Odoo 18+ skips country-specific modules
+    when no company is in one of their countries), so the scope computed at base is
+    subtracted too: the template already holds Odoo's own decision for those.
+    """
+    return sorted(set(head_scope) - set(base_scope) - installed)

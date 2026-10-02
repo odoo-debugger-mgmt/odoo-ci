@@ -16,7 +16,7 @@ from .manifest import ModuleInfo, scan_addons
 from .odoo_cmd import OdooEnv, build_odoo_env, odoo_args
 from .pgdb import PgAdmin
 from .project import resolve_project
-from .scope import client_modules, compute_scope, dependents
+from .scope import client_modules, compute_scope, dependents, modules_to_install
 from .sources import SourceManager
 from .store import Store
 from .templates import TemplateManager
@@ -115,10 +115,11 @@ class Runner:
         self.store.update_run(run_id, phase="template")
         base_env = build_odoo_env(self.cfg, project, snapshot, base_tree)
         base_roots = client_modules(base_tree, settings.modules, settings.exclude_modules)
+        base_scope = compute_scope(base_roots, scan_addons(base_env.scan_dirs()))
         template = self.templates.ensure(
             project_id=run["project_id"], env=base_env, snapshot=snapshot,
             content_key=content_key(root, base), tree=base_tree, roots=base_roots,
-            scope=compute_scope(base_roots, scan_addons(base_env.scan_dirs())),
+            scope=base_scope,
             logdir=rdir, cancel=cancel)
         for warning in template.warnings:
             self.store.add_warning(run_id, warning)
@@ -130,7 +131,7 @@ class Runner:
         scope = compute_scope(roots, index)
         changed = changed_modules(changed_paths(root, base), root, index)
         installed = set(template.installed)
-        to_install = sorted(set(scope) - installed)
+        to_install = modules_to_install(scope, base_scope, installed)
         to_update = sorted(m for m in changed if m in installed)
         available = installed | set(to_install)
 

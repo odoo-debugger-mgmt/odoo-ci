@@ -4,7 +4,7 @@ import pytest
 
 from odoo_ci.errors import ScopeError
 from odoo_ci.manifest import module_containers, read_manifest, scan_addons
-from odoo_ci.scope import client_modules, compute_scope, dependents
+from odoo_ci.scope import client_modules, compute_scope, dependents, modules_to_install
 
 
 def mod(root: Path, name: str, **manifest) -> Path:
@@ -114,3 +114,14 @@ def test_bad_manifest_raises_scope_error(tmp_path):
     (d / "__manifest__.py").write_text("{'name': ")
     with pytest.raises(ScopeError, match="cannot parse"):
         read_manifest(d / "__manifest__.py")
+
+
+def test_modules_to_install_are_only_what_the_change_added_to_the_scope():
+    # compute_scope over-approximates auto_install (e.g. Odoo 18 skips country-specific
+    # l10n_* modules on a DB whose company has no country): what the template did not
+    # install at base must not be installed by prepare either.
+    base_scope = ["account", "base", "l10n_be", "psae_a"]
+    head_scope = ["account", "base", "l10n_be", "psae_a", "psae_new", "sale"]
+    installed = {"account", "base", "psae_a"}
+
+    assert modules_to_install(head_scope, base_scope, installed) == ["psae_new", "sale"]
