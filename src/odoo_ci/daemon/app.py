@@ -1,0 +1,122 @@
+"""HTTP API of the daemon (127.0.0.1 only). The CLI is its client."""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import threading
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from .. import __version__
+from ..config import Config
+from ..errors import OdooCiError
+from ..gitutil import repo_root
+from ..project import resolve_project
+from ..runner import MODES, screenshots_for
+from ..store import Store
+
+
+class RunCreate(BaseModel):
+    repo: str
+    mode: str = "changed"
+    modules: list[str] = []
+    tags: str | None = None
+    from_run: int | None = None
+
+
+def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
+    app = FastAPI(title="odoo-ci", version=__version__)
+
+    @app.exception_handler(OdooCiError)
+    async def user_error(_request, exc: OdooCiError):
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    def run_or_404(run_id: int) -> dict:
+        run = store.get_run(run_id)
+        if run is None:
+            raise HTTPException(404, f"run {run_id} not found")
+        return run
+
+    @app.get("/health")
+    def health():
+        return {"ok": True, "version": __version__, "pid": os.getpid()}
+
+    @app.post("/runs")
+    def create_run(body: RunCreate):
+        if body.mode not in MODES:
+            raise HTTPException(400, f"mode must be one of {', '.join(MODES)}")
+        if body.mode == "module" and not body.modules:
+            raise HTTPException(400, "mode 'module' needs at least one module")
+        if body.mode == "tags" and not body.tags:
+            raise HTTPException(400, "mode 'tags' needs tags")
+        if body.mode == "failed" and (body.from_run is None or store.get_run(body.from_run) is None):
+            raise HTTPException(400, "mode 'failed' needs an existing from_run")
+        project = resolve_project(Path(body.repo), cfg)
+        project_id = store.upsert_project(project.root, project.name, project.version)
+        args = body.model_dump()
+        args["repo"] = str(project.root)
+        run_id = store.create_run(project_id, body.mode, args)
+        executor.wake()
+        return {"run_id": run_id}
+
+    @app.get("/runs")
+    def list_runs(repo: str | None = None, limit: int = 20):
+        root = repo_root(Path(repo)) if repo else None
+        return {"runs": store.list_runs(root, limit)}
+
+    @app.get("/runs/{run_id}")
+    def get_run(run_id: int):
+        return run_or_404(run_id)
+
+    @app.get("/runs/{run_id}/results")
+    def run_results(run_id: int, status: str | None = None):
+        run_or_404(run_id)
+        statuses = [s for s in (status or "").split(",") if s] or None
+        return {"results": store.results(run_id, statuses)}
+
+    @app.get("/results/{result_id}")
+    def result_detail(result_id: int):
+        result = store.result(result_id)
+        if result is None:
+            raise HTTPException(404, f"result {result_id} not found")
+        result["screenshots"] = screenshots_for(cfg, result)
+        return result
+
+    @app.post("/runs/{run_id}/cancel")
+    def cancel(run_id: int):
+        run_or_404(run_id)
+        return {"cancelled": executor.cancel(run_id)}
+
+    @app.post("/runs/{run_id}/rerun-failed")
+    def rerun_failed(run_id: int):
+        run = run_or_404(run_id)
+        args = {"repo": run["project_root"], "mode": "failed", "modules": [], "tags": None,
+                "from_run": run_id}
+        new_id = store.create_run(run["project_id"], "failed", args)
+        executor.wake()
+        return {"run_id": new_id}
+
+    @app.get("/sources")
+    def sources_status():
+        raw = store.get_meta("last_fetch_results")
+        return {"versions": sources.status(), "last_fetch": store.get_meta("last_fetch"),
+                "last_fetch_results": json.loads(raw) if raw else None}
+
+    @app.post("/sources/fetch")
+    def sources_fetch():
+        results = sources.fetch_all()
+        store.set_meta("last_fetch", str(time.time()))
+        store.set_meta("last_fetch_results", json.dumps(results))
+        return {"results": results}
+
+    @app.post("/shutdown")
+    def shutdown():
+        threading.Timer(0.2, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
+        return {"ok": True}
+
+    return app

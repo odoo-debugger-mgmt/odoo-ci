@@ -1,0 +1,43 @@
+"""`python -m odoo_ci.daemon`: the background service the CLI talks to."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+
+import uvicorn
+
+from ..config import load_config
+from ..pgdb import PgAdmin
+from ..runner import Runner
+from ..sources import SourceManager
+from ..store import Store
+from ..templates import TemplateManager
+from .app import create_app
+from .executor import Executor, startup_cleanup
+from .fetcher import Fetcher
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    cfg = load_config()
+    store = Store(cfg.data_dir / "odoo-ci.sqlite")
+    pg = PgAdmin(cfg.postgres, cfg.data_dir / "odoo")
+    logging.getLogger("odoo_ci").info("startup cleanup: %s", startup_cleanup(store, pg))
+    sources = SourceManager(cfg)
+    runner = Runner(cfg, store, sources, TemplateManager(cfg, store, pg, sources), pg)
+    executor = Executor(store, runner)
+    executor.start()
+    Fetcher(cfg, store, sources).start()
+    state = cfg.data_dir / "daemon.json"
+    state.write_text(json.dumps({"pid": os.getpid(), "port": cfg.daemon_port}))
+    try:
+        uvicorn.run(create_app(cfg, store, executor, sources), host="127.0.0.1",
+                    port=cfg.daemon_port, log_level="warning")
+    finally:
+        executor.stop()
+        state.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    main()

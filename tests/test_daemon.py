@@ -1,0 +1,186 @@
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from odoo_ci.client import DaemonClient, DaemonError, WaitTimeout
+from odoo_ci.config import SourceRepo, VersionConfig
+from odoo_ci.daemon.app import create_app
+from odoo_ci.daemon.executor import Executor, startup_cleanup
+from odoo_ci.daemon.fetcher import Fetcher
+from odoo_ci.store import Store
+from tests.helpers import add_origin, make_config, make_repo, manifest
+
+
+class FakeRunner:
+    def __init__(self, store):
+        self.store = store
+        self.block = False
+        self.started = threading.Event()
+        self.saw_cancel = None
+
+    def execute(self, run_id, cancel):
+        self.store.update_run(run_id, status="running")
+        self.started.set()
+        if self.block:
+            cancel.wait(10)
+            self.saw_cancel = cancel.is_set()
+            self.store.update_run(run_id, status="cancelled", finished_at=time.time())
+            return
+        self.store.add_result(run_id, {"test_id": "odoo.addons.m.tests.t.C.test_x", "module": "m",
+                                       "klass": "C", "method": "test_x", "status": "fail",
+                                       "message": "boom", "traceback": "TB"})
+        self.store.update_run(run_id, status="failed", finished_at=time.time())
+
+
+class FakeSources:
+    def status(self):
+        return {"18.0": {"odoo": {"path": "/o", "branch": "origin/18.0", "sha": "abc"}}}
+
+    def fetch_all(self):
+        return {"18.0/odoo": "ok"}
+
+
+@pytest.fixture
+def api(tmp_path):
+    repo = make_repo(tmp_path / "psae-acme", {"a/__manifest__.py": manifest()}, branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    store = Store(tmp_path / "s.sqlite")
+    runner = FakeRunner(store)
+    executor = Executor(store, runner)
+    executor.start()
+    http = TestClient(create_app(cfg, store, executor, FakeSources()))
+    yield SimpleNamespace(http=http, store=store, runner=runner, repo=repo, executor=executor,
+                          client=DaemonClient(cfg, http=http))
+    executor.stop()
+
+
+def wait_for(api, run_id, statuses, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        run = api.http.get(f"/runs/{run_id}").json()
+        if run["status"] in statuses:
+            return run
+        time.sleep(0.05)
+    raise AssertionError(f"run {run_id} never reached {statuses}")
+
+
+def create(api, **body):
+    payload = {"repo": str(api.repo / "a"), "mode": "full"}
+    payload.update(body)
+    return api.http.post("/runs", json=payload)
+
+
+def test_run_is_executed_and_results_are_served(api):
+    run_id = create(api).json()["run_id"]
+    run = wait_for(api, run_id, {"failed"})
+
+    assert run["project_name"] == "psae-acme" and run["counts"] == {"fail": 1}
+    assert run["args"]["repo"] == str(api.repo)  # normalized to the repo root
+    listed = api.http.get(f"/runs/{run_id}/results", params={"status": "fail,error"}).json()["results"]
+    assert len(listed) == 1 and "traceback" not in listed[0]
+    detail = api.http.get(f"/results/{listed[0]['id']}").json()
+    assert detail["traceback"] == "TB" and detail["screenshots"] == []
+    assert api.http.get("/runs", params={"repo": str(api.repo)}).json()["runs"][0]["id"] == run_id
+
+
+@pytest.mark.parametrize("body,reason", [
+    ({"repo": "/"}, "not inside a git repository"),
+    ({"mode": "bogus"}, "mode must be one of"),
+    ({"mode": "module"}, "needs at least one module"),
+    ({"mode": "tags"}, "needs tags"),
+    ({"mode": "failed", "from_run": 999}, "existing from_run"),
+])
+def test_bad_requests_are_400_with_a_reason(api, body, reason):
+    response = create(api, **body)
+    assert response.status_code == 400 and reason in response.json()["detail"]
+
+
+def test_unknown_ids_are_404(api):
+    assert api.http.get("/runs/999").status_code == 404
+    assert api.http.get("/results/999").status_code == 404
+    assert api.http.post("/runs/999/rerun-failed").status_code == 404
+
+
+def test_rerun_failed_queues_a_failed_mode_run(api):
+    first = create(api).json()["run_id"]
+    wait_for(api, first, {"failed"})
+    second = api.http.post(f"/runs/{first}/rerun-failed").json()["run_id"]
+    run = api.http.get(f"/runs/{second}").json()
+    assert run["mode"] == "failed" and run["args"]["from_run"] == first
+
+
+def test_cancel_running_and_queued_runs(api):
+    api.runner.block = True
+    running = create(api).json()["run_id"]
+    assert api.runner.started.wait(5)
+    queued = create(api).json()["run_id"]
+
+    assert api.http.post(f"/runs/{queued}/cancel").json() == {"cancelled": True}
+    assert api.http.get(f"/runs/{queued}").json()["status"] == "cancelled"
+    assert api.http.post(f"/runs/{running}/cancel").json() == {"cancelled": True}
+    wait_for(api, running, {"cancelled"})
+    assert api.runner.saw_cancel is True
+
+
+def test_sources_endpoints(api):
+    data = api.http.get("/sources").json()
+    assert data["versions"]["18.0"]["odoo"]["sha"] == "abc" and data["last_fetch"] is None
+    assert api.http.post("/sources/fetch").json() == {"results": {"18.0/odoo": "ok"}}
+    assert api.http.get("/sources").json()["last_fetch"] is not None
+
+
+def test_client_surfaces_errors_and_waits(api):
+    with pytest.raises(DaemonError, match="mode must be one of"):
+        api.client.call("POST", "/runs", json={"repo": str(api.repo), "mode": "bogus"})
+    run_id = api.client.call("POST", "/runs", json={"repo": str(api.repo), "mode": "full"})["run_id"]
+    seen = []
+    assert api.client.wait(run_id, 10, seen.append)["status"] == "failed"
+    assert seen[-1]["status"] == "failed"
+
+    api.runner.block = True
+    blocked = api.client.call("POST", "/runs", json={"repo": str(api.repo), "mode": "full"})["run_id"]
+    with pytest.raises(WaitTimeout) as info:
+        api.client.wait(blocked, 0.5)
+    assert info.value.run["id"] == blocked
+    api.http.post(f"/runs/{blocked}/cancel")
+
+
+class FakePg:
+    def __init__(self, names):
+        self.names, self.dropped = names, []
+
+    def list(self, prefix="odooci_"):
+        return [n for n in self.names if n.startswith(prefix)]
+
+    def drop(self, name):
+        self.dropped.append(name)
+
+
+def test_startup_cleanup_aborts_running_runs_and_drops_leftover_databases(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path, "r", "18.0")
+    running = store.create_run(pid, "full", {})
+    store.update_run(running, status="running")
+    pg = FakePg(["odooci_run_5", "odooci_run_5_w1", "odooci_tmp_abc", "odooci_tpl_keep"])
+
+    report = startup_cleanup(store, pg)
+
+    assert report == {"aborted": 1, "dropped": ["odooci_run_5", "odooci_run_5_w1", "odooci_tmp_abc"]}
+    assert pg.dropped == report["dropped"]
+    assert store.get_run(running)["status"] == "aborted"
+
+
+def test_fetcher_runs_once_per_interval(tmp_path):
+    cfg = make_config(tmp_path / "data", fetch_interval_hours=24)
+    store = Store(tmp_path / "s.sqlite")
+    fetcher = Fetcher(cfg, store, FakeSources())
+    now = 1_000_000.0
+    assert fetcher.tick(now) is True
+    assert fetcher.tick(now + 60) is False
+    assert fetcher.tick(now + 25 * 3600) is True
+    assert store.get_meta("last_fetch") == str(now + 25 * 3600)
