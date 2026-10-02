@@ -1,0 +1,262 @@
+"""Executes one run end to end: resolve → sources → template → prepare → tests."""
+from __future__ import annotations
+
+import logging
+import re
+import shutil
+import threading
+import time
+from pathlib import Path
+
+from .bootstrap import parse_test_id
+from .config import Config
+from .errors import OdooCiError, RunCancelled, RunError
+from .gitutil import changed_paths, content_key, is_dirty, merge_base, rev_parse
+from .manifest import ModuleInfo, scan_addons
+from .odoo_cmd import OdooEnv, build_odoo_env, odoo_args
+from .pgdb import PgAdmin
+from .project import resolve_project
+from .scope import client_modules, compute_scope, dependents
+from .sources import SourceManager
+from .store import Store
+from .templates import TemplateManager
+from .testspec import changed_modules, specs_for_failures, specs_for_modules
+from .worker import run_odoo, tail_lines
+
+_logger = logging.getLogger(__name__)
+
+MODES = ("full", "changed", "module", "tags", "failed")
+LOGGER_MODULE = re.compile(r"^odoo\.addons\.(\w+)")
+CHROME_BINARIES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
+
+
+def result_from_event(event: dict, worker: int | None, logfile: Path) -> dict:
+    failed = event["status"] in ("fail", "error")
+    return {"test_id": event["test"], "module": event.get("module"), "klass": event.get("klass"),
+            "method": event.get("method"), "status": event["status"], "duration": event.get("duration"),
+            "message": event.get("message"), "traceback": event.get("traceback"),
+            "log_tail": tail_lines(logfile, 40) if failed else None, "worker": worker,
+            "logfile": str(logfile)}
+
+
+def log_error_result(event: dict, worker: int | None, logfile: Path) -> dict:
+    """An ERROR log line outside an assertion; klass/method name the test running at the time."""
+    during = parse_test_id(event["test"]) if event.get("test") else {"module": None, "klass": None,
+                                                                         "method": None}
+    by_logger = LOGGER_MODULE.match(event["logger"])
+    module = during["module"] or (by_logger.group(1) if by_logger else None)
+    return {"test_id": f"log:{event['logger']}", "module": module,
+            "klass": during["klass"], "method": during["method"], "status": "error", "duration": None,
+            "message": event["message"], "traceback": event.get("traceback"),
+            "log_tail": tail_lines(logfile, 40), "worker": worker, "logfile": str(logfile)}
+
+
+def screenshots_for(cfg: Config, result: dict) -> list[str]:
+    shots = cfg.data_dir / "runs" / str(result["run_id"]) / "screenshots"
+    if not shots.is_dir() or not result.get("method"):
+        return []
+    return sorted(str(p) for p in shots.rglob("*.png") if result["method"] in p.name)
+
+
+class Runner:
+    def __init__(self, cfg: Config, store: Store, sources: SourceManager,
+                 templates: TemplateManager, pg: PgAdmin):
+        self.cfg = cfg
+        self.store = store
+        self.sources = sources
+        self.templates = templates
+        self.pg = pg
+
+    def execute(self, run_id: int, cancel: threading.Event) -> None:
+        run = self.store.get_run(run_id)
+        if run is None or run["status"] != "queued":
+            return
+        self.store.update_run(run_id, status="running", phase="resolve", started_at=time.time())
+        dbs: list[str] = []
+        try:
+            status = self._execute(run, cancel, dbs)
+            self.store.update_run(run_id, status=status, phase=None, finished_at=time.time())
+        except RunCancelled:
+            self.store.update_run(run_id, status="cancelled", phase=None, finished_at=time.time())
+        except OdooCiError as e:
+            self.store.update_run(run_id, status="error", phase=None, error=str(e), finished_at=time.time())
+        except Exception as e:  # keep the daemon alive; the crash is recorded on the run
+            _logger.exception("run %s crashed", run_id)
+            self.store.update_run(run_id, status="error", phase=None, error=f"internal error: {e!r}",
+                                  finished_at=time.time())
+        finally:
+            for db in dbs:
+                try:
+                    self.pg.drop(db)
+                except Exception:
+                    _logger.exception("could not drop %s", db)
+
+    @staticmethod
+    def _check(cancel: threading.Event) -> None:
+        if cancel.is_set():
+            raise RunCancelled()
+
+    def _execute(self, run: dict, cancel: threading.Event, dbs: list[str]) -> str:
+        run_id, args, mode = run["id"], run["args"], run["mode"]
+        rdir = self.cfg.data_dir / "runs" / str(run_id)
+        rdir.mkdir(parents=True, exist_ok=True)
+        project = resolve_project(Path(run["project_root"]), self.cfg)
+        root, settings = project.root, project.settings
+        base = merge_base(root, "HEAD", project.base_ref)
+        self.store.update_run(run_id, head_sha=rev_parse(root, "HEAD"), base_sha=base,
+                              dirty=int(is_dirty(root)), phase="sources")
+        snapshot = self.sources.current(project.version)
+        base_tree, warnings = self.sources.export_client_tree(project, base)
+        self.store.update_run(run_id, snapshot=snapshot.shas())
+        for warning in warnings:
+            self.store.add_warning(run_id, warning)
+        self._check(cancel)
+
+        self.store.update_run(run_id, phase="template")
+        base_env = build_odoo_env(self.cfg, project, snapshot, base_tree)
+        base_roots = client_modules(base_tree, settings.modules, settings.exclude_modules)
+        template = self.templates.ensure(
+            project_id=run["project_id"], env=base_env, snapshot=snapshot,
+            content_key=content_key(root, base), tree=base_tree, roots=base_roots,
+            scope=compute_scope(base_roots, scan_addons(base_env.scan_dirs())),
+            logdir=rdir, cancel=cancel)
+        for warning in template.warnings:
+            self.store.add_warning(run_id, warning)
+        self._check(cancel)
+
+        env = build_odoo_env(self.cfg, project, snapshot, root)
+        index = scan_addons(env.scan_dirs())
+        roots = client_modules(root, settings.modules, settings.exclude_modules)
+        scope = compute_scope(roots, index)
+        changed = changed_modules(changed_paths(root, base), root, index)
+        installed = set(template.installed)
+        to_install = sorted(set(scope) - installed)
+        to_update = sorted(m for m in changed if m in installed)
+        available = installed | set(to_install)
+
+        specs = self._specs(run_id, mode, args, available=available, roots=roots,
+                            changed=changed, index=index)
+        self.store.update_run(run_id, tags_spec=",".join(specs))
+        if not specs:
+            return "passed"
+
+        self.store.update_run(run_id, phase="prepare")
+        prepared = f"odooci_run_{run_id}"
+        dbs.append(prepared)
+        self.pg.clone(template.dbname, prepared)
+        if (to_install or to_update) and not self._prepare(run_id, env, prepared, to_install,
+                                                            to_update, rdir, cancel):
+            return "error"
+        self._check(cancel)
+
+        self.store.update_run(run_id, phase="tests")
+        return self._run_tests(run_id, env, prepared, self._shards(run, specs, index), rdir, cancel, dbs)
+
+    def _specs(self, run_id: int, mode: str, args: dict, *, available: set[str], roots: list[str],
+               changed: list[str], index: dict[str, ModuleInfo]) -> list[str]:
+        if mode == "full":
+            return specs_for_modules(sorted(available))
+        if mode == "changed":
+            targets = (dependents(set(changed), roots, index) | set(changed)) & available
+            if not targets:
+                self.store.add_warning(run_id, "no module changed compared to the base branch; "
+                                               "nothing to run")
+            return specs_for_modules(sorted(targets))
+        if mode == "module":
+            unknown = [m for m in args["modules"] if m not in available]
+            if unknown:
+                raise RunError(f"not installed in this project: {', '.join(unknown)}")
+            return specs_for_modules(args["modules"])
+        if mode == "tags":
+            return [args["tags"]]
+        if mode == "failed":
+            specs, warnings = specs_for_failures(self.store.results(args["from_run"], ["fail", "error"]))
+            for warning in warnings:
+                self.store.add_warning(run_id, warning)
+            if not specs:
+                self.store.add_warning(run_id, f"run {args['from_run']} has no failures to rerun")
+            return specs
+        raise RunError(f"unknown mode {mode!r}")
+
+    def _shards(self, run: dict, specs: list[str], index: dict[str, ModuleInfo]) -> list[list[str]]:
+        return [specs]
+
+    def _prepare(self, run_id: int, env: OdooEnv, db: str, to_install: list[str],
+                 to_update: list[str], rdir: Path, cancel: threading.Event) -> bool:
+        log = rdir / "prepare.log"
+        errors: list[dict] = []
+        result = run_odoo(env, odoo_args(env, db=db, logfile=log, install=to_install, update=to_update),
+                          rdir / "prepare.events",
+                          on_event=lambda ev: errors.append(ev) if ev["event"] == "log_error" else None,
+                          cancel=cancel, timeout=self.cfg.run_timeout, stdout=rdir / "prepare.out")
+        if result.cancelled:
+            raise RunCancelled()
+        for event in errors:
+            self.store.add_result(run_id, log_error_result(event, None, log))
+        if result.timed_out or result.returncode != 0:
+            modules = ", ".join(to_install + to_update)
+            self.store.add_result(run_id, {
+                "test_id": "install", "module": None, "klass": None, "method": None, "status": "error",
+                "duration": None,
+                "message": f"installing/updating {modules} failed (exit {result.returncode})",
+                "traceback": errors[-1]["traceback"] if errors else None,
+                "log_tail": tail_lines(log, 60), "worker": None, "logfile": str(log)})
+            self.store.update_run(run_id, error="module install/update failed; see the 'install' result")
+            return False
+        return True
+
+    def _run_tests(self, run_id: int, env: OdooEnv, prepared: str, shards: list[list[str]],
+                   rdir: Path, cancel: threading.Event, dbs: list[str]) -> str:
+        self.store.update_run(run_id, workers=len(shards))
+        if not any(shutil.which(b) for b in CHROME_BINARIES):
+            self.store.add_warning(run_id, "Chrome not found: browser tours are skipped here, "
+                                           "but runbot runs them")
+        problems: list[str] = []
+
+        def work(i: int, specs: list[str]) -> None:
+            db = prepared
+            if len(shards) > 1:
+                db = f"{prepared}_w{i}"
+                dbs.append(db)
+                self.pg.clone(prepared, db)
+            log = rdir / f"worker-{i}.log"
+
+            def on_event(event: dict) -> None:
+                if event["event"] == "result":
+                    self.store.add_result(run_id, result_from_event(event, i, log))
+                elif event["event"] == "log_error":
+                    self.store.add_result(run_id, log_error_result(event, i, log))
+
+            result = run_odoo(env, odoo_args(env, db=db, logfile=log, test_tags=",".join(specs),
+                                             http_port=self.cfg.http_port_base + i,
+                                             screenshots=rdir / "screenshots"),
+                              rdir / f"worker-{i}.events", on_event=on_event, cancel=cancel,
+                              timeout=self.cfg.run_timeout, stdout=rdir / f"worker-{i}.out")
+            if result.cancelled:
+                return
+            reason = "the worker timed out" if result.timed_out else "the worker stopped during this test"
+            for test_id in result.unfinished:
+                self.store.add_result(run_id, {"test_id": test_id, **parse_test_id(test_id),
+                                               "status": "error", "message": reason,
+                                               "log_tail": tail_lines(log, 60), "worker": i,
+                                               "logfile": str(log)})
+            if result.timed_out:
+                problems.append(f"worker {i} timed out after {self.cfg.run_timeout}s")
+            elif result.returncode not in (0, 1):
+                problems.append(f"worker {i} exited with code {result.returncode}; see {log}")
+
+        if len(shards) == 1:
+            work(0, shards[0])
+        else:
+            threads = [threading.Thread(target=work, args=(i, s), name=f"odoo-ci-worker-{i}")
+                       for i, s in enumerate(shards)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self._check(cancel)
+        if problems:
+            self.store.update_run(run_id, error="; ".join(problems))
+            return "error"
+        counts = self.store.get_run(run_id)["counts"]
+        return "failed" if counts.get("fail") or counts.get("error") else "passed"

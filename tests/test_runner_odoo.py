@@ -1,0 +1,131 @@
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from odoo_ci.pgdb import PgAdmin
+from odoo_ci.runner import Runner
+from odoo_ci.sources import SourceManager
+from odoo_ci.store import Store
+from odoo_ci.templates import TemplateManager
+from tests.helpers import build_client_repo, write_files
+
+pytestmark = [pytest.mark.odoo, pytest.mark.pg]
+
+
+@pytest.fixture(scope="module")
+def stack(odoo_cfg, tmp_path_factory):
+    fixtures = Path(__file__).parent / "fixtures"
+    tmp = tmp_path_factory.mktemp("runner")
+    version = next(iter(odoo_cfg.versions))
+    repo = build_client_repo(tmp, fixtures, version)
+    store = Store(tmp / "s.sqlite")
+    pg = PgAdmin(odoo_cfg.postgres, odoo_cfg.data_dir / "odoo")
+    sources = SourceManager(odoo_cfg)
+    templates = TemplateManager(odoo_cfg, store, pg, sources)
+    runner = Runner(odoo_cfg, store, sources, templates, pg)
+    yield SimpleNamespace(repo=repo, store=store, pg=pg, runner=runner, version=version)
+    for t in store.list_templates():
+        pg.drop(t["dbname"])
+
+
+def start(stack, mode, cancel_after=None, **args):
+    pid = stack.store.upsert_project(stack.repo, stack.repo.name, stack.version)
+    payload = {"repo": str(stack.repo), "mode": mode, "modules": [], "tags": None, "from_run": None}
+    payload.update(args)
+    run_id = stack.store.create_run(pid, mode, payload)
+    cancel = threading.Event()
+    if cancel_after is not None:
+        threading.Timer(cancel_after, cancel.set).start()
+    stack.runner.execute(run_id, cancel)
+    return stack.store.get_run(run_id)
+
+
+def outcomes(stack, run_id):
+    return {(r["klass"], r["method"]): r["status"] for r in stack.store.results(run_id) if r["klass"]}
+
+
+def test_module_run_reports_every_outcome_and_cleans_up(stack):
+    run = start(stack, "module", modules=["odooci_fixture", "odooci_fixture_two"])
+
+    assert run["status"] == "failed", run["error"]
+    got = outcomes(stack, run["id"])
+    assert got[("TestFixtureOutcomes", "test_pass")] == "pass"
+    assert got[("TestFixtureOutcomes", "test_fail")] == "fail"
+    assert got[("TestFixtureOutcomes", "test_error")] == "error"
+    assert got[("TestFixtureOutcomes", "test_skip")] == "skip"
+    assert got[("TestFixtureSetupError", "setUpClass")] == "error"
+    assert got[("TestFixtureTwo", "test_two_pass")] == "pass"
+    log_ids = [r["test_id"] for r in stack.store.results(run["id"]) if r["test_id"].startswith("log:")]
+    assert log_ids == ["log:odoo.addons.odooci_fixture.tests.test_fixture"]
+    assert run["tags_spec"] == "/odooci_fixture,/odooci_fixture_two"
+    assert run["head_sha"] and run["base_sha"] and "odoo" in run["snapshot"]
+    failure = stack.store.result(next(r["id"] for r in stack.store.results(run["id"], ["fail"])))
+    assert "deliberate failure" in failure["traceback"] and failure["log_tail"]
+    assert stack.pg.list(f"odooci_run_{run['id']}") == []
+
+
+def test_rerun_failed_runs_only_the_failures(stack):
+    first = start(stack, "module", modules=["odooci_fixture"])
+    rerun = start(stack, "failed", from_run=first["id"])
+
+    assert "/odooci_fixture:TestFixtureOutcomes.test_fail" in rerun["tags_spec"]
+    assert "/odooci_fixture:TestFixtureSetupError" in rerun["tags_spec"]
+    assert "test_pass" not in rerun["tags_spec"]
+    assert ("TestFixtureOutcomes", "test_pass") not in outcomes(stack, rerun["id"])
+    assert outcomes(stack, rerun["id"])[("TestFixtureOutcomes", "test_fail")] == "fail"
+
+
+def test_changed_mode_runs_changed_modules_and_reuses_the_template(stack):
+    templates_before = len(stack.store.list_templates())
+    test_file = stack.repo / "odooci_fixture_two" / "tests" / "test_two.py"
+    original = test_file.read_text()
+    test_file.write_text(original + "\n# touched\n")
+    try:
+        run = start(stack, "changed")
+    finally:
+        test_file.write_text(original)
+
+    assert run["status"] == "passed", run["error"]
+    assert run["tags_spec"] == "/odooci_fixture_two"
+    assert len(stack.store.list_templates()) == templates_before
+
+
+def test_nothing_changed_passes_with_a_warning(stack):
+    run = start(stack, "changed")
+    assert run["status"] == "passed" and run["tags_spec"] == ""
+    assert any("no module changed" in w for w in run["warnings"])
+
+
+def test_broken_new_module_ends_in_error_with_an_install_result(stack):
+    write_files(stack.repo, {
+        "odooci_broken/__init__.py": "",
+        "odooci_broken/__manifest__.py": repr({"name": "broken", "version": "1.0", "depends": ["base"],
+                                               "data": ["data.xml"], "license": "LGPL-3"}),
+        "odooci_broken/data.xml": "<odoo><record id='x' model='res.partner'>"
+                                  "<field name='no_such_field'>1</field></record></odoo>",
+    })
+    try:
+        run = start(stack, "changed")
+    finally:
+        shutil.rmtree(stack.repo / "odooci_broken")
+
+    assert run["status"] == "error"
+    [install] = [r for r in stack.store.results(run["id"]) if r["test_id"] == "install"]
+    assert "odooci_broken" in install["message"]
+    assert stack.store.result(install["id"])["log_tail"]
+    assert stack.pg.list(f"odooci_run_{run['id']}") == []
+
+
+def test_cancel_marks_the_run_cancelled_and_drops_its_databases(stack):
+    started = time.monotonic()
+    run = start(stack, "tags", cancel_after=5, tags="odooci_slow")
+    assert run["status"] == "cancelled"
+    assert time.monotonic() - started < 60  # did not wait for the 120 s test
+    assert stack.pg.list(f"odooci_run_{run['id']}") == []
+    leftovers = subprocess.run(["pgrep", "-f", f"odooci_run_{run['id']}"], capture_output=True)
+    assert leftovers.returncode == 1  # no Odoo process left for this run

@@ -1,0 +1,34 @@
+from odoo_ci.manifest import scan_addons
+from odoo_ci.testspec import changed_modules, specs_for_failures, specs_for_modules
+
+
+def test_specs_for_modules():
+    assert specs_for_modules(["a", "b"]) == ["/a", "/b"]
+
+
+def test_specs_for_failures_are_precise_and_deduplicated():
+    results = [
+        {"test_id": "odoo.addons.m.tests.t.C.test_x", "module": "m", "klass": "C", "method": "test_x"},
+        {"test_id": "setUpClass (odoo.addons.m.tests.t.D)", "module": "m", "klass": "D",
+         "method": "setUpClass"},
+        {"test_id": "log:odoo.addons.n.models", "module": "n", "klass": None, "method": None},
+        {"test_id": "install", "module": None, "klass": None, "method": None},
+        {"test_id": "odoo.addons.m.tests.t.C.test_x", "module": "m", "klass": "C", "method": "test_x"},
+    ]
+    specs, warnings = specs_for_failures(results)
+    assert specs == ["/m:C.test_x", "/m:D", "/n"]
+    assert warnings == ["cannot rerun install on its own; rerun its module or do a full run"]
+
+
+def test_changed_modules_maps_paths_to_modules(tmp_path):
+    tree = tmp_path / "client"
+    for module in ("a", "psae-internal/inner"):
+        (tree / module).mkdir(parents=True)
+        (tree / module / "__manifest__.py").write_text("{}")
+    (tree / "docs").mkdir()
+    index = scan_addons([tree, tree / "psae-internal"])
+
+    assert changed_modules(["a/models/x.py", "docs/readme.md", "README.md"], tree, index) == ["a"]
+    assert changed_modules(["psae-internal"], tree, index) == ["inner"]  # submodule pointer moved
+    assert changed_modules(["psae-internal/inner/x.py"], tree, index) == ["inner"]
+    assert changed_modules(["gone/x.py"], tree, index) == []
