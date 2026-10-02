@@ -1,0 +1,159 @@
+import json
+import logging
+import sys
+import unittest
+import unittest.case
+import unittest.suite
+
+import pytest
+
+from odoo_ci import bootstrap
+
+
+class FakeResult:
+    """Mimics the hook points of odoo.tests.result.OdooTestResult."""
+
+    def __init__(self):
+        self.calls = []
+
+    def startTest(self, test):
+        self.calls.append("start")
+
+    def stopTest(self, test):
+        self.calls.append("stop")
+
+    def addError(self, test, err):
+        self.calls.append("error")
+
+    def addFailure(self, test, err):
+        self.calls.append("failure")
+
+    def addSkip(self, test, reason):
+        self.calls.append("skip")
+
+    def addSubTest(self, test, subtest, err):
+        if err is not None:
+            if issubclass(err[0], test.failureException):
+                self.addFailure(subtest, err)
+            else:
+                self.addError(subtest, err)
+
+
+class Sample(unittest.TestCase):
+    __test__ = False  # a specimen for the hooks, not a test to collect
+
+    def test_a(self):
+        pass
+
+    def test_b(self):
+        pass
+
+
+Sample.__module__ = "odoo.addons.acme.tests.test_sample"
+A_ID = "odoo.addons.acme.tests.test_sample.Sample.test_a"
+
+
+def exc_info(error):
+    try:
+        raise error
+    except Exception:
+        return sys.exc_info()
+
+
+@pytest.fixture
+def harness(tmp_path):
+    path = tmp_path / "events.ndjson"
+    emitter = bootstrap.Emitter(str(path))
+    result_cls = type("Result", (FakeResult,), {})  # fresh class: patches never leak between tests
+    bootstrap.install_hooks(result_cls, emitter)
+    bootstrap.CURRENT[0] = None
+
+    def events():
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    return result_cls(), emitter, events
+
+
+def test_parse_test_id():
+    assert bootstrap.parse_test_id(A_ID) == {"module": "acme", "klass": "Sample", "method": "test_a"}
+    assert bootstrap.parse_test_id("setUpClass (odoo.addons.acme.tests.test_sample.Sample)") == {
+        "module": "acme", "klass": "Sample", "method": "setUpClass"}
+    assert bootstrap.parse_test_id("weird") == {"module": None, "klass": None, "method": None}
+
+
+def test_pass_and_fail_are_reported_when_the_test_stops(harness):
+    result, _, events = harness
+    a, b = Sample("test_a"), Sample("test_b")
+    result.startTest(a)
+    result.stopTest(a)
+    result.startTest(b)
+    result.addFailure(b, exc_info(AssertionError("nope")))
+    result.stopTest(b)
+
+    evs = [e for e in events() if e["event"] == "result"]
+    assert [(e["method"], e["status"]) for e in evs] == [("test_a", "pass"), ("test_b", "fail")]
+    assert evs[1]["message"] == "AssertionError: nope" and "AssertionError" in evs[1]["traceback"]
+    assert evs[0]["module"] == "acme" and evs[0]["duration"] >= 0
+    assert result.calls == ["start", "stop", "start", "failure", "stop"]  # originals still run
+
+
+def test_subtest_failures_collapse_into_the_parent_test(harness):
+    result, _, events = harness
+    a = Sample("test_a")
+    result.startTest(a)
+    result.addSubTest(a, unittest.case._SubTest(a, "first", {"i": 1}), exc_info(AssertionError("x")))
+    result.addSubTest(a, unittest.case._SubTest(a, "second", {"i": 2}), exc_info(ValueError("y")))
+    result.stopTest(a)
+
+    [ev] = [e for e in events() if e["event"] == "result"]
+    assert ev["test"] == A_ID and ev["status"] == "error"
+    assert "AssertionError" in ev["traceback"] and "ValueError" in ev["traceback"]
+
+
+def test_class_setup_error_without_start_is_reported_immediately(harness):
+    result, _, events = harness
+    holder = unittest.suite._ErrorHolder("setUpClass (odoo.addons.acme.tests.test_sample.Sample)")
+    result.addError(holder, exc_info(RuntimeError("boom")))
+
+    [ev] = events()
+    assert ev["event"] == "result" and ev["status"] == "error"
+    assert (ev["module"], ev["klass"], ev["method"]) == ("acme", "Sample", "setUpClass")
+    assert "RuntimeError: boom" in ev["message"]
+
+
+def test_skip_keeps_the_reason(harness):
+    result, _, events = harness
+    a = Sample("test_a")
+    result.startTest(a)
+    result.addSkip(a, "why not")
+    result.stopTest(a)
+    [ev] = [e for e in events() if e["event"] == "result"]
+    assert ev["status"] == "skip" and ev["message"] == "why not"
+
+
+def test_error_log_handler_reports_stray_errors_only(harness):
+    result, emitter, events = harness
+    logger = logging.getLogger("odoo.addons.acme.models.thing")
+    logger.propagate = False
+    logger.setLevel(logging.DEBUG)
+    handler = bootstrap.ErrorLogHandler(emitter)
+    logger.addHandler(handler)
+    try:
+        a = Sample("test_a")
+        result.startTest(a)
+        logger.warning("just a warning")
+        logger.error("stray %s", "error")
+        logger.error("%s: %s\n%s", "FAIL", "desc", "tb")  # Odoo's own failure report
+        logger.error("%s when loading database %r", "1 failed", "db")  # Odoo's summary
+        try:
+            raise KeyError("k")
+        except KeyError:
+            logger.exception("with traceback")
+        result.stopTest(a)
+    finally:
+        logger.removeHandler(handler)
+
+    logs = [e for e in events() if e["event"] == "log_error"]
+    assert [e["message"] for e in logs] == ["stray error", "with traceback"]
+    assert logs[0]["logger"] == "odoo.addons.acme.models.thing" and logs[0]["test"] == A_ID
+    assert logs[0]["traceback"] is None and "KeyError" in logs[1]["traceback"]

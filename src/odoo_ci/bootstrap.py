@@ -1,0 +1,188 @@
+"""odoo-ci bootstrap: runs INSIDE the project's venv in place of odoo-bin.
+
+    python bootstrap.py --odoo-src DIR --events FILE -- <odoo-bin arguments>
+
+Patches Odoo's test result class and adds a root logging handler, then runs Odoo's CLI.
+Writes one JSON object per line to FILE:
+
+  {"event": "start", "test": id, "ts": float}
+  {"event": "result", "test": id, "module": str|null, "klass": str|null, "method": str|null,
+   "status": "pass"|"fail"|"error"|"skip", "duration": float, "message": str|null,
+   "traceback": str|null}
+  {"event": "log_error", "logger": str, "level": str, "message": str, "traceback": str|null,
+   "test": id|null}
+  {"event": "exit", "code": int}
+
+Standard library only: this file must not import odoo_ci or any third-party package at
+module level.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import re
+import sys
+import threading
+import time
+import traceback
+
+RANK = {"pass": 0, "skip": 1, "fail": 2, "error": 3}
+TEST_REPORT_FORMAT = "%s: %s\n%s"  # OdooTestResult.logError: already reported as a result
+IGNORED_LOG_FORMATS = {"%s when loading database %r"}  # Odoo's end-of-run summary
+HOLDER = re.compile(r"^(?P<method>\w+) \((?P<path>[\w.]+)\)")
+
+CURRENT: list = [None]  # id of the running test; Odoo runs tests one at a time
+
+
+def parse_test_id(test_id: str) -> dict:
+    holder = HOLDER.match(test_id)
+    if holder:
+        parts = holder["path"].split(".")
+        module = parts[2] if len(parts) > 2 and parts[:2] == ["odoo", "addons"] else None
+        return {"module": module, "klass": parts[-1], "method": holder["method"]}
+    parts = test_id.split(" ")[0].split(".")
+    if len(parts) >= 4 and parts[:2] == ["odoo", "addons"]:
+        return {"module": parts[2], "klass": parts[-2], "method": parts[-1]}
+    return {"module": None, "klass": None, "method": None}
+
+
+class Emitter:
+    def __init__(self, path: str):
+        self._fh = open(path, "a", encoding="utf-8")  # noqa: SIM115 - closed in close()
+        self._lock = threading.Lock()
+
+    def emit(self, **event) -> None:
+        line = json.dumps(event, default=str)
+        with self._lock:
+            self._fh.write(line + "\n")
+            self._fh.flush()
+
+    def close(self) -> None:
+        with self._lock:
+            self._fh.close()
+
+
+def _root_test(test):
+    while getattr(test, "test_case", None) is not None:  # unittest _SubTest
+        test = test.test_case
+    return test
+
+
+def _traceback(err) -> str:
+    return "".join(traceback.format_exception(*err))
+
+
+def _message(err) -> str:
+    return traceback.format_exception_only(err[0], err[1])[-1].strip()
+
+
+def install_hooks(result_cls, emitter: Emitter) -> None:
+    state: dict[str, dict] = {}
+    orig = {name: getattr(result_cls, name)
+            for name in ("startTest", "stopTest", "addError", "addFailure", "addSkip")}
+
+    def record(test, status, message, tb):
+        test_id = _root_test(test).id()
+        entry = state.get(test_id)
+        if entry is None:  # setUpClass / tearDownClass / setUpModule: no startTest for these
+            emitter.emit(event="result", test=test_id, status=status, duration=0.0,
+                         message=message, traceback=tb, **parse_test_id(test_id))
+            return
+        if entry["traceback"] and tb:
+            tb = entry["traceback"] + "\n" + tb
+        if RANK[status] >= RANK[entry["status"]]:
+            entry.update(status=status, message=message)
+        if tb:
+            entry["traceback"] = tb
+
+    def startTest(self, test):
+        test_id = _root_test(test).id()
+        state[test_id] = {"t0": time.time(), "status": "pass", "message": None, "traceback": None}
+        CURRENT[0] = test_id
+        emitter.emit(event="start", test=test_id, ts=time.time())
+        return orig["startTest"](self, test)
+
+    def stopTest(self, test):
+        test_id = _root_test(test).id()
+        entry = state.pop(test_id, None)
+        if entry is not None:
+            emitter.emit(event="result", test=test_id, status=entry["status"],
+                         duration=round(time.time() - entry["t0"], 3), message=entry["message"],
+                         traceback=entry["traceback"], **parse_test_id(test_id))
+        CURRENT[0] = None
+        return orig["stopTest"](self, test)
+
+    def addError(self, test, err):
+        record(test, "error", _message(err), _traceback(err))
+        return orig["addError"](self, test, err)
+
+    def addFailure(self, test, err):
+        record(test, "fail", _message(err), _traceback(err))
+        return orig["addFailure"](self, test, err)
+
+    def addSkip(self, test, reason):
+        record(test, "skip", str(reason), None)
+        return orig["addSkip"](self, test, reason)
+
+    for fn in (startTest, stopTest, addError, addFailure, addSkip):
+        setattr(result_cls, fn.__name__, fn)
+
+
+class ErrorLogHandler(logging.Handler):
+    """Reports ERROR/CRITICAL records that are not test results: runbot fails builds on them."""
+
+    def __init__(self, emitter: Emitter):
+        super().__init__(logging.ERROR)
+        self.emitter = emitter
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.msg in IGNORED_LOG_FORMATS:
+            return
+        if record.msg == TEST_REPORT_FORMAT and record.args and record.args[0] in ("FAIL", "ERROR"):
+            return
+        try:
+            message = record.getMessage()
+        except Exception:  # a broken log call must not break the run
+            message = str(record.msg)
+        tb = None
+        if record.exc_info and record.exc_info[0] is not None:
+            tb = "".join(traceback.format_exception(*record.exc_info))
+        self.emitter.emit(event="log_error", logger=record.name, level=record.levelname,
+                          message=message[:4000], traceback=tb, test=CURRENT[0])
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="odoo-ci-bootstrap")
+    parser.add_argument("--odoo-src", required=True)
+    parser.add_argument("--events", required=True)
+    ns, rest = parser.parse_known_args(argv)
+    if rest[:1] == ["--"]:
+        rest = rest[1:]
+    os.environ["TZ"] = "UTC"
+    sys.path.insert(0, ns.odoo_src)
+    emitter = Emitter(ns.events)
+    code = 0
+    try:
+        import odoo  # noqa: F401
+        import odoo.cli
+        from odoo.tests import result as odoo_result
+
+        install_hooks(odoo_result.OdooTestResult, emitter)
+        logging.getLogger().addHandler(ErrorLogHandler(emitter))
+        sys.argv = [os.path.join(ns.odoo_src, "odoo-bin"), *rest]
+        odoo.cli.main()
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    except BaseException:
+        emitter.emit(event="log_error", logger="odoo-ci.bootstrap", level="CRITICAL",
+                     message="Odoo crashed", traceback=traceback.format_exc(), test=CURRENT[0])
+        code = 70
+    emitter.emit(event="exit", code=code)
+    emitter.close()
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
