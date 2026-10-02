@@ -128,6 +128,10 @@ If a commit is missing locally, run `git -C <src> fetch origin` first (a fetch i
 | `sharjah-pr116-b790477-18.0-post_install.log` | 790477 | psae-sharjah-government PR #116 (head `fa936df`) |
 | `sharjah-pr115-b790471-18.0-post_install.log` | 790471 | psae-sharjah-government PR #115 (head `e97f84e`) |
 | `alan-pr44-b788595-19.0-post_install.log` | 788595 | psae-alan-technology-llc PR #44 |
+| `alan-pr44-b788593-19.0-at_install.log` | 788593 | psae-alan-technology-llc PR #44, at_install |
+| `sharjah-pr116-b790473-18.0-at_install.log` | 790473 | psae-sharjah-government PR #116, at_install |
+| `sharjah-pr115-b790467-18.0-at_install.log` | 790467 | psae-sharjah-government PR #115, at_install |
+| `aimshee-staging-b789459-master-at_install.log` | 789459 | psae-aimshee `staging`, at_install against Odoo master |
 
 Each log's sources were matched to its PR by comparing the source-folder tree hashes with the GitHub API (2026-10-02).
 
@@ -154,7 +158,7 @@ cp /home/odoo/Dev/claude-session-recovery/runbot-logs/aimshee-pr28-b789451-18.0-
 - 119 modules loaded, 67 of them with tests. Result: `67 failed, 24 error(s) of 3320 tests`.
 - Wall time 12:03:56 → 13:25:57 = **82 min** in one process. The `odoo.tests.stats` module times add up to 4884 s.
 - Failing tests by module: sale_loyalty 72, sale_stock 8, sale_management 4, sale 3, account_avatax_stock 3, mail 2, base 2. The tracebacks point into the client modules `aimshee_gold_lot_costing` (`models/sale_order_line.py` lines 22 and 38) and `psae_tiered_loyalty`, not into the PR's module.
-- The PR's own module `psae_gold_invoice_vat` (4 tests, all pass) makes the build red through **`base`**. `TestInvisibleField.test_uncommented_invisible_field` logs an ERROR for `<field name="sale_order_id" invisible="1"/>` in `view_sale_order_gold_vat_wizard_form`. "Tests of changed modules" would miss this: a generic `base` test checks every view.
+- The PR's own module `psae_gold_invoice_vat` (4 tests, all pass) adds a problem through **`base`**. `TestInvisibleField.test_uncommented_invisible_field` passes, but it logs an ERROR for `<field name="sale_order_id" invisible="1"/>` in `view_sale_order_gold_vat_wizard_form`. That line is not among the 67 + 24 counted results (the FAIL/ERROR lines add up to exactly 91); it is a stray ERROR line, which runbot reports as a build error (Review Focus 1). "Tests of changed modules" would miss it: a generic `base` test checks every view. The log has 3 more stray ERROR lines, from 2 tour failures and an `odoo.http` exception.
 
 ### Time by module (runbot `odoo.tests.stats` lines)
 | module | tests | s |
@@ -203,7 +207,10 @@ cp /home/odoo/Dev/claude-session-recovery/runbot-logs/aimshee-pr28-b789451-18.0-
 
 ### Other builds
 - **Staging is also built against Odoo master.** Build 789461 (`789461-master-all`, Odoo 20.1a1) on aimshee `staging` (`f9713f5`, the parent of PR #28) loads only 22 modules, so the 18.0 client modules are not installed. 520 tests, 1 failure (`web` `WebSuite.test_unit_desktop`). It is a forward-compatibility check, out of scope for odoo-ci, and **not** an 18.0 baseline.
-- **An install failure cascades.** alan PR #44 (19.0, build 788595): the post_install DB holds only `base` (`loading 1 modules`). 157 of 280 `base` tests error with `NotImplementedError: onchange() is implemented in module 'web'`, and the run lasts 27 s. The real cause is in that branch's at_install build, where the client modules failed to install. odoo-ci must stop at an install failure and report it, not run tests on a half-installed DB (Review Focus 4).
+- **Master builds install none of the client modules.** In the master at_install build (789459), Odoo logs `The module aimshee_gold_lot_costing has an incompatible version, setting installable=False` for each client module (18.0 manifests on Odoo 20.1). Only 22 standard modules load: 549 at_install tests pass, 520 post_install tests with 1 failure. This is why no 18.0 staging log of aimshee exists to compare against; Task 0.4 gets that baseline locally.
+- **Runbot does not mount git submodules.** alan PR #44 (19.0) at_install build 788593 fails before any client module installs: `UserError: You try to install module "alan_account_reports" that depends on module "pdc_management". But the latter module is not available in your system.` `pdc_management` is in the repo's `psae-internal` submodule (branch 19.0, pinned at `8b838645`). But runbot mounts only the repo, odoo and enterprise, and its `--addons-path` is `psae-alan-technology-llc,odoo/addons,odoo/odoo/addons,enterprise`. So every build of this repo fails, whatever the PR changes; PR #44 (paperformat XML) is not the cause.
+- **An install failure cascades.** alan's post_install build (788595) then runs on a DB holding only `base` (`loading 1 modules`). 157 of 280 `base` tests error with `NotImplementedError: onchange() is implemented in module 'web'`, in 27 s. odoo-ci must stop at an install failure and report it, not run tests on a half-installed DB (Review Focus 4).
+- **sharjah at_install builds** (PR #116 790473 / PR #115 790467): 211 / 186 modules, 24 client modules passed to `-i`, `0 failed, 26 error(s) of 2326` / `1 failed, 14 error(s) of 2298`, 11.5 / 10 min. 12 failing classes are shared (`hr_work_entry_holidays`, `planning_holidays`, `planning_contract`, `hr_holidays_contract_gantt`), all `IndexError: string index out of range`, from `sharjah_hr_holidays/models/hr_employee.py:25`. PR #116 adds 12 more in the payroll stack (same error; in scope only on staging). PR #115 adds 1 of its own (Task 0.4).
 - **sharjah PR #116 / #115 post_install** (18.0, odoo `8c0aa46c49ab`, enterprise `2d2f00c18e60` trees): 211 / 186 modules, `40 failed, 52 error(s) of 3306` / `36 failed, 28 error(s) of 3264`, **119 / 116 min**. Failures by test are analysed in Task 0.4. Time by module (PR #116): website 1961 s, web 1613 s, account 808 s, account_reports 370 s, website_slides 313 s; total 7092 s. By class: web:WebSuite 1000 s (test_unit_desktop 997 s), website:TestUi 827 s, website:TestSnippets 632 s, web:MobileWebSuite 459 s.
 - Timing caveat: tests that freeze the clock (freezegun) log fake timestamps (2020-12-01 …), so the gaps between `Starting …` lines are only rough. Task 0.3 uses Odoo's own per-test stats report instead.
 ```
@@ -385,24 +392,22 @@ Expected: three top-10 tables. Going by runbot (Task 0.1), they should be led by
 | odoo-ps/psae-sharjah-government#115 (open) | `18.0-6559490-enhancements-pjhe` → `pre-production` | 18.0 | 29 files in `sharjah_base`, `sharjah_dashboard`, `sharjah_employee_update`, `sharjah_hr`, `sharjah_hr_attendance`, …: fonts/SCSS, report templates, views, a JS widget, models | https://psxrunbot.odoo.com/runbot/batch/683244/build/790290 |
 | odoo-ps/psae-alan-technology-llc#44 (merged) | `19.0-6175232-custom-invoice-shob` → `staging` | 19.0 | `report/paperformat.xml` and manifests in `alan_account`, `alan_sale` (4 files, +6 −6) | https://psxrunbot.odoo.com/runbot/batch/682292/build/788264 |
 
-The listed builds are batch parents that ran for 17–150 s; the tests run in child builds. Child logs already supplied: see Task 0.1 Step 1, in `/home/odoo/Dev/claude-session-recovery/runbot-logs/`. **Still missing** (psxrunbot needs a login, so ask the user):
-- the **at_install** build log of alan#44 (19.0). Its post_install build ran on a DB holding only `base`, so the real failure is in the install;
-- the **18.0** `-all` at_install and post_install logs of aimshee `staging` (`f9713f5`). The supplied staging log is the Odoo master build;
-- optionally, the at_install build logs of sharjah#115 and #116. Only their post_install builds are supplied.
+The listed builds are batch parents that ran for 17–150 s; the tests run in child builds. Child logs already supplied: see Task 0.1 Step 1, in `/home/odoo/Dev/claude-session-recovery/runbot-logs/`. All four PRs now have both builds' logs, except an 18.0 build of aimshee `staging`: psxrunbot builds that branch only against master, where the client modules are not installable (Task 0.1). Step 2 gets the aimshee baseline locally instead.
 
 Clone the repos that are not on this machine into `$M0/repos` with `gh repo clone odoo-ps/<repo> $M0/repos/<repo>`.
 
 What the logs already show (preliminary, 2026-10-02). Check each line against the diff in Step 2:
 - **aimshee#28** (post_install 67 failed + 24 errors, at_install 2 failed):
-  - One failure is caused by the PR: `base` `TestInvisibleField.test_uncommented_invisible_field` flags `invisible="1"` on `sale_order_id` in the new wizard view. Rule (a) selects only `psae_gold_invoice_vat`'s own 4 tests, which pass, so **the rules miss it**. Candidate rule (d): an added or changed XML view → `base`'s tests that check every view (grep `$ODOO/odoo/addons/base/tests/test_views.py` for classes that loop over all views).
-  - The other 90 post_install failures/errors and both at_install failures trace into `aimshee_gold_lot_costing` and `psae_tiered_loyalty`, which the PR does not touch → probably baseline. Confirm with the 18.0 staging logs.
+  - One problem is caused by the PR, and it is a stray ERROR log line rather than a counted failure: `base` `TestInvisibleField.test_uncommented_invisible_field` (which passes) flags `invisible="1"` on `sale_order_id` in the new wizard view. Rule (a) selects only `psae_gold_invoice_vat`'s own 4 tests, which pass, so **the rules miss it**. Candidate rule (d): an added or changed XML view → `base`'s tests that check every view (grep `$ODOO/odoo/addons/base/tests/test_views.py` for classes that loop over all views).
+  - All 91 counted post_install failures/errors and both at_install failures trace into `aimshee_gold_lot_costing` and `psae_tiered_loyalty`, which the PR does not touch → probably baseline. Confirm with the 18.0 staging logs.
 - **sharjah#115 vs #116** (64 vs 92 failing tests): **61 fail in both builds**, on two different branches (`pre-production` / `staging` bases) → baseline candidates, not misses. Most trace into `sharjah_hr_holidays/models/hr_employee.py:25`.
   - Only in #116 (31): 27 are in the payroll stack (`hr_payroll*`, `l10n_us_hr_payroll_account`). These modules are in scope only on the staging side (`sharjah_payroll_civilian`; 211 modules vs 186), and they fail in `sharjah_hr_holidays` code the PR does not touch → baseline of `staging`. Three are `calendar` tours, cause unknown (flaky?). One is probably the PR's: `hr_appraisal` tour `test_send_appraisal_request_by_email_flow` cannot find `button[name='action_send_appraisal_request']` — check `sharjah_hr_appraisal_grievance/views/hr_appraisal_views.xml`. That would be rule (b), via `hr.appraisal`.
   - Only in #115 (3), all probably the PR's:
     - `planning` `TestUserAccess.test_user_can_archive_another_employee`: traceback in `sharjah_hr/models/hr_employee.py:185/212`, a file the PR changes → rule (b), via `hr.employee`.
     - `web` `MobileWebSuite.test_qunit_mobile`: 4/347 JS tests fail, and the PR changes a JS widget and SCSS → candidate rule (e): a changed JS/SCSS/asset file → the `web` JS suites.
     - `base` `TestNeutralize.test_10_neutralize`: a neutralize SQL statement references a missing column `sms_sharjah_applicationid` → another `base` all-module check, like (d).
-- **alan#44**: no test signal yet (see the missing logs above).
+- **sharjah at_install**: every error in both builds is the same `IndexError` from `sharjah_hr_holidays/models/hr_employee.py:25` → baseline. The exception is PR #115's `sharjah_employee_update` `TestHrEmployeeUpdate.test_inverse_work_contact_details` (`'existing@test.com' != 'updated1@test.com'`); the PR changes `sharjah_employee_update/models/hr_employee_update.py` → rule (a) hit.
+- **alan#44**: red for a reason unrelated to the PR. The install fails because `pdc_management` lives in the `psae-internal` submodule, which runbot does not mount (Task 0.1). No test signal; count it as "baseline (install)", not as a hit or a miss.
 
 - [ ] **Step 2: For each PR, apply the static rules from spec §5 by hand**
 
@@ -424,6 +429,26 @@ For each failing runbot test, write a row: `test | module | selected by rule? (w
 - (f), also a candidate: a changed `data/neutralize.sql` or a model with `_neutralize` → `base` `TestNeutralize`.
 
 Mark a failure "baseline" when it also fails on the base branch: it is not a miss.
+
+For aimshee#28, check the baseline locally. Its base is `staging` = `f9713f5`, the parent of the PR head. Export it, install it, and run only the PR build's failing tests:
+
+```bash
+mkdir -p $M0/src/aimshee-staging && git -C /home/odoo/Dev/custom/psae-aimshee archive f9713f5 | tar -x -C $M0/src/aimshee-staging
+STAGING_MODS=aimshee_gold_lot_costing,psae_barcode_tags,psae_gold_exchange,psae_tiered_loyalty
+TAGS=$(grep -hE " (FAIL|ERROR): " $M0/runbot-postinstall.log | sed -E 's/.*odoo\.addons\.([a-z_0-9]+)\..* (FAIL|ERROR): (Subtest )?([A-Za-z0-9_]+)\.([A-Za-z0-9_]+).*/\/\1:\4.\5/' | sort -u | paste -sd,)
+dropdb --if-exists odooci_m0_stg
+cd $ODOO && $PY odoo-bin -d odooci_m0_stg --addons-path=$M0/src/aimshee-staging,$ODOO/addons,$ENT \
+  --data-dir $M0/data -i $STAGING_MODS --stop-after-init --max-cron-threads 0 --logfile $M0/stg-install.log
+cd $ODOO && $PY odoo-bin -d odooci_m0_stg --addons-path=$M0/src/aimshee-staging,$ODOO/addons,$ENT \
+  --data-dir $M0/data --test-enable --test-tags "-at_install,$TAGS" --stop-after-init --max-cron-threads 0 \
+  --http-interface 127.0.0.1 --http-port 18069 --logfile $M0/stg-tests.log
+grep -E "tests when loading database" $M0/stg-tests.log
+grep -hE " (FAIL|ERROR): " $M0/stg-tests.log | sed -E 's/.* (FAIL|ERROR): /\1 /' | sort -u > $M0/stg-failures.txt
+comm -13 <(LC_ALL=C sort $M0/stg-failures.txt) <(LC_ALL=C sort $M0/runbot-failures.txt)   # failing on the PR only = not baseline
+dropdb odooci_m0_stg; rm -rf $M0/data/filestore/odooci_m0_stg
+```
+
+Expected: the `comm` output is empty, meaning all 91 also fail on staging, so they are baseline. The PR's only own problem, the stray ERROR from `TestInvisibleField`, is not in this list: it needs the new module installed. (`$M0/runbot-failures.txt` comes from Task 0.3 Step 3.)
 
 - [ ] **Step 3: Summarize** under `## Replay`: per PR, the hits out of the failing tests the PR caused (baseline failures excluded) with rules (a)–(c) only and with (d)–(f) added, the misses with their reason, and the number of baseline failures.
 
@@ -449,6 +474,13 @@ Mark a failure "baseline" when it also fails on the base branch: it is not a mis
      - Code impact: Tasks 7 (`odoo_args`), 9 (`_prepare`, `_run_tests`, a new `_at_install_part`) and the spec §6/§7.
   2. **Exclusions.** Runbot excludes known-broken tests per version (the three 18.0 `-` tags in Task 0.1). Proposed default: an `exclude_tests` list per version in `config.toml`, seeded for 18.0 with those three tags (none for 19.0, whose builds use a bare `-at_install`) and appended to every `--test-tags` odoo-ci passes: workers, the at_install part, `_prepare` (Tasks 1 `VersionConfig` and 9). Otherwise odoo-ci reports failures that runbot hides.
   3. **Odoo commit.** Runbot built against the odoo/enterprise heads of the build day; folders are named by tree hash (Task 0.1). This matches the plan's "tracked branch head + daily fetch". No change is needed, but record it in the spec's assumptions as confirmed.
+  4. **Submodules.** Runbot does not mount client-repo submodules (alan: `psae-internal`). Its addons path is the repo root + odoo + enterprise, and `-i` lists only repo-root modules. The plan instead puts submodule module containers on the addons path (spec §1, Tasks 2–4: `module_containers`, `export_tree` with submodules), so a branch that runbot cannot install would install locally and look green. Proposed default: mirror runbot.
+     - The addons path is the repo root only (plus odoo/enterprise).
+     - Before the template build, if the scope needs a module found only in a submodule, end the run as `error` with one `install` result: `runbot will fail: <module> (needed by <client module>) is only in submodule <path>, which runbot does not mount`.
+     - A per-repo `.odoo-ci.toml` `submodules = true` restores today's behaviour for repos where runbot is configured to provide them.
+     - Code impact: Tasks 2 (`module_containers`), 4 (`export_tree` keeps submodules only when enabled) and 9, and the spec §1/§4.
+
+     Confirm with the PS runbot owners that this is intended, rather than a runbot config gap to fix on their side.
 
 - [ ] **Step 3: Commit** (message `Step 0: decision`), then **report to the user and wait for go-ahead.**
 

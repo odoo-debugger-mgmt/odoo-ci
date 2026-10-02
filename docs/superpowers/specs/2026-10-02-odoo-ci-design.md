@@ -220,10 +220,17 @@ Already known from runbot logs (psae-aimshee builds 789451/789454, sharjah-gover
   Without `-at_install`, Odoo 16–19 also run at_install tests on an existing DB.
 - Client code can break a *standard* module's at_install test when it loads before that module
   (aimshee: `sale_purchase_stock`), so a full run must reproduce the at_install build.
+- Runbot does not mount client-repo submodules: `--addons-path` is repo root + odoo + enterprise,
+  and `-i` lists repo-root modules. alan's `alan_account_reports` depends on `pdc_management`,
+  which is only in its `psae-internal` submodule, so every build of that repo fails at install.
+  This contradicts §1/§4 (addons path includes submodules); to be decided at the Step 0 gate.
 - An install failure leaves later builds testing a half-installed DB (alan: 157 errors in `base`).
+- A stray ERROR log line during a passing test is not counted in Odoo's failed/error totals
+  but still reported by runbot (aimshee#28's only own problem is one).
 - Runbot excludes known-broken tests per version with `-` tags (three for 18.0, none for 19.0).
 - Sources are mounted by git tree hash; odoo/enterprise were the branch heads of the build day.
-  Staging is also built against Odoo master; that is out of scope here.
+  Staging is also built against Odoo master, where 18.0 client modules are not installable
+  (only standard modules get tested); out of scope here.
 - post_install is slow and lopsided: aimshee 3320 tests in 82 min (`web` 1492 s), sharjah
   ~3300 tests in ~2 h (`website` 1961 s, `web` 1613 s). Whole-module shards cannot beat the
   heaviest module; shards must go down to class/method (§7), floor ≈ `web:WebSuite.test_unit_desktop`
