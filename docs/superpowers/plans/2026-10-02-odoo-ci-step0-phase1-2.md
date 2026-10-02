@@ -5420,6 +5420,46 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 ---
 
+### Task 11b: Runbot fidelity defaults (decided at the Step 0 gate)
+
+The user accepted the four proposed defaults of Task 0.5 on 2026-10-02. This task implements three of them; the fourth (Odoo commit) needs no code. Runbot facts behind them: `docs/measurements/step0.md`.
+
+**Files:**
+- Modify: `src/odoo_ci/config.py` (`VersionConfig.exclude_tests`, `DEFAULT_EXCLUDE_TESTS`, `load_config`)
+- Modify: `src/odoo_ci/project.py` (`RepoSettings.submodules`)
+- Modify: `src/odoo_ci/odoo_cmd.py` (`build_odoo_env` adds submodule containers only when enabled)
+- Modify: `src/odoo_ci/scope.py` (`submodule_only_deps`)
+- Modify: `src/odoo_ci/testspec.py` (`worker_tags`, `at_install_tags`)
+- Modify: `src/odoo_ci/runner.py` (`_execute`, `_prepare`, `_run_tests`, new `_at_install_part`)
+- Test: `tests/test_config.py`, `tests/test_project.py`, `tests/test_scope.py`, `tests/test_testspec.py`, `tests/test_runner_odoo.py`
+
+**Interfaces:**
+- Consumes: Tasks 1–9 as built.
+- Produces:
+  - `VersionConfig(version, venv, sources, exclude_tests: tuple[str, ...] = ())`; `DEFAULT_EXCLUDE_TESTS: dict[str, tuple[str, ...]]`, used by `load_config` when a version has no `exclude_tests` key (an explicit `exclude_tests = []` means none).
+  - `RepoSettings(..., submodules: bool = False)`, read from `.odoo-ci.toml` `submodules = true`.
+  - `scope.submodule_only_deps(roots, tree, index) -> list[tuple[str, str, str]]`: `(missing module, needed by, submodule dir)` for every dependency of the scope that is absent from `index` but present in one of `module_containers(tree)`.
+  - `testspec.worker_tags(specs, exclude, *, at_install=False) -> str`: `"-at_install,<specs>,<exclude>"` (no `-at_install` when `at_install=True`, used by `tags` mode, which passes the user's tags through).
+  - `testspec.at_install_tags(modules, exclude) -> str`: `"/m1,/m2,-post_install,<exclude>"`; with `modules=None`, `"-post_install,<exclude>"` (all modules, like runbot's at_install build).
+
+**Behaviour:**
+1. **Exclusions.** Every `--test-tags` odoo-ci passes ends with the version's `exclude_tests`. `DEFAULT_EXCLUDE_TESTS["18.0"]` is the three runbot tags from Task 0.1, and other versions default to none.
+2. **Workers run post_install tests only.** Worker tags are `worker_tags(specs, exclude)`. `tags` mode adds no `-at_install`.
+3. **Prepare runs the at_install tests of what it installs or updates**, with `at_install_tags(to_install + to_update, exclude)`. It records `result` events like a worker, with `worker=None`. Exit code 0 or 1 means installed (1 = some test failed); anything else is an install failure, as before.
+4. **`full` mode adds an at_install part**, mirroring runbot's at_install build. It starts after the template phase and runs in a thread next to the post_install workers. On a fresh DB `odooci_run_<id>_ati` it runs `-i <client modules at head>` with `at_install_tags(None, exclude)`, `http_port = http_port_base + workers`, worker number `workers` (one past the last shard). Results and log errors are recorded like a worker's. An exit code other than 0/1 adds one `install` error result ("installing the client modules on a fresh database failed …"), and the run ends `error`. The DB is dropped with the run's other DBs.
+5. **Submodules are off by default.** `build_odoo_env` puts `module_containers(client_tree)` on the addons path only when `settings.submodules` is true. When false, `_execute` calls `submodule_only_deps` before the template phase. If it finds any, it raises `ScopeError("runbot will fail to install: <dep> (needed by <module>) is only in submodule <dir>, which runbot does not mount; set submodules = true in .odoo-ci.toml if your runbot provides it")`, one line per finding. The run ends `error`.
+
+**Tests to write first (each must fail before its code exists):**
+- `test_config.py::test_exclude_tests_default_per_version_and_explicit_override`: a config with `18.0` (no key), `17.0` (no key) and `19.0` (`exclude_tests = ["-/x"]`) loads 18.0 → the three runbot tags, 17.0 → `()`, 19.0 → `("-/x",)`; `exclude_tests = []` on 18.0 → `()`.
+- `test_project.py::test_submodules_setting_defaults_off`: no file → `False`; `submodules = true` → `True`.
+- `test_scope.py::test_submodule_only_deps_names_the_missing_module_and_its_submodule`: a tree with root module `a` depending on `inner`, where `inner` exists only in `psae-internal/inner` → `[("inner", "a", "psae-internal")]`; with `inner` in the index → `[]`.
+- `test_testspec.py::test_worker_and_at_install_tags`: `worker_tags(["/a"], ("-/x",)) == "-at_install,/a,-/x"`; `worker_tags(["t"], (), at_install=True) == "t"`; `at_install_tags(["a", "b"], ("-/x",)) == "/a,/b,-post_install,-/x"`; `at_install_tags(None, ()) == "-post_install"`.
+- `test_runner_odoo.py::test_full_run_adds_an_at_install_part_and_workers_skip_at_install_tests`: give the fixture module an `at_install`-tagged test (`TestFixtureAtInstall.test_at_install`, which passes) and run `full`. Its result appears exactly once (from the at_install part, worker == the run's `workers` value). No `odooci_run_<id>*` DB is left.
+- `test_runner_odoo.py::test_prepare_runs_at_install_tests_of_changed_modules`: after a change to `odooci_fixture`, a `changed` run has `TestFixtureAtInstall.test_at_install` once, with `worker is None`.
+- `test_runner_odoo.py::test_module_needed_only_from_a_submodule_fails_like_runbot`: a client repo whose root module depends on a module that exists only in a submodule container → run `error`, and the error names the module and the submodule.
+
+**Commit:** `Runbot fidelity: exclusions, at_install part, submodules off by default`.
+
 ## Phase 2 — Parallel workers and the agent skill
 
 ### Task 12: Shard tests across parallel workers
