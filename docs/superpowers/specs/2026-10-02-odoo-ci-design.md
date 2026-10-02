@@ -66,7 +66,7 @@ Daemon auto-starts on first CLI/MCP call (pidfile + port file), like cc's daemon
      new required field, ACL/record-rule, manifest deps) → model-wide.
    - *Traced map (when available):* tests whose recorded trace hit a changed function or
      touched model; new code with no history falls back to static rules. Union of both.
-   - If the selection exceeds a threshold (e.g. >60% of scope) → recommend `full`.
+   - If the selection exceeds a threshold (default >60% of scope, configurable) → recommend `full`.
    - Every selection stores an **explanation** (test ← reason) for humans and AI.
 5. **DB manager** — template DB per key (version, odoo SHA, enterprise SHA, closure,
    base commit of repo+submodules): installs the closure at base revision without tests,
@@ -119,7 +119,7 @@ Daemon auto-starts on first CLI/MCP call (pidfile + port file), like cc's daemon
 Install/upgrade failure in prepare → run fails with the install traceback as the single
 "failure" (that is what runbot shows too). Worker crash/timeout → its unfinished classes
 are marked `error` and requeued once. Missing Chrome for tours → those tests `skipped`
-with a clear reason. Stale Odoo checkout (older than N days than runbot) → warning on
+with a clear reason. Stale Odoo checkout (last commit older than 7 days, configurable) → warning on
 every run, recorded SHAs shown. Daemon restart → interrupted runs marked `aborted`.
 
 ## Fidelity items to verify first (spike before building selection)
@@ -145,7 +145,7 @@ and no `-u`. Odoo 15 is out of scope (its venv is Python 3.14).
 - Uses the developer's existing Odoo/enterprise checkouts and local Postgres; the tool
   never pulls or modifies those checkouts, it only records their SHAs and warns when stale.
 - Supported Odoo versions: 16.0–19.0.
-- Test-coverage verification on runbot parity is done by comparing one full local run with
+- Runbot parity is checked by comparing one full local run with
   one real runbot build on the same commit.
 
 ## Verification
