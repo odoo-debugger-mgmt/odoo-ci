@@ -1,6 +1,6 @@
 # odoo-ci — local, change-aware runbot for Odoo PS repos
 
-Status: design approved 2026-10-02 · Author: salm@odoo.com
+Status: design in review (rev 2, 2026-10-02) · Author: salm@odoo.com
 
 ## Context
 
@@ -12,105 +12,180 @@ many standard tests.
 
 Goal: a tool every PS dev installs locally that reproduces the runbot verdict much faster
 by running **only the tests a change can affect**, lets the dev finish everything in one
-sitting, and exposes clean APIs so AI agents can run tests, read failures, rerun and fix.
+sitting, and gives AI agents a clean way to run tests, read failures, rerun and fix.
 
 Success = local fast loop in minutes; "fast run green" ⇒ runbot very likely green, with a
-background full run (same scope as runbot) as the safety net before assigning a reviewer;
-failures that already exist on the base branch are labelled "not yours" automatically.
+full run (same scope as runbot) as the safety net before assigning a reviewer; failures
+that already exist on the base branch are labelled "not yours" automatically.
 
-Decisions made with the user: local tool packaged for the PS team · hybrid test selection
-(static rules day one → execution-traced impact map once a full run exists) · standalone
-package with CLI (`--json`) + MCP server · local web dashboard · optional git pre-push
-hook · architecture A (local daemon; everything else is a client) · daemon runs full base
-runs in the background. Out of v1: talking to real runbot, upgrade-from-dump tests.
+Decisions made with the user:
+- Local tool, packaged for the PS team; standalone Python package.
+- Hybrid test selection: static rules from day one → execution-traced impact map once a
+  full run exists for the project.
+- AI interface = the CLI with `--json` output + an `odoo-ci` skill shipped in psae-ai.
+  **No MCP server** (agents in Claude Code / Codex / Gemini / Cursor all have a shell; MCP
+  can be added later as a thin wrapper if a shell-less client ever needs it).
+- Local web dashboard; optional git pre-push hook.
+- Architecture: one local daemon; CLI, hook and dashboard are its clients.
+- Odoo/enterprise/themes source repos are configured per version with a tracked branch;
+  the daemon fetches them daily; a change in source (or in a project's base branch)
+  invalidates that project's cache and triggers a background full run.
+
+Out of v1: talking to the real runbot, upgrade-from-client-dump tests, MCP server.
+
+## Terms
+
+- **Project** — one client repo on disk (e.g. `~/Dev/custom/psae-al-gheena-pharma`)
+  including its submodules (`psae-internal`). Branches are not projects: every run is
+  "project X, working tree at commit Y, compared to base branch Z".
+- **Scope** — the project's installable modules + their transitive `depends` + the
+  `auto_install` modules they trigger. A **full run** runs every test in the scope (=
+  runbot). A **fast run** runs the selected subset.
+- **Source snapshot** — for one Odoo version: the exact commits of odoo, enterprise and
+  design-themes the tool runs against.
+- **Baseline** — the result of a full run of a project's base branch on one source
+  snapshot. Always per project (installed modules and merged client code change which
+  tests fail), never shared between projects.
 
 ## Architecture
 
 New repo `/home/odoo/Dev/odoo-ci` (name tentative), Python ≥3.12, installed with
-`uv tool install`. Four clients, one daemon:
+`uv tool install`.
 
 ```
- CLI (odoo-ci …, --json) ─┐
- MCP server (stdio)  ─────┼──HTTP(localhost)──► odoo-ci daemon (FastAPI)
- git pre-push hook  ──────┤                      ├─ scheduler/queue (interactive > background)
- dashboard (browser) ─────┘                      ├─ planner (scope, selection, sharding)
+ CLI (odoo-ci …, --json) ─┐                      odoo-ci daemon (FastAPI, localhost)
+ git pre-push hook  ──────┼──HTTP(localhost)──►  ├─ source manager (fetch, worktrees, change detection)
+ dashboard (browser) ─────┘                      ├─ scheduler/queue (interactive > background)
+ AI agents use the CLI                           ├─ planner (scope, selection, sharding)
                                                  ├─ DB manager (templates, clones, GC)
                                                  ├─ worker pool → odoo processes in project venv
                                                  │     via bootstrap.py (stdlib only)
                                                  └─ SQLite store (~/.local/share/odoo-ci)
 ```
 
-Daemon auto-starts on first CLI/MCP call (pidfile + port file), like cc's daemon.
+The daemon auto-starts on the first CLI call (pidfile + port file), like cc's daemon.
 
 ## Components
 
-1. **Project resolver** — repo path → Odoo version (branch prefix `18.0-…`, else
-   `.gitmodules` branch, else manifest `version`), odoo/enterprise/themes paths + venv
-   (read from `~/Dev/odools.toml` profiles produced by `tools/odools-sync`, overridable in
-   `~/.config/odoo-ci/config.toml`), addons path = configured dirs + repo root + submodules
-   (same rule as `psae-ai/scripts/odoo-dev`). Optional per-repo `.odoo-ci.toml`: base
-   branch, extra/excluded modules, demo-data flag, excluded tests.
-2. **Scope builder** — installable client modules → transitive `depends` closure +
-   triggered `auto_install` modules (manifest AST parse, cached per Odoo/enterprise SHA).
-   This closure is the "full run" scope = runbot scope.
-3. **Static index** (per version + SHA, cached) — AST scan of all addons: model
+1. **Project resolver** — turns "I'm in this folder" into everything needed to start
+   Odoo, so `odoo-ci run` works with no arguments and agents can't pass wrong flags:
+   Odoo version (branch prefix `18.0-…`, else `.gitmodules` branch, else manifest
+   `version` — branches like `4828617-record-rules-salm` have no prefix), venv, source
+   snapshot for that version, addons path (source worktrees + repo root + submodules, same
+   rule as `psae-ai/scripts/odoo-dev`), base branch (default `staging`, overridable).
+   It is also the cache key root: nothing cached for one project leaks into another.
+   Optional per-repo `.odoo-ci.toml`: base branch, extra/excluded modules, demo-data flag,
+   excluded tests.
+2. **Source manager** — config lists, per version, the source repos (odoo, enterprise,
+   design-themes) by path + tracked branch (e.g. `origin/18.0`); defaults imported from
+   `~/Dev/odools.toml`.
+   - Runs `git fetch` on them daily (only updates remote-tracking refs; never touches the
+     developer's checkout or working files).
+   - Tests always run from tool-owned `git worktree`s pinned at the snapshot commit
+     (`~/.local/share/odoo-ci/src/<repo>-<version>`), so local edits or other branches
+     checked out in the developer's Odoo folder never affect results.
+   - Change detection is by commit hash of the tracked branch, not by "a pull happened".
+   - It also watches each active project's base branch (e.g. `origin/staging`), fetched
+     with the same daily job and on every run.
+3. **Scope builder** — manifest AST parse of the closure, cached per snapshot.
+4. **Static index** (per version + snapshot, cached) — AST scan of all addons: model
    ownership (`_name`/`_inherit`), test classes per module with tags (`@tagged`,
-   `tests/__init__.py` imports), view inheritance (`inherit_id`).
-4. **Selector** (hybrid)
-   - Diff = working tree (incl. uncommitted) vs merge-base with base branch.
+   `tests/__init__.py` imports), view inheritance (`inherit_id`), tours (`start_tour`
+   calls per test).
+5. **Selector** (hybrid)
+   - Diff = working tree (incl. uncommitted) vs merge-base with the base branch.
    - Changed lines → enclosing functions / class bodies (AST of old+new file); XML/CSV →
      touched models/views; manifest changes → scope change.
    - *Static rules:* all tests of changed modules + client modules depending on them;
-     post_install tests of closure modules that define/inherit the touched models;
+     post_install tests of scope modules that define/inherit the touched models;
      widening rules for high-blast-radius changes (create/write/unlink/compute override,
      new required field, ACL/record-rule, manifest deps) → model-wide.
-   - *Traced map (when available):* tests whose recorded trace hit a changed function or
-     touched model; new code with no history falls back to static rules. Union of both.
-   - If the selection exceeds a threshold (default >60% of scope, configurable) → recommend `full`.
+   - *Traced map (when available):* tests whose recorded trace hit a changed function,
+     touched model or rendered view; new code with no history falls back to static rules.
+     Union of both.
+   - Tours: see *Tours* section.
+   - If the selection exceeds a threshold (default >60% of scope, configurable) →
+     recommend `full`.
    - Every selection stores an **explanation** (test ← reason) for humans and AI.
-5. **DB manager** — template DB per key (version, odoo SHA, enterprise SHA, closure,
-   base commit of repo+submodules): installs the closure at base revision without tests,
-   saved as `odooci_tpl_<hash>` + filestore. Run = clone template (`CREATE DATABASE …
-   TEMPLATE`, filestore `cp --reflink=auto`) → *prepare* (`-u` changed modules, `-i` new
-   ones, runs selected at_install tests) → clone prepared DB once per worker. LRU GC of
-   `odooci_*` DBs/filestores with a disk cap.
-6. **Worker pool** — N workers (default `min(cores/2, 6)`), each own DB clone and unique
-   `--http-port` (HttpCase/tours). Shards by test class using historical durations
-   (longest-first). Each runs `venv/python bootstrap.py <odoo args> --test-tags <spec>
-   --stop-after-init`. Interactive runs preempt background ones.
-7. **bootstrap.py** — injected into the project venv's python; patches Odoo's test result
-   class to stream NDJSON events (start/pass/fail/error/skip, duration, traceback, captured
-   log tail) and, when tracing is on, records per test: executed code objects via
-   `sys.monitoring` (PY_START, disabled per code object after first hit → near-zero cost)
-   and models accessed via an `Environment.__getitem__` hook. No log parsing.
-8. **Scheduler & background jobs** — queue with priorities. Background jobs: **full base
-   run** in a dedicated git worktree (`~/.local/share/odoo-ci/worktrees/<repo>@<sha>`, never
-   touching the dev's checkout) when the base branch gets new commits (periodic `git fetch`)
-   or the Odoo/enterprise SHA changes; traced, so it refreshes the impact map, the duration
-   history and the **baseline** (known failures). Concurrency cap + quiet-hours config.
-9. **Classifier** — every failure is labelled: `new` (yours), `baseline` (also fails on
-   latest base full run at same Odoo SHA → "not yours", exception #1 candidate), or
-   `flaky` (auto-retried once on a fresh clone and passed). Optional precise check: rerun
-   just the failing tests on a base-branch worktree.
-10. **Store** (SQLite): projects, runs (mode, SHAs, selection explanation, status),
-    test_results (module, class, method, status, duration, traceback, log excerpt,
-    classification), templates, impact_map (test → functions/models), baselines.
-    Full logs per worker on disk.
+6. **DB manager** — template DB per key (source snapshot, scope, base commit of
+   repo+submodules): installs the scope at base revision without tests, saved as
+   `odooci_tpl_<hash>` + filestore. Run = clone template (`CREATE DATABASE … TEMPLATE`,
+   filestore `cp --reflink=auto`) → *prepare* (`-u` changed modules, `-i` new ones, runs
+   selected at_install tests) → clone prepared DB once per worker. LRU GC of `odooci_*`
+   DBs/filestores/worktrees with a disk cap.
+7. **Worker pool** — N workers (default `min(cores/2, 5)`; Chrome for tours costs
+   ~300–500 MB each), each with its own DB clone and unique `--http-port`. Shards by test
+   class using historical durations (longest-first). Each runs
+   `venv/python bootstrap.py <odoo args> --test-tags <spec> --stop-after-init`.
+   Interactive runs preempt background ones.
+8. **bootstrap.py** — runs in the project venv's python; patches Odoo's test result class
+   to stream NDJSON events (start/pass/fail/error/skip, duration, traceback, captured log
+   tail, tour screenshot paths) and, when tracing is on, records per test: executed code
+   objects via `sys.monitoring` (PY_START, disabled per code object after first hit →
+   near-zero cost), models accessed via an `Environment.__getitem__` hook, and views
+   rendered. HttpCase servers run in the test process, so tours' server-side code is
+   traced too. No log parsing.
+9. **Scheduler & invalidation** — priority queue (interactive > background).
+   - A project's baseline is valid for exactly one (odoo, enterprise, themes, client
+     base-branch) commit tuple.
+   - When the source snapshot moves, the source manager diffs old..new: if any changed
+     path is in the framework (`odoo/` incl. `base`, `web`) or in a module in a project's
+     scope → that project is invalidated (template rebuild + background full run of its
+     base branch, traced). Otherwise its baseline is carried over to the new snapshot
+     unchanged. Same for a new commit on the project's base branch.
+   - Only **active projects** (used in the last 14 days, configurable) get background
+     runs; others are rebuilt lazily on next use.
+   - Coalescing: if several updates arrive while a job is queued, only the latest
+     snapshot is built.
+   - No blocking: until the new template + baseline are ready, fast runs keep using the
+     previous consistent snapshot; the switch is atomic. Status shows e.g.
+     `18.0 @ 840e84e (update → abc123 building, 40%)`.
+   - Background runs can be limited to idle time / configured hours.
+   - Each full run also refreshes the impact map and duration history.
+10. **Classifier** — every failure is labelled:
+    - `new` — yours.
+    - `baseline` — also fails in the project's baseline for the same snapshot → "not
+      yours". If it also fails in the run that followed a source update with no client
+      change, it is reported as **"base branch red on current Odoo"** (a standard change
+      broke existing client code, or a standard bug — exception #1 candidate).
+    - `flaky` — retried once on a fresh clone and passed.
+    - While the baseline for the current snapshot is still building: fallback check that
+      reruns only the failing tests on a worktree of the base branch.
+11. **Store** (SQLite): projects, snapshots, runs (mode, commit tuple, selection
+    explanation, status), test_results (module, class, method, status, duration,
+    traceback, log excerpt, screenshots, classification), templates, impact_map
+    (test → functions/models/views), baselines. Full logs per worker on disk.
+
+## Tours
+
+Tours (HttpCase + headless Chrome) are among the slowest, flakiest and most
+customization-sensitive tests (~770 `start_tour` calls in community 18.0 alone).
+- Run normally; one Chrome per worker. Chrome missing → loud warning on every run and
+  tour tests reported `skipped (no chrome)`, never silently green.
+- Selection: Python/XML changes map to tours through the trace (server code and views a
+  tour hit). JS/SCSS changes cannot be traced (global asset bundles): any client JS/SCSS
+  change selects all client tours + standard tours of the modules whose UI it patches.
+- Flakiness: failed tours are retried once on a fresh clone; pass on retry → `flaky`.
+- Debugging: Odoo's failure screenshots (and screencasts when enabled) plus the failing
+  step and browser console errors are attached to the failure, so agents can look at
+  the image.
 
 ## Interfaces
 
-- **CLI**: `odoo-ci run [--fast(default)|--full|--failed|--module M|--tags T] [--wait] [--json]`,
-  `status`, `results <run>`, `failure <test>`, `explain <run>`, `baseline [--now]`,
-  `cancel`, `daemon start|stop|status`, `hook install [--block]`, `gc`.
-- **MCP tools** (thin wrapper over the daemon API; async-friendly): `run_tests(repo, mode,
-  modules?, tags?)` → run_id; `wait_for_run(run_id, timeout)`; `get_run(run_id)` (summary
-  + counts by classification); `list_failures(run_id, classification?)`;
-  `get_failure(test_id)` (traceback, log excerpt, test source location, the changed code
-  it hit, baseline status); `rerun_failed(run_id)`; `explain_selection(run_id)`;
-  `cancel_run(run_id)`; `baseline_status(repo)`.
+- **CLI** (every command supports `--json` with a stable, documented schema — this is the
+  AI interface):
+  `odoo-ci run [--fast(default)|--full|--failed|--module M|--tags T] [--wait]`,
+  `status`, `results <run>`, `failures <run> [--label new|baseline|flaky]`,
+  `failure <test>` (traceback, log excerpt, test source location, screenshots, the
+  changed code it hit, baseline status), `explain <run>`, `rerun-failed <run>`,
+  `cancel <run>`, `sources [status|fetch]`, `baseline [status|run]`,
+  `daemon start|stop|status`, `hook install [--block]`, `gc`.
+  `run` returns a run id immediately; `--wait` blocks with a timeout, so agents can poll.
+- **psae-ai skill `odoo-ci`** — teaches agents the loop: run → failures → failure → fix
+  → rerun-failed → full run before requesting review.
 - **Dashboard** (FastAPI + Jinja + htmx, no JS build): projects → runs per branch → run
-  page (live progress, filterable tests, tracebacks, labels, selection explanation,
-  rerun buttons), baseline/template status.
+  page (live progress, filterable tests, tracebacks, screenshots, labels, selection
+  explanation, rerun buttons), snapshot/baseline/template status.
 - **pre-push hook**: runs `--fast --wait`, prints summary; warns by default, blocks with
   `--block`.
 
@@ -118,41 +193,54 @@ Daemon auto-starts on first CLI/MCP call (pidfile + port file), like cc's daemon
 
 Install/upgrade failure in prepare → run fails with the install traceback as the single
 "failure" (that is what runbot shows too). Worker crash/timeout → its unfinished classes
-are marked `error` and requeued once. Missing Chrome for tours → those tests `skipped`
-with a clear reason. Stale Odoo checkout (last commit older than 7 days, configurable) → warning on
-every run, recorded SHAs shown. Daemon restart → interrupted runs marked `aborted`.
+are marked `error` and requeued once. `git fetch` failure (offline, auth) → keep current
+snapshot, show warning with last successful fetch time. Daemon restart → interrupted runs
+marked `aborted`, interrupted background jobs requeued.
 
-## Fidelity items to verify first (spike before building selection)
+## Step 0 — measure before building (1–2 days, plain odoo-bin, no tool code)
 
-Get one real psxrunbot build log and confirm: exact module list (closure + auto_install),
-demo data on/off per version, test tags used, at_install vs post_install handling. Also
-verify per version (16–19) that post_install tests run on an existing DB with `--test-tags`
-and no `-u`. Odoo 15 is out of scope (its venv is Python 3.14).
+On `psae-al-gheena-pharma` (18.0):
+1. Time installing its scope from scratch (= template rebuild cost).
+2. Time the full suite with 1 worker vs 4–5 parallel workers on cloned DBs
+   (= background full run cost).
+3. Replay 2–3 past PRs that went red on runbot: would the static rules have selected the
+   tests that failed?
+4. With a real psxrunbot build log, confirm: module list (closure + auto_install), demo
+   data on/off, test tags, at_install vs post_install handling, which Odoo commit runbot
+   builds against. Verify per version (16–19) that post_install tests run on an existing
+   DB with `--test-tags` and no `-u`.
+
+Outcome decides: if (3) catches most real failures, build selection as designed; if not,
+ship phases 1–2 and treat selection as optional.
 
 ## Delivery phases (each usable on its own)
 
-1. Resolver, scope, template/clone, single worker, bootstrap NDJSON, SQLite, CLI with
-   `--full/--module/--tags/--failed`, daemon + queue.
-2. Parallel sharding + MCP server.
+1. Resolver, source manager (worktrees, daily fetch), scope, template/clone, single
+   worker, bootstrap NDJSON, SQLite, daemon + queue, CLI with `--full/--module/--tags/
+   --failed` and `--json`.
+2. Parallel sharding + psae-ai `odoo-ci` skill.
 3. Static selector + `explain` (fast mode becomes default).
 4. Dashboard + pre-push hook.
-5. Background base runs, baseline classification, flaky retry.
+5. Invalidation + background full runs, baseline classification, flaky retry.
 6. Tracing in bootstrap → impact map → hybrid selection.
 
 ## Assumptions (not yet confirmed)
 
 - "Done" = fast run green ⇒ runbot very likely green; the full run is the guarantee.
-- Uses the developer's existing Odoo/enterprise checkouts and local Postgres; the tool
-  never pulls or modifies those checkouts, it only records their SHAs and warns when stale.
-- Supported Odoo versions: 16.0–19.0.
-- Runbot parity is checked by comparing one full local run with
-  one real runbot build on the same commit.
+- psxrunbot builds against the latest commit of the version branch (to confirm in step 0).
+- Local Postgres; supported Odoo versions 16.0–19.0 (15.0's venv is Python 3.14).
+- Runbot parity is checked by comparing one full local run with one real runbot build on
+  the same commit.
 
 ## Verification
 
-- Unit: scope closure, version detection, diff→function mapping, selection rules, sharding.
+- Unit: scope closure, version detection, diff→function mapping, selection rules,
+  sharding, invalidation decision (changed paths × scope).
 - Integration: fixture client repo (based on `~/Dev/custom/estate`) against real Odoo 18:
-  template build, clone, `-u`, parallel run, NDJSON results, failure classification.
-- End-to-end: `psae-al-gheena-pharma` (18.0): full run vs runbot result on the same commit
-  (same failures), then an intentional breaking change → fast run selects and catches it in
-  minutes; MCP driven from Claude Code (`run_tests` → `list_failures` → fix → `rerun_failed`).
+  template build, clone, `-u`, parallel run, NDJSON results, failure classification,
+  snapshot switch.
+- End-to-end on `psae-al-gheena-pharma` (18.0): full run vs runbot result on the same
+  commit (same failures); an intentional breaking change → fast run selects and catches it
+  in minutes; an agent drives the loop through the CLI (`run` → `failures` → fix →
+  `rerun-failed`); advancing the Odoo snapshot to a commit touching `stock` invalidates
+  the project, one touching only `l10n_mx` does not.
