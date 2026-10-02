@@ -1,0 +1,130 @@
+import json
+
+import pytest
+from typer.testing import CliRunner
+
+from odoo_ci import cli
+from odoo_ci import config as config_mod
+from odoo_ci.client import DaemonError, WaitTimeout
+
+runner = CliRunner()
+
+
+class FakeClient:
+    def __init__(self, responses=None, final=None, wait_error=None):
+        self.responses = responses or {}
+        self.final = final
+        self.wait_error = wait_error
+        self.calls = []
+
+    def call(self, method, path, **kwargs):
+        self.calls.append((method, path, kwargs))
+        response = self.responses.get((method, path))
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    def wait(self, run_id, timeout, on_change=None):
+        if self.wait_error:
+            raise self.wait_error
+        return self.final
+
+
+def run_obj(status="passed", **extra):
+    run = {"id": 7, "status": status, "mode": "changed", "phase": None, "project_name": "psae-acme",
+           "version": "18.0", "counts": {"pass": 3}, "warnings": [], "error": None}
+    run.update(extra)
+    return run
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    client = FakeClient({("POST", "/runs"): {"run_id": 7}})
+    monkeypatch.setattr(cli, "_client", lambda: client)
+    return client
+
+
+def test_run_defaults_to_changed_mode_and_returns_the_run_id(fake, tmp_path):
+    result = runner.invoke(cli.app, ["run", "--repo", str(tmp_path), "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"run_id": 7}
+    _, _, kwargs = fake.calls[0]
+    assert kwargs["json"] == {"repo": str(tmp_path.resolve()), "mode": "changed", "modules": [],
+                              "tags": None, "from_run": None}
+
+
+def test_run_rejects_two_modes(fake):
+    result = runner.invoke(cli.app, ["run", "--full", "--tags", "x"])
+    assert result.exit_code == 2 and "only one of" in result.output
+
+
+@pytest.mark.parametrize("status,code", [("passed", 0), ("failed", 1), ("error", 2), ("cancelled", 2)])
+def test_run_wait_exit_code_follows_the_run(fake, status, code):
+    fake.final = run_obj(status)
+    result = runner.invoke(cli.app, ["run", "--full", "--wait", "--json"])
+    assert result.exit_code == code
+    assert json.loads(result.stdout)["status"] == status
+    assert fake.calls[0][2]["json"]["mode"] == "full"
+
+
+def test_wait_timeout_exits_3(fake):
+    fake.wait_error = WaitTimeout(run_obj("running", phase="tests"))
+    result = runner.invoke(cli.app, ["run", "--module", "a", "-m", "b", "--wait", "--json"])
+    assert result.exit_code == 3 and json.loads(result.stdout)["status"] == "running"
+    assert fake.calls[0][2]["json"]["modules"] == ["a", "b"]
+
+
+def test_failed_reruns_the_latest_finished_run(fake, tmp_path):
+    fake.responses[("GET", "/runs")] = {"runs": [{"id": 9, "status": "running"},
+                                                 {"id": 8, "status": "failed"}]}
+    result = runner.invoke(cli.app, ["run", "--failed", "--repo", str(tmp_path), "--json"])
+    assert result.exit_code == 0, result.output
+    body = fake.calls[-1][2]["json"]
+    assert body["mode"] == "failed" and body["from_run"] == 8
+
+
+def test_failed_without_history_is_an_error(fake, tmp_path):
+    fake.responses[("GET", "/runs")] = {"runs": []}
+    result = runner.invoke(cli.app, ["run", "--failed", "--repo", str(tmp_path)])
+    assert result.exit_code == 2 and "no finished run" in result.output
+
+
+def test_failures_lists_fail_and_error_results(fake):
+    fake.responses[("GET", "/runs/8/results")] = {"results": [
+        {"id": 1, "status": "fail", "module": "m", "klass": "C", "method": "test_x",
+         "test_id": "x", "duration": 1.0, "message": "boom\nmore"}]}
+    result = runner.invoke(cli.app, ["failures", "8"])
+    assert result.exit_code == 0
+    assert "m:C.test_x" in result.stdout and "boom" in result.stdout and "more" not in result.stdout
+    assert fake.calls[-1][2]["params"] == {"status": "fail,error"}
+
+
+def test_failure_shows_traceback_and_log(fake):
+    fake.responses[("GET", "/results/1")] = {
+        "id": 1, "run_id": 8, "status": "fail", "test_id": "x", "module": "m", "klass": "C",
+        "method": "test_x", "message": "boom", "traceback": "Traceback: boom", "log_tail": "LOG LINE",
+        "logfile": "/w.log", "screenshots": ["/s.png"], "duration": 1.0}
+    result = runner.invoke(cli.app, ["failure", "1"])
+    assert result.exit_code == 0
+    for text in ("Traceback: boom", "LOG LINE", "/w.log", "/s.png"):
+        assert text in result.stdout
+
+
+def test_daemon_errors_are_reported_cleanly(fake):
+    fake.responses[("POST", "/runs")] = DaemonError("Odoo 15.0 is not configured")
+    result = runner.invoke(cli.app, ["run"])
+    assert result.exit_code == 2 and "odoo-ci: Odoo 15.0 is not configured" in result.output
+
+
+def test_config_init_writes_once(monkeypatch, tmp_path):
+    target = tmp_path / "cfg" / "config.toml"
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", target)
+    odools = tmp_path / "odools.toml"
+    odools.write_text('[[config]]\nname = "18.0"\nodoo_path = "/o"\naddons_paths = []\n'
+                      'python_path = "/v/bin/python"\n')
+
+    first = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
+    second = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
+
+    assert first.exit_code == 0 and '[versions."18.0"]' in target.read_text()
+    assert second.exit_code == 2 and "--force" in second.output
