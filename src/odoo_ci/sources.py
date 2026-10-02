@@ -1,0 +1,118 @@
+"""Source snapshots (exported odoo/enterprise/design-themes trees) and client tree exports.
+
+Exports are `git archive` copies under data_dir, keyed by commit, so nothing the developer
+does in their own checkouts (other branches, local edits, unpushed commits) affects a run.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import Config
+from .errors import GitError, SourceError
+from .gitutil import export_tree, fetch, rev_parse
+from .project import Project
+
+MARKER = ".odoo-ci-export.json"
+
+
+@dataclass(frozen=True)
+class SourceRev:
+    name: str
+    sha: str
+    path: Path
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    version: str
+    revs: dict[str, SourceRev]
+
+    @property
+    def odoo_src(self) -> Path:
+        return self.revs["odoo"].path
+
+    def shas(self) -> dict[str, str]:
+        return {name: rev.sha for name, rev in sorted(self.revs.items())}
+
+    def addons_dirs(self) -> list[Path]:
+        dirs = [self.odoo_src / "addons"]
+        for name in ("enterprise", "design-themes"):
+            if name in self.revs:
+                dirs.append(self.revs[name].path)
+        return dirs
+
+    def describe(self) -> str:
+        return ", ".join(f"{name}@{sha[:8]}" for name, sha in self.shas().items())
+
+
+class SourceManager:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.src_root = cfg.data_dir / "src"
+        self.tree_root = cfg.data_dir / "trees"
+        self._lock = threading.Lock()
+
+    def current(self, version: str) -> Snapshot:
+        revs: dict[str, SourceRev] = {}
+        for name, src in self.cfg.versions[version].sources.items():
+            sha = rev_parse(src.path, src.branch)
+            if sha is None:
+                raise SourceError(f"{name} {version}: {src.branch} not found in {src.path}; run "
+                                  "`odoo-ci sources fetch` (or fix the branch in your config)")
+            path, _ = self._export(src.path, sha, self.src_root / f"{name}@{sha[:12]}")
+            revs[name] = SourceRev(name, sha, path)
+        return Snapshot(version, revs)
+
+    def export_client_tree(self, project: Project, sha: str) -> tuple[Path, list[str]]:
+        return self._export(project.root, sha, self.tree_root / f"{project.name}@{sha[:12]}")
+
+    def _export(self, repo: Path, sha: str, dest: Path) -> tuple[Path, list[str]]:
+        with self._lock:
+            marker = dest / MARKER
+            if marker.exists():
+                return dest, json.loads(marker.read_text())["warnings"]
+            partial = dest.with_name(dest.name + ".partial")
+            shutil.rmtree(partial, ignore_errors=True)
+            try:
+                warnings = export_tree(repo, sha, partial)
+            except GitError as e:
+                shutil.rmtree(partial, ignore_errors=True)
+                raise SourceError(str(e)) from e
+            (partial / MARKER).write_text(json.dumps({"repo": str(repo), "sha": sha, "warnings": warnings}))
+            shutil.rmtree(dest, ignore_errors=True)
+            partial.rename(dest)
+            return dest, warnings
+
+    def fetch_all(self) -> dict[str, str]:
+        results: dict[str, str] = {}
+        for version, vc in self.cfg.versions.items():
+            for name, src in vc.sources.items():
+                try:
+                    fetch(src.path, src.branch)
+                    results[f"{version}/{name}"] = "ok"
+                except GitError as e:
+                    results[f"{version}/{name}"] = str(e)
+        return results
+
+    def status(self) -> dict[str, dict[str, dict]]:
+        return {
+            version: {name: {"path": str(src.path), "branch": src.branch, "sha": rev_parse(src.path, src.branch)}
+                      for name, src in vc.sources.items()}
+            for version, vc in self.cfg.versions.items()
+        }
+
+    def gc(self, keep: set[Path]) -> list[Path]:
+        removed: list[Path] = []
+        with self._lock:
+            for root in (self.src_root, self.tree_root):
+                if not root.is_dir():
+                    continue
+                for d in sorted(root.iterdir()):
+                    if d not in keep:
+                        shutil.rmtree(d, ignore_errors=True)
+                        removed.append(d)
+        return removed

@@ -81,9 +81,11 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
    `~/Dev/odools.toml`.
    - Runs `git fetch` on them daily (only updates remote-tracking refs; never touches the
      developer's checkout or working files).
-   - Tests always run from tool-owned `git worktree`s pinned at the snapshot commit
-     (`~/.local/share/odoo-ci/src/<repo>-<version>`), so local edits or other branches
-     checked out in the developer's Odoo folder never affect results.
+   - Tests always run from tool-owned exports pinned at the snapshot commit
+     (`git archive` into `~/.local/share/odoo-ci/src/<repo>@<sha12>`), so local edits or
+     other branches checked out in the developer's Odoo folder never affect results.
+     (Exports instead of `git worktree`: same isolation, nothing written inside the
+     developer's `.git`, and client submodules export the same way.)
    - Change detection is by commit hash of the tracked branch, not by "a pull happened".
    - It also watches each active project's base branch (e.g. `origin/staging`), fetched
      with the same daily job and on every run.
