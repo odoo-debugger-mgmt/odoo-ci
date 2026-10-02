@@ -1,0 +1,106 @@
+"""Thin wrappers around the git CLI.
+
+Never modifies a working tree: read-only commands, `fetch` and `archive` only.
+"""
+from __future__ import annotations
+
+import hashlib
+import subprocess
+from pathlib import Path
+
+from .errors import GitError
+
+
+def git(repo: Path, *args: str, check: bool = True) -> str:
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if check and proc.returncode != 0:
+        raise GitError(f"git {' '.join(args)} failed in {repo}: {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def repo_root(path: Path) -> Path:
+    try:
+        return Path(git(path, "rev-parse", "--show-toplevel"))
+    except GitError as e:
+        raise GitError(f"{path} is not inside a git repository") from e
+
+
+def rev_parse(repo: Path, ref: str) -> str | None:
+    out = git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
+    return out or None
+
+
+def current_branch(repo: Path) -> str | None:
+    out = git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    return out or None
+
+
+def merge_base(repo: Path, a: str, b: str) -> str:
+    return git(repo, "merge-base", a, b)
+
+
+def is_dirty(repo: Path) -> bool:
+    return bool(git(repo, "status", "--porcelain"))
+
+
+def changed_paths(repo: Path, base_sha: str) -> list[str]:
+    """Paths differing between `base_sha` and the working tree, untracked files included.
+
+    Bytecode is ignored: running Odoo from the working tree writes __pycache__ into it.
+    """
+    tracked = git(repo, "diff", "--name-only", base_sha).splitlines()
+    untracked = git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
+    return sorted({p for p in tracked + untracked
+                   if p and "__pycache__" not in p.split("/") and not p.endswith(".pyc")})
+
+
+def submodules(repo: Path, sha: str) -> list[tuple[str, str]]:
+    subs = []
+    for line in git(repo, "ls-tree", "-r", sha).splitlines():
+        meta, path = line.split("\t", 1)
+        _mode, kind, obj = meta.split()
+        if kind == "commit":
+            subs.append((path, obj))
+    return subs
+
+
+def export_tree(repo: Path, sha: str, dest: Path) -> list[str]:
+    """Write the files of `repo` at `sha` (and its submodules) into `dest`. Returns warnings."""
+    dest.mkdir(parents=True, exist_ok=True)
+    archive = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", sha],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    untar = subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout, capture_output=True)
+    archive.stdout.close()
+    err = archive.stderr.read().decode().strip()
+    archive.wait()
+    if archive.returncode or untar.returncode:
+        raise GitError(f"exporting {repo}@{sha[:12]} failed: {err or untar.stderr.decode().strip()}")
+
+    warnings: list[str] = []
+    for path, sub_sha in submodules(repo, sha):
+        sub_repo = repo / path
+        if not (sub_repo / ".git").exists():
+            warnings.append(f"submodule {path} is not initialized in {repo}; "
+                            "its modules are not available")
+            continue
+        if rev_parse(sub_repo, sub_sha) is None:
+            warnings.append(f"submodule {path} commit {sub_sha[:12]} is missing locally "
+                            f"(run `git submodule update` in {repo})")
+            continue
+        warnings += export_tree(sub_repo, sub_sha, dest / path)
+    return warnings
+
+
+def fetch(repo: Path, ref: str) -> None:
+    """`fetch(repo, "origin/18.0")` runs `git fetch origin 18.0`: remote-tracking refs only."""
+    remote, _, branch = ref.partition("/")
+    if not branch:
+        raise GitError(f"{ref!r} is not a remote branch like origin/18.0")
+    git(repo, "fetch", "--quiet", remote, branch)
+
+
+def content_key(repo: Path, sha: str) -> str:
+    """Hash of top-level directories and submodule pointers at `sha` (top-level files ignored)."""
+    entries = [line for line in git(repo, "ls-tree", sha).splitlines()
+               if line.split()[1] in ("tree", "commit")]
+    return hashlib.sha256("\n".join(entries).encode()).hexdigest()[:16]
