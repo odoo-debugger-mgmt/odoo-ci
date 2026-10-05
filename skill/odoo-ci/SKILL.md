@@ -1,0 +1,48 @@
+---
+name: odoo-ci
+description: Run, read and fix Odoo tests locally with odoo-ci, the local change-aware psxrunbot. Use in an Odoo PS client repo when asked to run tests, check whether runbot will be green, investigate failing Odoo tests or tours, or before requesting a PR review. Not for writing new tests (see odoo-tests).
+---
+
+# odoo-ci: the local runbot loop
+
+`odoo-ci` runs the same kind of tests as psxrunbot (the client modules plus every module they
+depend on) on this machine, from a cached database, in parallel. Always pass `--json` and
+parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
+
+## The loop
+
+1. `odoo-ci run --json` (run it inside the client repo). Default mode `changed`: tests of the
+   modules changed against the base branch (uncommitted work included) and of the client
+   modules depending on them. Returns `{"run_id": N}` at once.
+2. `odoo-ci status N --json` until `status` is `passed`, `failed`, `error`, `cancelled` or
+   `aborted`. Poll every 30–60 s. The first run of a project builds a template database and
+   can take 10–30 minutes. If your shell allows long commands, `odoo-ci run --wait --timeout 3000 --json` does both.
+3. `failed`: `odoo-ci failures N --json`, then `odoo-ci failure <result id> --json` for each one:
+   `message`, `traceback`, `log_tail`, `screenshots` (for a tour, open the PNG).
+4. Fix the code, then `odoo-ci rerun-failed N --json`: only the failures, a few minutes. Repeat until green.
+5. Before saying the work is ready for review: `odoo-ci run --full --json` (same scope as
+   runbot, long) must end `passed`, or every remaining failure must be explained to the user.
+
+## Reading results
+
+- Run `status` `error`: the run itself failed (install or upgrade error, crash, timeout). Read
+  `error` on the run and the result whose `test_id` is `install`. No test ran; fix this first.
+- A `test_id` starting with `log:` is an ERROR log line outside an assertion. Runbot fails on
+  these too. `klass` and `method` name the test that was running, if any.
+- Read the run's `warnings`: uninitialized submodules, errors logged by the base install,
+  nothing to run.
+
+## Rules
+
+- Never say tests pass without a run whose `status` is `passed`; quote its run id.
+- Do not edit Odoo or enterprise source to make a test pass. If a failure looks like a bug in
+  standard Odoo, tell the user instead of working around it.
+- Do not start several runs at once; runs are queued one at a time.
+- `--wait` exit codes: 0 passed, 1 failed, 2 error or cancelled, 3 still running at `--timeout`.
+
+## Other commands
+
+- `odoo-ci run --module NAME --module NAME2 --json`: tests of these modules.
+- `odoo-ci run --tags "/module:Class.test_method" --json`: an exact Odoo test-tags spec.
+- `odoo-ci run --failed --json`: rerun the failures of this repo's latest finished run.
+- `odoo-ci cancel N`, `odoo-ci sources status --json`, `odoo-ci daemon status`.
