@@ -257,13 +257,22 @@ ship phases 1–2 and treat selection as optional.
 
 ## Delivery phases (each usable on its own)
 
-1. Resolver, source manager (worktrees, daily fetch), scope, template/clone, single
+Order revised after Step 0 (2026-10-05): baseline classification moved up next to the static
+selector, because ~99% of red in sampled runbot builds was already red on the base branch.
+Status as of 2026-10-05; deferred small items live in `docs/backlog.md`.
+
+1. **Done.** Resolver, source manager (exports, daily fetch), scope, template/clone, single
    worker, bootstrap NDJSON, SQLite, daemon + queue, CLI with `--full/--module/--tags/
    --failed` and `--json`.
-2. Parallel sharding + psae-ai `odoo-ci` skill.
-3. Static selector + `explain` (fast mode becomes default).
+2. **Done.** Parallel sharding (module, class and method units) + the `odoo-ci` skill
+   (`skill/odoo-ci/`; adding it to psae-ai is a separate PR). Also done, outside the
+   original phases: runbot fidelity (at_install part, per-version exclusions, submodules
+   off by default, venv test-package warning).
+3. **Next.** Static selector + `explain` (fast mode becomes default), together with the
+   baseline half of the old phase 5: background full runs of the base branch and
+   classification of failures as new / baseline ("not yours").
 4. Dashboard + pre-push hook.
-5. Invalidation + background full runs, baseline classification, flaky retry.
+5. Invalidation when the source snapshot moves, flaky retry.
 6. Tracing in bootstrap → impact map → hybrid selection.
 
 ## Assumptions (not yet confirmed)
