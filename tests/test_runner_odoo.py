@@ -196,3 +196,31 @@ def test_a_module_heavier_than_its_share_is_split_and_runs_each_test_once(stack)
     assert outcomes(stack, second["id"]) == outcomes(stack, first["id"])
     ids = [r["test_id"] for r in stack.store.results(second["id"])]
     assert len(ids) == len(set(ids))
+
+
+def test_rerun_failed_reruns_at_install_failures_too(stack):
+    pid = stack.store.upsert_project(stack.repo, stack.repo.name, stack.version)
+    source = stack.store.create_run(pid, "full", {})
+    stack.store.add_result(source, {
+        "test_id": "odoo.addons.odooci_fixture.tests.test_fixture.TestFixtureAtInstall.test_at_install",
+        "module": "odooci_fixture", "klass": "TestFixtureAtInstall", "method": "test_at_install",
+        "status": "fail", "duration": 1.0, "worker": None})
+
+    run = start(stack, "failed", from_run=source)
+
+    got = at_install_results(stack, run["id"])
+    assert len(got) == 1 and got[0]["status"] == "pass", (run["tags_spec"], got)
+
+
+def test_full_run_with_a_change_reports_each_at_install_test_once(stack):
+    test_file = stack.repo / "odooci_fixture" / "tests" / "test_fixture.py"
+    original = test_file.read_text()
+    test_file.write_text(original + "\n# touched again\n")
+    try:
+        run = start(stack, "full")
+    finally:
+        test_file.write_text(original)
+
+    got = at_install_results(stack, run["id"])
+    assert len(got) == 1, got
+    assert got[0]["worker"] == run["workers"]

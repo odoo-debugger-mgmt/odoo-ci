@@ -163,14 +163,17 @@ class Runner:
         prepared = f"odooci_run_{run_id}"
         dbs.append(prepared)
         self.pg.clone(template.dbname, prepared)
+        # full mode's at_install part runs every at_install test: prepare must not repeat them
         if (to_install or to_update) and not self._prepare(run_id, env, prepared, to_install,
-                                                            to_update, rdir, cancel, exclude):
+                                                            to_update, rdir, cancel, exclude,
+                                                            at_install_tests=mode != "full"):
             return "error"
         self._check(cancel)
 
         self.store.update_run(run_id, phase="tests")
         return self._run_tests(run_id, env, prepared, self._shards(run, specs, index), rdir, cancel, dbs,
-                               exclude=exclude, tags_mode=mode == "tags",
+                               # tags/failed name exact tests: never filter out their at_install ones
+                               exclude=exclude, tags_mode=mode in ("tags", "failed"),
                                at_install_roots=roots if mode == "full" else None)
 
     def _specs(self, run_id: int, mode: str, args: dict, *, available: set[str], roots: list[str],
@@ -207,7 +210,7 @@ class Runner:
 
     def _prepare(self, run_id: int, env: OdooEnv, db: str, to_install: list[str],
                  to_update: list[str], rdir: Path, cancel: threading.Event,
-                 exclude: tuple[str, ...] = ()) -> bool:
+                 exclude: tuple[str, ...] = (), *, at_install_tests: bool = True) -> bool:
         """Install/update the changed modules, running their at_install tests like runbot."""
         log = rdir / "prepare.log"
         errors: list[dict] = []
@@ -218,7 +221,7 @@ class Runner:
             elif event["event"] == "log_error":
                 errors.append(event)
 
-        tags = at_install_tags(to_install + to_update, exclude)
+        tags = at_install_tags(to_install + to_update, exclude) if at_install_tests else None
         result = run_odoo(env, odoo_args(env, db=db, logfile=log, install=to_install, update=to_update,
                                          test_tags=tags, http_port=self.cfg.http_port_base,
                                          screenshots=rdir / "screenshots"),
