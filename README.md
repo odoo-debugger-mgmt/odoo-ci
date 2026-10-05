@@ -20,6 +20,20 @@ Requirements: Python ≥3.12 (for odoo-ci), local PostgreSQL where your user can
 databases, one venv per Odoo version, Chrome for tours. Config:
 `~/.config/odoo-ci/config.toml` (or `ODOOCI_CONFIG`). Data: `~/.local/share/odoo-ci`.
 
+Each Odoo venv also needs the test-only packages runbot's image has but Odoo's
+`requirements.txt` does not list. Without `websocket-client`, Odoo silently **skips every
+tour and JS suite**; odoo-ci warns when they are missing:
+
+```bash
+~/odoo-dev/venv-18.0/bin/python -m pip install websocket-client phonenumbers pdfminer.six
+```
+
+Runbot fidelity defaults: runbot's known-broken tests are excluded per version
+(`exclude_tests` in config.toml; built-in for 18.0); full runs add an at_install part on a
+fresh database, like runbot's at_install build; client submodules (e.g. `psae-internal`)
+are **not** on the addons path, because runbot does not mount them. Set
+`submodules = true` in the repo's `.odoo-ci.toml` if yours does.
+
 ## Use
 
 ```bash

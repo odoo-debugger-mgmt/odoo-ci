@@ -10,18 +10,20 @@ from pathlib import Path
 
 from .bootstrap import parse_test_id
 from .config import Config
-from .errors import OdooCiError, RunCancelled, RunError
+from .errors import OdooCiError, RunCancelled, RunError, ScopeError
 from .gitutil import changed_paths, content_key, is_dirty, merge_base, rev_parse
 from .manifest import ModuleInfo, scan_addons
 from .odoo_cmd import OdooEnv, build_odoo_env, odoo_args
 from .pgdb import PgAdmin
 from .project import resolve_project
-from .scope import client_modules, compute_scope, dependents, modules_to_install
+from .scope import (client_modules, compute_scope, dependents, modules_to_install,
+                    submodule_only_deps)
 from .sources import SourceManager
 from .store import Store
 from .templates import TemplateManager
-from .testspec import changed_modules, specs_for_failures, specs_for_modules
-from .worker import run_odoo, tail_lines
+from .testspec import (at_install_tags, changed_modules, specs_for_failures, specs_for_modules,
+                       worker_tags)
+from .worker import missing_test_deps, run_odoo, tail_lines
 
 _logger = logging.getLogger(__name__)
 
@@ -112,6 +114,18 @@ class Runner:
             self.store.add_warning(run_id, warning)
         self._check(cancel)
 
+        exclude = self.cfg.versions[project.version].exclude_tests
+        env = build_odoo_env(self.cfg, project, snapshot, root)
+        index = scan_addons(env.scan_dirs())
+        roots = client_modules(root, settings.modules, settings.exclude_modules)
+        if not settings.submodules:
+            found = submodule_only_deps(roots, root, index)
+            if found:
+                raise ScopeError("\n".join(
+                    f"runbot will fail to install: {dep} (needed by {module}) is only in submodule "
+                    f"{sub}, which runbot does not mount; set submodules = true in .odoo-ci.toml "
+                    "if your runbot provides it" for dep, module, sub in found))
+
         self.store.update_run(run_id, phase="template")
         base_env = build_odoo_env(self.cfg, project, snapshot, base_tree)
         base_roots = client_modules(base_tree, settings.modules, settings.exclude_modules)
@@ -125,9 +139,6 @@ class Runner:
             self.store.add_warning(run_id, warning)
         self._check(cancel)
 
-        env = build_odoo_env(self.cfg, project, snapshot, root)
-        index = scan_addons(env.scan_dirs())
-        roots = client_modules(root, settings.modules, settings.exclude_modules)
         scope = compute_scope(roots, index)
         changed = changed_modules(changed_paths(root, base), root, index)
         installed = set(template.installed)
@@ -140,18 +151,26 @@ class Runner:
         self.store.update_run(run_id, tags_spec=",".join(specs))
         if not specs:
             return "passed"
+        missing = missing_test_deps(env.python)
+        if missing:
+            self.store.add_warning(
+                run_id, f"the project venv lacks {', '.join(missing)}, which runbot has: without "
+                        "websocket-client every browser test (tours, JS suites) is skipped here. "
+                        f"Install: {env.python} -m pip install {' '.join(missing)}")
 
         self.store.update_run(run_id, phase="prepare")
         prepared = f"odooci_run_{run_id}"
         dbs.append(prepared)
         self.pg.clone(template.dbname, prepared)
         if (to_install or to_update) and not self._prepare(run_id, env, prepared, to_install,
-                                                            to_update, rdir, cancel):
+                                                            to_update, rdir, cancel, exclude):
             return "error"
         self._check(cancel)
 
         self.store.update_run(run_id, phase="tests")
-        return self._run_tests(run_id, env, prepared, self._shards(run, specs, index), rdir, cancel, dbs)
+        return self._run_tests(run_id, env, prepared, self._shards(run, specs, index), rdir, cancel, dbs,
+                               exclude=exclude, tags_mode=mode == "tags",
+                               at_install_roots=roots if mode == "full" else None)
 
     def _specs(self, run_id: int, mode: str, args: dict, *, available: set[str], roots: list[str],
                changed: list[str], index: dict[str, ModuleInfo]) -> list[str]:
@@ -183,18 +202,29 @@ class Runner:
         return [specs]
 
     def _prepare(self, run_id: int, env: OdooEnv, db: str, to_install: list[str],
-                 to_update: list[str], rdir: Path, cancel: threading.Event) -> bool:
+                 to_update: list[str], rdir: Path, cancel: threading.Event,
+                 exclude: tuple[str, ...] = ()) -> bool:
+        """Install/update the changed modules, running their at_install tests like runbot."""
         log = rdir / "prepare.log"
         errors: list[dict] = []
-        result = run_odoo(env, odoo_args(env, db=db, logfile=log, install=to_install, update=to_update),
-                          rdir / "prepare.events",
-                          on_event=lambda ev: errors.append(ev) if ev["event"] == "log_error" else None,
+
+        def on_event(event: dict) -> None:
+            if event["event"] == "result":
+                self.store.add_result(run_id, result_from_event(event, None, log))
+            elif event["event"] == "log_error":
+                errors.append(event)
+
+        tags = at_install_tags(to_install + to_update, exclude)
+        result = run_odoo(env, odoo_args(env, db=db, logfile=log, install=to_install, update=to_update,
+                                         test_tags=tags, http_port=self.cfg.http_port_base,
+                                         screenshots=rdir / "screenshots"),
+                          rdir / "prepare.events", on_event=on_event,
                           cancel=cancel, timeout=self.cfg.run_timeout, stdout=rdir / "prepare.out")
         if result.cancelled:
             raise RunCancelled()
         for event in errors:
             self.store.add_result(run_id, log_error_result(event, None, log))
-        if result.timed_out or result.returncode != 0:
+        if result.timed_out or result.returncode not in (0, 1):  # 1: installed, some test failed
             modules = ", ".join(to_install + to_update)
             self.store.add_result(run_id, {
                 "test_id": "install", "module": None, "klass": None, "method": None, "status": "error",
@@ -207,7 +237,9 @@ class Runner:
         return True
 
     def _run_tests(self, run_id: int, env: OdooEnv, prepared: str, shards: list[list[str]],
-                   rdir: Path, cancel: threading.Event, dbs: list[str]) -> str:
+                   rdir: Path, cancel: threading.Event, dbs: list[str], *,
+                   exclude: tuple[str, ...] = (), tags_mode: bool = False,
+                   at_install_roots: list[str] | None = None) -> str:
         self.store.update_run(run_id, workers=len(shards))
         if not any(shutil.which(b) for b in CHROME_BINARIES):
             self.store.add_warning(run_id, "Chrome not found: browser tours are skipped here, "
@@ -228,7 +260,8 @@ class Runner:
                 elif event["event"] == "log_error":
                     self.store.add_result(run_id, log_error_result(event, i, log))
 
-            result = run_odoo(env, odoo_args(env, db=db, logfile=log, test_tags=",".join(specs),
+            tags = worker_tags(specs, exclude, at_install=tags_mode)
+            result = run_odoo(env, odoo_args(env, db=db, logfile=log, test_tags=tags,
                                              http_port=self.cfg.http_port_base + i,
                                              screenshots=rdir / "screenshots"),
                               rdir / f"worker-{i}.events", on_event=on_event, cancel=cancel,
@@ -246,11 +279,16 @@ class Runner:
             elif result.returncode not in (0, 1):
                 problems.append(f"worker {i} exited with code {result.returncode}; see {log}")
 
-        if len(shards) == 1:
-            work(0, shards[0])
+        jobs = [(work, (i, s), f"odoo-ci-worker-{i}") for i, s in enumerate(shards)]
+        if at_install_roots is not None:
+            jobs.append((self._at_install_part,
+                         (run_id, env, at_install_roots, exclude, len(shards), rdir, cancel, dbs,
+                          problems), "odoo-ci-at-install"))
+        if len(jobs) == 1:
+            target, job_args, _ = jobs[0]
+            target(*job_args)
         else:
-            threads = [threading.Thread(target=work, args=(i, s), name=f"odoo-ci-worker-{i}")
-                       for i, s in enumerate(shards)]
+            threads = [threading.Thread(target=t, args=a, name=n) for t, a, n in jobs]
             for t in threads:
                 t.start()
             for t in threads:
@@ -261,3 +299,46 @@ class Runner:
             return "error"
         counts = self.store.get_run(run_id)["counts"]
         return "failed" if counts.get("fail") or counts.get("error") else "passed"
+
+    def _at_install_part(self, run_id: int, env: OdooEnv, roots: list[str], exclude: tuple[str, ...],
+                         worker: int, rdir: Path, cancel: threading.Event, dbs: list[str],
+                         problems: list[str]) -> None:
+        """Mirror runbot's at_install build: install the client modules on a fresh DB, running
+        every at_install test in install order."""
+        db = f"odooci_run_{run_id}_ati"
+        dbs.append(db)
+        self.pg.drop(db)
+        log = rdir / "at_install.log"
+        errors: list[dict] = []
+
+        def on_event(event: dict) -> None:
+            if event["event"] == "result":
+                self.store.add_result(run_id, result_from_event(event, worker, log))
+            elif event["event"] == "log_error":
+                errors.append(event)
+                self.store.add_result(run_id, log_error_result(event, worker, log))
+
+        result = run_odoo(env, odoo_args(env, db=db, logfile=log, install=roots,
+                                         test_tags=at_install_tags(None, exclude),
+                                         http_port=self.cfg.http_port_base + worker,
+                                         screenshots=rdir / "screenshots"),
+                          rdir / "at_install.events", on_event=on_event, cancel=cancel,
+                          timeout=self.cfg.run_timeout, stdout=rdir / "at_install.out")
+        if result.cancelled:
+            return
+        for test_id in result.unfinished:
+            self.store.add_result(run_id, {"test_id": test_id, **parse_test_id(test_id),
+                                           "status": "error", "message": "the at_install part stopped "
+                                                                         "during this test",
+                                           "log_tail": tail_lines(log, 60), "worker": worker,
+                                           "logfile": str(log)})
+        if result.timed_out or result.returncode not in (0, 1):
+            self.store.add_result(run_id, {
+                "test_id": "install", "module": None, "klass": None, "method": None, "status": "error",
+                "duration": None,
+                "message": f"installing the client modules on a fresh database failed "
+                           f"(exit {result.returncode}); runbot's at_install build fails the same way",
+                "traceback": errors[-1]["traceback"] if errors else None,
+                "log_tail": tail_lines(log, 60), "worker": worker, "logfile": str(log)})
+            problems.append("at_install part: installing the client modules on a fresh database "
+                            "failed; see the 'install' result")

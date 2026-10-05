@@ -33,7 +33,9 @@ def build_odoo_env(cfg: Config, project: Project, snapshot: Snapshot, client_tre
     return OdooEnv(
         python=cfg.versions[project.version].python,
         odoo_src=snapshot.odoo_src,
-        addons_path=[client_tree, *module_containers(client_tree), *snapshot.addons_dirs()],
+        addons_path=[client_tree,
+                     *(module_containers(client_tree) if project.settings.submodules else ()),
+                     *snapshot.addons_dirs()],
         data_dir=cfg.data_dir / "odoo",
         pg=cfg.postgres,
         version=project.version,

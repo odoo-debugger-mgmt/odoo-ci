@@ -67,7 +67,11 @@ def test_build_odoo_env_orders_addons_like_odoo_dev(tmp_path):
 
     e = build_odoo_env(cfg, project, snapshot, client)
 
-    assert e.addons_path == [client, client / "psae-internal", odoo_dir / "addons", ent_dir]
+    assert e.addons_path == [client, odoo_dir / "addons", ent_dir]  # runbot mounts no submodules
+    with_subs = Project(client, "client", "18.0", "origin/staging",
+                        RepoSettings(demo=False, submodules=True))
+    assert build_odoo_env(cfg, with_subs, snapshot, client).addons_path == [
+        client, client / "psae-internal", odoo_dir / "addons", ent_dir]
     assert e.scan_dirs()[-1] == odoo_dir / "odoo" / "addons"
     assert e.python == tmp_path / "venv" / "bin" / "python"
     assert e.data_dir == tmp_path / "data" / "odoo" and e.demo is False and e.major == 18

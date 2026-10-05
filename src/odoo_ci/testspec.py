@@ -10,6 +10,19 @@ def specs_for_modules(modules) -> list[str]:
     return [f"/{m}" for m in modules]
 
 
+def worker_tags(specs: list[str], exclude: tuple[str, ...], *, at_install: bool = False) -> str:
+    """--test-tags for a post_install worker, like runbot's post_install build.
+
+    `at_install=True` (tags mode) passes the specs through without adding -at_install.
+    """
+    return ",".join([*([] if at_install else ["-at_install"]), *specs, *exclude])
+
+
+def at_install_tags(modules, exclude: tuple[str, ...]) -> str:
+    """--test-tags for at_install tests while installing: `modules`, or all when None."""
+    return ",".join([*specs_for_modules(modules or ()), "-post_install", *exclude])
+
+
 def specs_for_failures(results: list[dict]) -> tuple[list[str], list[str]]:
     specs: list[str] = []
     warnings: list[str] = []

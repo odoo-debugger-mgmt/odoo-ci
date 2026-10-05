@@ -14,6 +14,15 @@ from .errors import ConfigError
 CONFIG_PATH = Path(os.environ.get("ODOOCI_CONFIG", "~/.config/odoo-ci/config.toml")).expanduser()
 SUPPORTED_VERSION = re.compile(r"^(1[6-9]|[2-9]\d)\.0$")
 SOURCE_PREFIXES = {"enterprise": "enterprise", "design-themes": "design-themes"}
+# Known-broken tests psxrunbot excludes, per version (seen in its build logs, 2026-10-01).
+# Used when a version's config has no `exclude_tests` key; `exclude_tests = []` means none.
+DEFAULT_EXCLUDE_TESTS: dict[str, tuple[str, ...]] = {
+    "18.0": (
+        "-.test_unit_desktop[@html_editor/toolbar/should not close cropper while loading media]",
+        "-.test_unit_mobile[@html_editor/toolbar/should not close cropper while loading media]",
+        "-/stock/tests/test_report_tours.py:TestStockReportTour.test_context_from_warehouse_filter",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -28,6 +37,7 @@ class VersionConfig:
     version: str
     venv: Path
     sources: dict[str, SourceRepo]
+    exclude_tests: tuple[str, ...] = ()
 
     @property
     def python(self) -> Path:
@@ -90,7 +100,10 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
             raise ConfigError(f"{path}: versions.{version} needs a sources.odoo entry")
         if "venv" not in entry:
             raise ConfigError(f"{path}: versions.{version} needs a venv")
-        versions[version] = VersionConfig(version, Path(entry["venv"]).expanduser(), sources)
+        exclude = entry.get("exclude_tests")
+        exclude_tests = tuple(exclude) if exclude is not None else DEFAULT_EXCLUDE_TESTS.get(version, ())
+        versions[version] = VersionConfig(version, Path(entry["venv"]).expanduser(), sources,
+                                          exclude_tests)
 
     general = raw.get("general", {})
     pg = raw.get("postgres", {})

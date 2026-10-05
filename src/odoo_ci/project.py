@@ -25,6 +25,7 @@ class RepoSettings:
     modules: tuple[str, ...] | None = None
     exclude_modules: tuple[str, ...] = ()
     demo: bool | None = None
+    submodules: bool = False  # runbot does not mount client submodules (Step 0, alan#44)
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,7 @@ def load_settings(root: Path) -> RepoSettings:
         modules=tuple(modules) if modules is not None else None,
         exclude_modules=tuple(raw.get("exclude_modules", ())),
         demo=raw.get("demo"),
+        submodules=bool(raw.get("submodules", False)),
     )
 
 

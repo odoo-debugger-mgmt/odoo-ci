@@ -99,3 +99,22 @@ def tail_lines(path: Path, n: int) -> str:
     except FileNotFoundError:
         return ""
     return "\n".join(data.splitlines()[-n:])
+
+
+# Test-only packages runbot's image has but Odoo's requirements.txt does not list (Step 0).
+# Without websocket-client Odoo *skips* every browser test (tours and JS suites).
+RUNBOT_TEST_DEPS = {
+    "websocket": "websocket-client",
+    "phonenumbers": "phonenumbers",
+    "pdfminer": "pdfminer.six",
+}
+
+
+def missing_test_deps(python: Path, deps: dict[str, str] = RUNBOT_TEST_DEPS) -> list[str]:
+    """Packages from `deps` (import name -> package) that `python` cannot import."""
+    missing = []
+    for module, package in deps.items():
+        proc = subprocess.run([str(python), "-c", f"import {module}"], capture_output=True)
+        if proc.returncode != 0:
+            missing.append(package)
+    return missing

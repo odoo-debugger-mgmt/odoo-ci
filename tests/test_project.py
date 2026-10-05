@@ -2,7 +2,8 @@ import pytest
 
 from odoo_ci.config import SourceRepo, VersionConfig
 from odoo_ci.errors import ProjectError
-from odoo_ci.project import detect_version, resolve_base_ref, resolve_project, RepoSettings
+from odoo_ci.project import (RepoSettings, detect_version, load_settings, resolve_base_ref,
+                              resolve_project)
 from tests.helpers import add_origin, git, make_config, make_repo, manifest
 
 
@@ -68,3 +69,11 @@ def test_resolve_project_reads_settings_and_checks_version_is_configured(tmp_pat
     assert project.settings.exclude_modules == ("a",) and project.settings.demo is False
     with pytest.raises(ProjectError, match="Odoo 18.0 is not configured"):
         resolve_project(repo, cfg_for(tmp_path, "17.0"))
+
+
+def test_submodules_setting_defaults_off(tmp_path):
+    root = tmp_path / "r"
+    root.mkdir()
+    assert load_settings(root).submodules is False
+    (root / ".odoo-ci.toml").write_text("submodules = true\n")
+    assert load_settings(root).submodules is True

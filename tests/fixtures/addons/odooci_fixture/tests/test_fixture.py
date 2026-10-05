@@ -44,3 +44,10 @@ class TestFixtureSlow(TransactionCase):
 
     def test_slow(self):
         time.sleep(120)
+
+
+class TestFixtureAtInstall(TransactionCase):
+    """Default tags (standard, at_install): runbot runs it in its at_install build."""
+
+    def test_at_install(self):
+        self.assertTrue(self.env["res.partner"].search([], limit=1))

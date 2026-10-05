@@ -4,7 +4,8 @@ import pytest
 
 from odoo_ci.errors import ScopeError
 from odoo_ci.manifest import module_containers, read_manifest, scan_addons
-from odoo_ci.scope import client_modules, compute_scope, dependents, modules_to_install
+from odoo_ci.scope import (client_modules, compute_scope, dependents, modules_to_install,
+                           submodule_only_deps)
 
 
 def mod(root: Path, name: str, **manifest) -> Path:
@@ -125,3 +126,14 @@ def test_modules_to_install_are_only_what_the_change_added_to_the_scope():
     installed = {"account", "base", "psae_a"}
 
     assert modules_to_install(head_scope, base_scope, installed) == ["psae_new", "sale"]
+
+
+def test_submodule_only_deps_names_the_missing_module_and_its_submodule(tmp_path, std):
+    client = tmp_path / "client"
+    mod(client, "a", depends=["inner", "product"])
+    mod(client / "psae-internal", "inner", depends=["base"])
+    without = scan_addons([client, std])
+    with_containers = scan_addons([client, client / "psae-internal", std])
+
+    assert submodule_only_deps(["a"], client, without) == [("inner", "a", "psae-internal")]
+    assert submodule_only_deps(["a"], client, with_containers) == []

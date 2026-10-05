@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from odoo_ci.config import config_from_odools, load_config
+from odoo_ci.config import DEFAULT_EXCLUDE_TESTS, config_from_odools, load_config
 from odoo_ci.errors import ConfigError
 
 ODOOLS = """
@@ -84,3 +84,26 @@ def test_postgres_settings_feed_odoo_and_psycopg(tmp_path):
     assert cfg.postgres.odoo_args() == ["--db_host", "db", "--db_port", "5433", "--db_user", "u"]
     info = cfg.postgres.conninfo("x")
     assert "host=db" in info and "dbname=x" in info and "port=5433" in info
+
+
+def test_exclude_tests_default_per_version_and_explicit_override(tmp_path):
+    path = tmp_path / "config.toml"
+    body = ""
+    for v in ("17.0", "18.0", "19.0"):
+        body += f'[versions."{v}"]\nvenv = "/v"\n'
+        if v == "19.0":
+            body += 'exclude_tests = ["-/x"]\n'
+        body += f'[versions."{v}".sources.odoo]\npath = "/o"\n'
+    path.write_text(body)
+
+    cfg = load_config(path)
+
+    assert cfg.versions["18.0"].exclude_tests == DEFAULT_EXCLUDE_TESTS["18.0"]
+    assert len(DEFAULT_EXCLUDE_TESTS["18.0"]) == 3
+    assert all(t.startswith("-") for t in DEFAULT_EXCLUDE_TESTS["18.0"])
+    assert cfg.versions["17.0"].exclude_tests == ()
+    assert cfg.versions["19.0"].exclude_tests == ("-/x",)
+
+    path.write_text('[versions."18.0"]\nvenv = "/v"\nexclude_tests = []\n'
+                    '[versions."18.0".sources.odoo]\npath = "/o"\n')
+    assert load_config(path).versions["18.0"].exclude_tests == ()

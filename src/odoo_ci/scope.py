@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from .errors import ScopeError
-from .manifest import ModuleInfo, is_module, module_info
+from .manifest import ModuleInfo, is_module, module_containers, module_info
 
 
 def client_modules(tree: Path, modules: tuple[str, ...] | None = None,
@@ -80,3 +80,33 @@ def modules_to_install(head_scope: Iterable[str], base_scope: Iterable[str],
     subtracted too: the template already holds Odoo's own decision for those.
     """
     return sorted(set(head_scope) - set(base_scope) - installed)
+
+
+def submodule_only_deps(roots: Iterable[str], tree: Path,
+                        index: dict[str, ModuleInfo]) -> list[tuple[str, str, str]]:
+    """Dependencies of the scope that only a submodule of `tree` provides.
+
+    Returns (missing module, needed by, submodule dir name). Runbot does not mount client
+    submodules, so its install fails on these.
+    """
+    provided: dict[str, tuple[str, ModuleInfo]] = {}
+    for container in module_containers(tree):
+        for child in sorted(container.iterdir()):
+            if child.is_dir() and is_module(child) and child.name not in provided:
+                provided[child.name] = (container.name, module_info(child))
+    found: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    todo = list(roots)
+    while todo:
+        name = todo.pop(0)
+        if name in seen:
+            continue
+        seen.add(name)
+        info = index.get(name) or (provided[name][1] if name in provided else None)
+        if info is None:
+            continue
+        for dep in info.depends:
+            if dep not in index and dep in provided and (dep, name, provided[dep][0]) not in found:
+                found.append((dep, name, provided[dep][0]))
+            todo.append(dep)
+    return found

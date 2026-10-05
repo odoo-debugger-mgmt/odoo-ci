@@ -81,3 +81,13 @@ def test_tail_lines(tmp_path):
     path.write_text("\n".join(str(i) for i in range(100)))
     assert tail_lines(path, 3) == "97\n98\n99"
     assert tail_lines(tmp_path / "missing", 3) == ""
+
+
+def test_missing_test_deps_lists_packages_the_venv_cannot_import():
+    import sys
+
+    from odoo_ci.worker import RUNBOT_TEST_DEPS, missing_test_deps
+
+    assert missing_test_deps(Path(sys.executable), {"json": "json-pkg", "no_such_mod_xq": "xq-pkg"}) \
+        == ["xq-pkg"]
+    assert RUNBOT_TEST_DEPS["websocket"] == "websocket-client"

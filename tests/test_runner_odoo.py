@@ -12,7 +12,7 @@ from odoo_ci.runner import Runner
 from odoo_ci.sources import SourceManager
 from odoo_ci.store import Store
 from odoo_ci.templates import TemplateManager
-from tests.helpers import build_client_repo, write_files
+from tests.helpers import add_origin, build_client_repo, make_repo, manifest, write_files
 
 pytestmark = [pytest.mark.odoo, pytest.mark.pg]
 
@@ -129,3 +129,52 @@ def test_cancel_marks_the_run_cancelled_and_drops_its_databases(stack):
     assert stack.pg.list(f"odooci_run_{run['id']}") == []
     leftovers = subprocess.run(["pgrep", "-f", f"odooci_run_{run['id']}"], capture_output=True)
     assert leftovers.returncode == 1  # no Odoo process left for this run
+
+
+def at_install_results(stack, run_id):
+    return [r for r in stack.store.results(run_id)
+            if (r["klass"], r["method"]) == ("TestFixtureAtInstall", "test_at_install")]
+
+
+def test_full_run_adds_an_at_install_part_and_workers_skip_at_install_tests(stack):
+    run = start(stack, "full")
+
+    got = at_install_results(stack, run["id"])
+    assert len(got) == 1, got
+    assert got[0]["status"] == "pass" and got[0]["worker"] == run["workers"]
+    assert stack.pg.list(f"odooci_run_{run['id']}") == []
+
+
+def test_prepare_runs_at_install_tests_of_changed_modules(stack):
+    test_file = stack.repo / "odooci_fixture" / "tests" / "test_fixture.py"
+    original = test_file.read_text()
+    test_file.write_text(original + "\n# touched\n")
+    try:
+        run = start(stack, "changed")
+    finally:
+        test_file.write_text(original)
+
+    got = at_install_results(stack, run["id"])
+    assert len(got) == 1, got
+    assert got[0]["status"] == "pass" and got[0]["worker"] is None
+
+
+def test_module_needed_only_from_a_submodule_fails_like_runbot(stack, tmp_path):
+    files = {
+        "psae_needs_inner/__init__.py": "",
+        "psae_needs_inner/__manifest__.py": manifest(depends=["inner_tool"], license="LGPL-3"),
+        "psae-internal/inner_tool/__init__.py": "",
+        "psae-internal/inner_tool/__manifest__.py": manifest(license="LGPL-3"),
+    }
+    repo = make_repo(tmp_path / "psae-subs", files, branch=f"{stack.version}-subs")
+    add_origin(repo, tmp_path / "psae-subs-origin.git", ["staging"])
+    pid = stack.store.upsert_project(repo, repo.name, stack.version)
+    run_id = stack.store.create_run(pid, "module", {"repo": str(repo), "mode": "module",
+                                                    "modules": ["psae_needs_inner"], "tags": None,
+                                                    "from_run": None})
+    stack.runner.execute(run_id, threading.Event())
+    run = stack.store.get_run(run_id)
+
+    assert run["status"] == "error"
+    assert "inner_tool" in run["error"] and "psae-internal" in run["error"]
+    assert "runbot" in run["error"]

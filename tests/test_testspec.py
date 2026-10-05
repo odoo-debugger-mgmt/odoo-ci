@@ -1,5 +1,6 @@
 from odoo_ci.manifest import scan_addons
-from odoo_ci.testspec import changed_modules, specs_for_failures, specs_for_modules
+from odoo_ci.testspec import (at_install_tags, changed_modules, specs_for_failures,
+                              specs_for_modules, worker_tags)
 
 
 def test_specs_for_modules():
@@ -32,3 +33,10 @@ def test_changed_modules_maps_paths_to_modules(tmp_path):
     assert changed_modules(["psae-internal"], tree, index) == ["inner"]  # submodule pointer moved
     assert changed_modules(["psae-internal/inner/x.py"], tree, index) == ["inner"]
     assert changed_modules(["gone/x.py"], tree, index) == []
+
+
+def test_worker_and_at_install_tags():
+    assert worker_tags(["/a", "/b"], ("-/x",)) == "-at_install,/a,/b,-/x"
+    assert worker_tags(["t"], (), at_install=True) == "t"
+    assert at_install_tags(["a", "b"], ("-/x",)) == "/a,/b,-post_install,-/x"
+    assert at_install_tags(None, ()) == "-post_install"
