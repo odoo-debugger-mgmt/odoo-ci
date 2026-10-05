@@ -178,3 +178,10 @@ def test_module_needed_only_from_a_submodule_fails_like_runbot(stack, tmp_path):
     assert run["status"] == "error"
     assert "inner_tool" in run["error"] and "psae-internal" in run["error"]
     assert "runbot" in run["error"]
+
+
+def test_two_workers_split_modules_and_clean_up(stack):
+    run = start(stack, "module", modules=["odooci_fixture", "odooci_fixture_two"])
+    assert run["workers"] == 2
+    assert {r["worker"] for r in stack.store.results(run["id"])} == {0, 1}
+    assert stack.pg.list(f"odooci_run_{run['id']}") == []  # prepared DB and both worker clones

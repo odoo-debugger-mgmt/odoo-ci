@@ -18,6 +18,7 @@ from .pgdb import PgAdmin
 from .project import resolve_project
 from .scope import (client_modules, compute_scope, dependents, modules_to_install,
                     submodule_only_deps)
+from .sharding import plan_shards
 from .sources import SourceManager
 from .store import Store
 from .templates import TemplateManager
@@ -199,7 +200,9 @@ class Runner:
         raise RunError(f"unknown mode {mode!r}")
 
     def _shards(self, run: dict, specs: list[str], index: dict[str, ModuleInfo]) -> list[list[str]]:
-        return [specs]
+        if run["mode"] == "tags":  # a raw tags spec cannot be split safely
+            return [specs]
+        return plan_shards(specs, self.cfg.workers, self.store.module_durations(run["project_id"]), index)
 
     def _prepare(self, run_id: int, env: OdooEnv, db: str, to_install: list[str],
                  to_update: list[str], rdir: Path, cancel: threading.Event,
