@@ -84,3 +84,90 @@ Runbot's at_install command replayed on a fresh DB (`-i <5 modules> --test-enabl
   - 1 `base` `TestQWebBasic.test_render_barcode`: `No module named 'rlPyCairo'` / `'_rl_renderPM'`, a reportlab rendering backend missing from the venv.
   - 2 `TestConfigManager` (`test_01_default_config`, `test_03_save_default_options`): the default `screenshots` path follows `$TMPDIR`, which the measurement sandbox sets (`/tmp/claude-10000/odoo_tests` vs `/tmp/odoo_tests`). This is an artifact of the measurement environment; a normal shell does not set `TMPDIR`.
 - Finding: a dev venv that lacks packages from Odoo's `requirements.txt` produces "failures" runbot never shows. odoo-ci should check the project venv against Odoo's requirements and warn before a run. Candidate for Phase 5; not in this plan.
+
+## Replay
+Diffs read with `gh pr diff` (2026-10-05). Rules: (a) tests of changed modules + client dependents; (b) post_install tests of scope modules defining/inheriting a model the diff touches; (c) high-blast-radius change → every module touching that model; candidates (d) an added/changed view → `base`'s all-view tests, (e) a changed JS/SCSS/asset file → the `web` JS suites.
+
+| PR | failing test (build) | caused by the PR? | selected by |
+|---|---|---|---|
+| aimshee#28 | `base` `TestInvisibleField.test_uncommented_invisible_field` (stray ERROR line, post_install) | yes: `invisible="1"` on `sale_order_id` in the PR's new wizard view | **(d)** only; (a)–(c) miss it |
+| aimshee#28 | 91 post_install + 2 at_install failures (sale_loyalty, sale_stock, sale, `sale_purchase_stock`, …) | no: tracebacks in `aimshee_gold_lot_costing`, `psae_tiered_loyalty`, untouched by the PR | baseline (local staging check below) |
+| sharjah#115 | `sharjah_employee_update` `TestHrEmployeeUpdate.test_inverse_work_contact_details` (at_install) | yes: the PR changes `sharjah_employee_update/models/hr_employee_update.py` | **(a)** |
+| sharjah#115 | `planning` `TestUserAccess.test_user_can_archive_another_employee` (post_install) | yes: traceback in the PR's new `hr.employee.toggle_active` override | **(b)** via `hr.employee` |
+| sharjah#115 | `web` `MobileWebSuite.test_qunit_mobile`: 4/347, all `StatusBarField` small-device rendering | probably: the PR changes `sharjah_base` SCSS (`primary_variables.scss`, fonts) and a JS widget | **(e)** only |
+| sharjah#115 | `base` `TestNeutralize.test_10_neutralize` (column `sms_sharjah_applicationid` missing) | no: the diff has no neutralize or SMS change; absent from the staging-based #116 build → baseline of `pre-production` | baseline |
+| sharjah#116 | `hr_appraisal` tour `test_send_appraisal_request_by_email_flow` (button not found) | undetermined: the PR inherits `hr.appraisal` and overrides `action_confirm`, but `sharjah_hr_appraisal` (already on staging) also touches it | **(b)** via `hr.appraisal` either way |
+| sharjah#116 | 3 `calendar` tours | unknown (flaky?): the diff has no calendar change | — |
+| sharjah#115/#116 | 61 shared post_install failures, 12 shared at_install classes (`IndexError` from `sharjah_hr_holidays/models/hr_employee.py:25`) | no: same failures on two branches with different bases | baseline |
+| sharjah#116 | 27 payroll-stack failures (post_install) + 12 (at_install) | no: same `sharjah_hr_holidays` error; the payroll modules are in scope only on staging | baseline of `staging` |
+| alan#44 | install failure: `pdc_management` missing | no: it lives in the unmounted `psae-internal` submodule | baseline (runbot setup) |
+
+**Hit rate** on the failures the PRs (likely) caused: 5 (aimshee 1, sharjah#115 3, sharjah#116 1).
+- With rules (a)–(c): **3/5**.
+- Adding (d) and (e): **5/5**.
+
+Every miss of (a)–(c) is a generic check that scans everything installed (`base` view checks, the `web` JS suites).
+
+Most red is not the PR's: about 99% of the failing tests in these builds are baseline (91 + 2 for aimshee#28; 61 + 39 + 1 for sharjah; alan's install). Baseline labelling (Phase 5) is worth as much as selection.
+
+Caveat for rule (b): sharjah#116 inherits `res.company` and `res.config.settings`, which almost every module touches. Taken literally, (b) would select most of the scope, so `explain` and the ">60% → recommend full" threshold matter.
+
+## Full suite
+Runbot's post_install command on 5 workers, each on a clone of the template (`-at_install,<3 exclusions>,<module group>`), 12 cores / 30 GB.
+
+**First attempt: invalid for timing.** venv-18.0 lacks `websocket-client`, so Odoo **skipped all 261 browser tests** (every tour and the 4 JS suites, `skipped … : websocket-client module is not installed`); `web` finished in 190 s. Logs are kept in `run-no-websocket/`. It still ran 3285 tests: 65 failed, 24 errors.
+
+**Rerun with runbot's test-only packages** (scratch venv = venv-18.0 + `websocket-client`, `phonenumbers`, `pdfminer.six`, `rl-renderPM`):
+- Wall time **1920 s = 32 min** (runbot, one process: 82 min). Per worker: 1918 (only `web`) / 1700 / 1562 / 1643 / 1557 s.
+- **3320 tests, 67 failed, 24 errors: identical to runbot.** `diff` of the 91 failing tests against runbot's list: **no difference**.
+- Memory used peaked at 24.1 GB, with about 21.6 GB used before the run: 5 Odoo processes plus Chrome add about 2.5 GB.
+- Per-test time is about 1.6× runbot's (7972 s vs 4884 s in total), from 5 processes sharing 12 cores.
+- Finding: with the developer's usual venv, a "local runbot" would silently skip the tests most likely to break (tours, JS). Task 11b's warning covers this.
+
+## Timing breakdown
+From Odoo's per-test report (`--log-handler odoo.tests.stats:DEBUG`). Keys are `module.file.Class[.method]`. 781 `setUpClass`/`tearDownClass` entries were dropped: freezegun moves the clock under them (values up to 2.4e8 s).
+
+| module | s | share |
+|---|---|---|
+| web | 1837 | 23% |
+| account | 1613 | 20% |
+| stock_barcode | 796 | 10% |
+| account_accountant | 561 | 7% |
+| account_edi_ubl_cii | 413 | 5% |
+| mail | 350 | 4% |
+| sale | 313 | 4% |
+| purchase_stock | 307 | 4% |
+| sale_stock | 257 | 3% |
+| account_accountant_batch_payment | 190 | 2% |
+
+| class | s | share |
+|---|---|---|
+| web.test_js.WebSuite | 1210 | 15% |
+| stock_barcode.test_barcode_client_action_picking.TestPickingBarcodeClientAction | 631 | 8% |
+| web.test_js.MobileWebSuite | 432 | 5% |
+| account_accountant.test_bank_rec_widget_tour.TestBankRecWidget | 207 | 3% |
+| account.test_account_inalterable_hash.TestAccountMoveInalterableHash | 172 | 2% |
+| stock_barcode.test_barcode_client_action_inventory.TestInventoryAdjustmentBarcodeClientAction | 162 | 2% |
+| purchase_stock.test_stockvaluation.TestStockValuationWithCOA | 155 | 2% |
+| account.test_account_move_out_invoice.TestAccountMoveOutInvoiceOnchanges | 139 | 2% |
+| account_accountant.test_bank_rec_widget.TestBankRecWidget | 131 | 2% |
+| account.test_account_move_reconcile.TestAccountMoveReconcile | 117 | 1% |
+
+| test | s | share |
+|---|---|---|
+| web.test_js.WebSuite.test_unit_desktop | 1114 | 14% |
+| web.test_js.MobileWebSuite.test_unit_mobile | 424 | 5% |
+| web_editor.test_odoo_editor.TestOdooEditor.test_odoo_editor_suite | 102 | 1% |
+| web.test_js.WebSuite.test_qunit_desktop | 87 | 1% |
+| account.test_company_branch.TestCompanyBranch.test_lock_dates | 81 | 1% |
+| web.test_assets.TestLogsAssetsGenerateTime.test_logs_assets_generate_time | 78 | 1% |
+| mail.discuss.test_discuss_channel_as_guest.TestMailPublicPage | 73 | 1% |
+| mail.discuss.test_discuss_channel_access.TestDiscussChannelAccess | 52 | 1% |
+| account_accountant.test_bank_rec_widget_tour.TestBankRecWidget.test_tour_bank_rec_widget_ui | 51 | 1% |
+| mail.discuss.test_bus_presence.TestBusPresence | 47 | 1% |
+
+total 7972 s; even split on 5 workers 1594 s; heaviest module 1837 s; heaviest class 1210 s; heaviest test 1114 s; 781 freezegun/setup entries dropped
+
+Compared with runbot: the same leaders (`web`, `account`, `stock_barcode`; `WebSuite.test_unit_desktop`, `test_unit_mobile`, `TestPickingBarcodeClientAction`). Local/runbot time ratio: web 1.23, account 1.77, stock_barcode 1.67 (the JS suites suffer least from sharing the CPU).
+
+**Task 12b: in scope.** The heaviest module (`web`, 1837 s) takes longer than the even split (1594 s). With whole-module shards the wall time is the `web` worker's (1918 s). Split by class and method, the floor is `test_unit_desktop` at 1114 s, so the wall time drops to about the even split: ~1600 s ≈ 27 min on 5 workers.
