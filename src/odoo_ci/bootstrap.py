@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import traceback
+import unittest
 
 RANK = {"pass": 0, "skip": 1, "fail": 2, "error": 3}
 TEST_REPORT_FORMAT = "%s: %s\n%s"  # OdooTestResult.logError: already reported as a result
@@ -83,12 +84,19 @@ def install_hooks(result_cls, emitter: Emitter) -> None:
     orig = {name: getattr(result_cls, name)
             for name in ("startTest", "stopTest", "addError", "addFailure", "addSkip")}
 
-    def record(test, status, message, tb):
+    def record(result, test, status, message, tb):
         test_id = _root_test(test).id()
         entry = state.get(test_id)
-        if entry is None:  # setUpClass / tearDownClass / setUpModule: no startTest for these
+        if entry is None:
+            if isinstance(test, unittest.TestCase):
+                return  # a result that never started this test (see below)
+            # setUpClass / tearDownClass / setUpModule (_ErrorHolder): no startTest for these
             emitter.emit(event="result", test=test_id, status=status, duration=0.0,
                          message=message, traceback=tb, **parse_test_id(test_id))
+            return
+        if entry["result"] is not result:
+            # Odoo's metatests (base TestRunnerLogging*) feed deliberate errors to a throwaway
+            # OdooTestResult while the real test runs: only the result that started it counts.
             return
         if entry["traceback"] and tb:
             tb = entry["traceback"] + "\n" + tb
@@ -99,7 +107,8 @@ def install_hooks(result_cls, emitter: Emitter) -> None:
 
     def startTest(self, test):
         test_id = _root_test(test).id()
-        state[test_id] = {"t0": time.time(), "status": "pass", "message": None, "traceback": None}
+        state[test_id] = {"t0": time.time(), "status": "pass", "message": None, "traceback": None,
+                          "result": self}
         CURRENT[0] = test_id
         emitter.emit(event="start", test=test_id, ts=time.time())
         return orig["startTest"](self, test)
@@ -115,15 +124,15 @@ def install_hooks(result_cls, emitter: Emitter) -> None:
         return orig["stopTest"](self, test)
 
     def addError(self, test, err):
-        record(test, "error", _message(err), _traceback(err))
+        record(self, test, "error", _message(err), _traceback(err))
         return orig["addError"](self, test, err)
 
     def addFailure(self, test, err):
-        record(test, "fail", _message(err), _traceback(err))
+        record(self, test, "fail", _message(err), _traceback(err))
         return orig["addFailure"](self, test, err)
 
     def addSkip(self, test, reason):
-        record(test, "skip", str(reason), None)
+        record(self, test, "skip", str(reason), None)
         return orig["addSkip"](self, test, reason)
 
     for fn in (startTest, stopTest, addError, addFailure, addSkip):

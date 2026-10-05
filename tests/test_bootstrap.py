@@ -157,3 +157,18 @@ def test_error_log_handler_reports_stray_errors_only(harness):
     assert [e["message"] for e in logs] == ["stray error", "with traceback"]
     assert logs[0]["logger"] == "odoo.addons.acme.models.thing" and logs[0]["test"] == A_ID
     assert logs[0]["traceback"] is None and "KeyError" in logs[1]["traceback"]
+
+
+def test_errors_fed_to_another_result_instance_are_ignored(harness):
+    # Odoo's own metatests (base TestRunnerLogging*) build a throwaway OdooTestResult and
+    # feed it deliberate errors while the real test runs: they must not fail the real test.
+    result, _, events = harness
+    fake_result = type(result)()
+    a = Sample("test_a")
+    result.startTest(a)
+    fake_result.addError(a, exc_info(RuntimeError("deliberate, for a metatest")))
+    fake_result.addFailure(a, exc_info(AssertionError("deliberate too")))
+    result.stopTest(a)
+
+    evs = [e for e in events() if e["event"] == "result"]
+    assert [(e["method"], e["status"]) for e in evs] == [("test_a", "pass")]
