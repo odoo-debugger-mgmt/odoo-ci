@@ -25,11 +25,58 @@ def heuristic_weight(module_dir: Path) -> float:
     return 0.5 + 2.0 * count
 
 
+def _leaves(module: str, tests: dict[tuple[str, str, str], float], target: float) -> dict[str, float]:
+    """Units for a module being split: one per class, or one per method for a class over target."""
+    classes: dict[str, dict[str, float]] = {}
+    for (m, klass, method), seconds in tests.items():
+        if m == module:
+            classes.setdefault(klass, {})[method] = seconds
+    leaves: dict[str, float] = {}
+    for klass, methods in classes.items():
+        total = sum(methods.values())
+        if total > target and len(methods) > 1:
+            leaves.update({f"/{module}:{klass}.{method}": s for method, s in methods.items()})
+        else:
+            leaves[f"/{module}:{klass}"] = total
+    return leaves
+
+
 def plan_shards(specs: list[str], workers: int, history: dict[str, float],
-                index: dict[str, ModuleInfo]) -> list[list[str]]:
+                index: dict[str, ModuleInfo],
+                tests: dict[tuple[str, str, str], float] | None = None) -> list[list[str]]:
     by_module: dict[str, list[str]] = {}
     for spec in specs:
         by_module.setdefault(spec.lstrip("/").split(":")[0], []).append(spec)
     weights = {m: history.get(m) or (heuristic_weight(index[m].path) if m in index else 1.0)
                for m in by_module}
-    return [[spec for m in group for spec in by_module[m]] for group in lpt(weights, workers)]
+    target = sum(weights.values()) / max(1, workers)
+    # Keys: a module name (whole module, rendered as its specs) or, for a split
+    # module, a tag spec: "/m" (remainder) and "/m:Class" or "/m:Class.method".
+    units: dict[str, float] = {}
+    split: dict[str, list[str]] = {}
+    for m, weight in weights.items():
+        leaves = {}
+        if workers > 1 and weight > target and by_module[m] == [f"/{m}"]:
+            leaves = _leaves(m, tests or {}, target)
+        if len(leaves) > 1:
+            split[m] = sorted(leaves)
+            units.update(leaves)
+            units[f"/{m}"] = max(0.0, weight - sum(leaves.values()))
+        else:
+            units[m] = weight
+    shards = []
+    for group in lpt(units, workers):
+        here = set(group)
+        tags: list[str] = []
+        for key in group:
+            if not key.startswith("/"):
+                tags += by_module[key]
+                continue
+            m = key[1:].split(":")[0]
+            if key == f"/{m}":
+                tags.append(key)
+                tags += [f"-{leaf}" for leaf in split[m] if leaf not in here]
+            elif f"/{m}" not in here:
+                tags.append(key)
+        shards.append(tags)
+    return shards

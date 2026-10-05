@@ -40,3 +40,30 @@ def test_plan_shards_keeps_a_modules_specs_together_and_prefers_history(tmp_path
 
 def test_plan_shards_with_unknown_module_and_one_worker(tmp_path):
     assert plan_shards(["/zzz", "/yyy"], 1, {}, {}) == [["/yyy", "/zzz"]]
+
+
+def test_plan_shards_splits_a_module_heavier_than_its_share_down_to_methods():
+    history = {"web": 100.0, "a": 20.0, "b": 20.0}
+    tests = {("web", "Suite", "test_desktop"): 60.0, ("web", "Suite", "test_qunit"): 5.0,
+             ("web", "Mobile", "test_mobile"): 30.0, ("web", "Small", "test_x"): 5.0}
+
+    shards = plan_shards(["/web", "/a", "/b"], 3, history, {}, tests)
+
+    assert shards == [["/web:Suite.test_desktop"], ["/web", "-/web:Suite.test_desktop"], ["/a", "/b"]]
+
+
+def test_plan_shards_remainder_excludes_only_units_placed_elsewhere():
+    tests = {("web", "A", "t1"): 40.0, ("web", "A", "t2"): 30.0, ("web", "B", "t"): 20.0}
+
+    shards = plan_shards(["/web"], 2, {"web": 100.0}, {}, tests)
+
+    assert shards == [["/web", "-/web:A.t2", "-/web:B"], ["/web:A.t2", "/web:B"]]
+
+
+def test_plan_shards_does_not_split_without_history_one_worker_or_a_narrow_spec():
+    tests = {("web", "A", "t1"): 40.0, ("web", "B", "t"): 40.0}
+    assert plan_shards(["/web", "/a"], 2, {"web": 80.0, "a": 1.0}, {}, None) == [["/web"], ["/a"]]
+    assert plan_shards(["/web"], 1, {"web": 80.0}, {}, tests) == [["/web"]]
+    assert plan_shards(["/web:A", "/a"], 2, {"web": 80.0, "a": 1.0}, {}, tests) == [["/web:A"], ["/a"]]
+    assert plan_shards(["/web", "/a"], 2, {"web": 80.0, "a": 1.0}, {}, {("web", "A", "t1"): 80.0}) \
+        == [["/web"], ["/a"]]

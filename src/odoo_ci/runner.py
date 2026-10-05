@@ -202,7 +202,8 @@ class Runner:
     def _shards(self, run: dict, specs: list[str], index: dict[str, ModuleInfo]) -> list[list[str]]:
         if run["mode"] == "tags":  # a raw tags spec cannot be split safely
             return [specs]
-        return plan_shards(specs, self.cfg.workers, self.store.module_durations(run["project_id"]), index)
+        return plan_shards(specs, self.cfg.workers, self.store.module_durations(run["project_id"]), index,
+                           self.store.test_durations(run["project_id"]))
 
     def _prepare(self, run_id: int, env: OdooEnv, db: str, to_install: list[str],
                  to_update: list[str], rdir: Path, cancel: threading.Event,

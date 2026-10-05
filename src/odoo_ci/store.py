@@ -210,6 +210,23 @@ class Store:
             """, (project_id,))
         return {r["module"]: r["total"] for r in rows}
 
+    def test_durations(self, project_id: int) -> dict[tuple[str, str, str], float]:
+        """Seconds per (module, class, method), from the runs module_durations uses."""
+        rows = self._query(
+            """
+            SELECT r.module AS module, r.klass AS klass, r.method AS method, SUM(r.duration) AS total
+            FROM results r
+            JOIN (SELECT res.module AS module, MAX(res.run_id) AS run_id
+                  FROM results res JOIN runs ru ON ru.id = res.run_id
+                  WHERE ru.project_id = ? AND ru.mode IN ('full', 'changed', 'module')
+                    AND res.module IS NOT NULL AND res.duration IS NOT NULL
+                  GROUP BY res.module) last
+              ON last.module = r.module AND last.run_id = r.run_id
+            WHERE r.duration IS NOT NULL AND r.klass IS NOT NULL AND r.method IS NOT NULL
+            GROUP BY r.module, r.klass, r.method
+            """, (project_id,))
+        return {(r["module"], r["klass"], r["method"]): r["total"] for r in rows}
+
     # templates
     def put_template(self, key: str, dbname: str, project_id: int, status: str, *,
                      installed: list[str] | None = None, snapshot: dict | None = None,

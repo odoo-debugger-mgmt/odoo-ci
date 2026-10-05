@@ -185,3 +185,14 @@ def test_two_workers_split_modules_and_clean_up(stack):
     assert run["workers"] == 2
     assert {r["worker"] for r in stack.store.results(run["id"])} == {0, 1}
     assert stack.pg.list(f"odooci_run_{run['id']}") == []  # prepared DB and both worker clones
+
+
+def test_a_module_heavier_than_its_share_is_split_and_runs_each_test_once(stack):
+    first = start(stack, "module", modules=["odooci_fixture"])
+    second = start(stack, "module", modules=["odooci_fixture"])
+
+    assert second["workers"] == 2
+    assert {r["worker"] for r in stack.store.results(second["id"]) if r["klass"]} == {0, 1}
+    assert outcomes(stack, second["id"]) == outcomes(stack, first["id"])
+    ids = [r["test_id"] for r in stack.store.results(second["id"])]
+    assert len(ids) == len(set(ids))

@@ -127,3 +127,18 @@ def test_meta_and_active_projects(store, tmp_path):
     assert store.get_meta("last_fetch") == "456"
     store.upsert_project(tmp_path / "repo", "repo", "18.0")
     assert [p["name"] for p in store.active_projects()] == ["repo"]
+
+
+def test_test_durations_per_method_from_the_latest_module_run(store, tmp_path):
+    pid, full = new_run(store, tmp_path / "repo", "full")
+    for klass, method, duration in (("A", "t1", 1.0), ("A", "t2", 2.0), ("B", "t1", 5.0)):
+        store.add_result(full, {"test_id": f"{klass}.{method}", "module": "m1", "klass": klass,
+                                "method": method, "status": "pass", "duration": duration})
+    store.add_result(full, {"test_id": "log:odoo.x", "module": "m1", "klass": "A", "method": "t1",
+                            "status": "error", "duration": None})
+    rerun = store.create_run(pid, "failed", {})
+    store.add_result(rerun, {"test_id": "A.t1", "module": "m1", "klass": "A", "method": "t1",
+                             "status": "pass", "duration": 9.0})
+
+    assert store.test_durations(pid) == {("m1", "A", "t1"): 1.0, ("m1", "A", "t2"): 2.0,
+                                         ("m1", "B", "t1"): 5.0}
