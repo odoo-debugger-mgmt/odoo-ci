@@ -183,3 +183,38 @@ Compared with runbot: the same leaders (`web`, `account`, `stock_barcode`; `WebS
 - **Recommendation: (1) build Phase 3 selection as designed, with rules (d) and (e) added.** Baseline labelling (Phase 5) deserves equal priority: most of a red build is not the PR's.
 - **Gate decisions** (accepted by the user 2026-10-02, implemented in Task 11b): at_install part in full runs + prepare runs at_install tests + workers `-at_install`; per-version `exclude_tests` (18.0 built in); runbot's Odoo commit = build-day heads (no change); client submodules off by default. Added from the measurements: a warning when the venv lacks `websocket-client`/`phonenumbers`/`pdfminer.six`.
 - **Spec reconciled** (§1, §5, §6, §7, assumptions).
+
+## Phase 1–2 verification
+- **Full suite on Odoo 18** (unit + PostgreSQL + real Odoo): 127 passed, 0 skipped (1 third-party Starlette deprecation warning).
+- **Bootstrap + runner integration tests on the other versions** (12 tests each):
+  - 17.0: 12 passed. 19.0: 12 passed.
+  - 16.0: 11 failed with `/home/odoo/odoo-dev/venv-16.0`, because **that venv has no setuptools**, so `import pkg_resources` fails and plain `odoo-bin --version` crashes too. odoo-ci reported it as an error event (`Odoo crashed … No module named 'pkg_resources'`). With a scratch overlay venv adding `setuptools<81`: **12 passed** (725 s). Fix for the real venv: `~/odoo-dev/venv-16.0/bin/python -m pip install "setuptools<81"`.
+
+## Parity
+`odoo-ci run --full` on psae-aimshee, PR #28 head `8053638`, from a local clone, with 18.0 sources pinned to runbot's commits (`branch = "2bce6a999c4e"` / `"cbe7b36fe9d"` in config.toml), the runbot-equivalent venv and 5 workers. The run builds the template at the merge base (`staging` `f9713f5`), prepares `-i psae_gold_invoice_vat` with its at_install tests, then runs 5 post_install workers plus the at_install part.
+
+**Run 1** (2026-10-05, first run, so sharding used the test-count heuristic): **48.7 min** wall, status `failed`, results `pass 5444 · fail 74 · error 44 · skip 49`.
+- **post_install: all 91 runbot failures reproduced, none missing.** 1 extra: `auth_totp` `TestTOTP.test_totp_administration` — a tour step timed out (10 s, user menu not found) with 6 Odoo processes plus Chrome sharing the CPU; runbot passed it. Load-flaky: Phase 5's retry handles this.
+- **Stray ERROR lines** captured as `log:` results: the PR's own `base` `TestInvisibleField` view error ✓, the `sale_management` tour + `odoo.http` errors ✓, the `mail` composer tour ✓ (as runbot), plus the TOTP tour above.
+- **at_install part: runbot's 2 `sale_purchase_stock` failures reproduced.** Extras: 2 `TestConfigManager` (sandbox `TMPDIR`, see the at_install build section), and 14 `base` `TestRunnerLogging*` — **an odoo-ci bug**: bootstrap counted the deliberate errors Odoo's metatests feed to a throwaway result. Fixed in `8b14014` (unit test + real Odoo: 15/15 pass).
+- Sharding on the first run: the heuristic counts every `def test_` and put `base` alone on worker 0, because it counts `base`'s many at_install tests, which workers no longer run. Worker 0 finished early while `web` held its worker for most of the run. Only the first run of a project is affected; later runs use recorded durations.
+
+**Run 2** (same inputs, template reused, sharding from run 1's recorded durations, bootstrap fix in): **29.6 min** wall (runbot: 82 min post_install + 8 min at_install, as separate builds), results `pass 5459 · fail 71 · error 31 · skip 49`.
+- **post_install: exactly runbot's 91 failing tests — none extra, none missing.**
+- **at_install part:** runbot's 2 `sale_purchase_stock` failures, plus the 2 `TestConfigManager` failures caused by the sandbox's `TMPDIR` (not seen in a normal shell).
+- **Stray ERROR lines:** the same as runbot's (the PR's `base` view error, the `sale_management` and `mail` tours with `odoo.http`, and the at_install module summary).
+- Worker wall times: 1768 / 1678 / 1547 / 1260 / 1400 s; at_install part 888 s in parallel; prepare 5 s.
+- `web` was **not** split: its recorded 1381 s was just under the even share (1387 s), so Task 12b's rule ("heavier than its share") left it whole. The spread between workers comes mostly from run-to-run variation in durations under load. Tuning idea for Phase 5: also split modules above about half the share, to give the packing slack.
+
+## Change loop and agent loop
+In the same aimshee clone, after the two full runs (template reused). I followed `skill/odoo-ci/SKILL.md` myself; no separate agent session was spawned.
+- Broke one of the PR's own tests (`assertEqual(1, 2)` in `TestGoldInvoiceVat.test_requires_vat_product`), then ran `odoo-ci run --json` (default `changed` mode) → `{"run_id": 3}`, polled with `odoo-ci status 3 --json`.
+  - Run 3: **`failed` in 16 s**, `tags_spec` = `/psae_gold_invoice_vat` (client modules only; standard modules' tests are Phase 3). 2 results, 1 fail, 1 pass. The module's 2 test methods ran on 2 workers: with only one module in the run, it counts as heavier than its share and was split by method.
+  - `odoo-ci failure 11222 --json` gave the status, the message `AssertionError: 1 != 2 : odoo-ci change-loop check` and the traceback.
+- Reverted the file, then ran `odoo-ci rerun-failed 3 --wait --json` → run 4 (`failed` mode, tags `/psae_gold_invoice_vat:TestGoldInvoiceVat.test_requires_vat_product`): **`passed` in 12 s**.
+- One stumble, and it was in my own polling script: `run --json` returns `{"run_id": N}` while `status` returns `{"id": N, …}`. The skill and `docs/cli-json.md` both say so; I read `id` and polled an empty run id. Worth keeping in mind for agents: the key differs between the two commands.
+
+## Open items for the Phase 3 plan
+- Static selector with rules (a)–(e) (Step 0 replay: (d) view → `base` all-view tests, (e) asset → `web` JS suites), `explain`, the >60% → full threshold. Rule (b) must cope with `res.company`/`res.config.settings` inheritance (it would select almost everything).
+- Phase 5 priorities raised by Step 0: baseline labelling (about 99% of red in the sampled builds was baseline), flaky retry (TOTP tour under load), a venv requirements check beyond the three packages, and the split rule's threshold.
+- First-run sharding weights: the test-count heuristic counts at_install tests that workers no longer run. Use runbot-like per-module seeds or post_install-only counts.
