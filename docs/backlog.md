@@ -1,0 +1,20 @@
+# Backlog
+
+Items deferred on purpose, with where they came from. Planned phases (spec "Delivery phases") are not repeated here.
+
+## Setup and configuration
+- **A proper config flow.** `odoo-ci config init` only imports `~/Dev/odools.toml`. Without it, it stops (`not found; pass --from PATH`), so teammates who don't use odools must hand-write `config.toml`. Needs its own design: detect the usual `odoo-<v>` / `enterprise-<v>` / `design-themes-<v>` / `venv-<v>` layout, prompt or write a commented template, validate paths/branches/venvs, and re-run safely when versions are added. (2026-10-05)
+- **Clear error when odoo-ci's own Python has no `sqlite3`.** Installing with a pyenv Python that lacks `_sqlite3` gives a raw `ModuleNotFoundError` on every command; say "reinstall with `uv tool install --managed-python …`" instead. (2026-10-05)
+- **Venv package hints should not assume pip.** The missing-package warning and the README say `python -m pip install`; venvs created by uv have no pip. Suggest `uv pip install --python <venv python> …` (or detect pip). (2026-10-05)
+- **Broader venv check.** Today only `websocket-client`, `phonenumbers` and `pdfminer.six` are checked. Odoo 16 also needs `setuptools<81` (`pkg_resources`); compare against Odoo's `requirements.txt` plus runbot's extras, and check once per venv rather than per run. (Step 0)
+
+## Sharding
+- **First-run weights.** The test-count heuristic counts at_install tests, which workers no longer run (`base` got a worker to itself in the first parity run). Count post_install tests only, or ship per-module seed times. (Step 0, Task 14)
+- **Split threshold.** "Heavier than its share" is knife-edge (`web` 1381 s vs a 1387 s share was not split). Also split modules above about half a share. (Task 14)
+
+## CLI polish
+- `sources status` prints `last fetch` as a raw epoch number. (Task 11)
+- A finished run with zero results prints "results: no results yet". (Task 11 smoke)
+
+## Housekeeping
+- Starlette deprecation warning from `fastapi.testclient` in the test suite (third-party; revisit when upgrading). (Task 10)
