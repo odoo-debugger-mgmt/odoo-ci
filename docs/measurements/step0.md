@@ -173,3 +173,13 @@ Compared with runbot: the same leaders (`web`, `account`, `stock_barcode`; `WebS
 **Task 12b: in scope.** The heaviest module (`web`, 1837 s) takes longer than the even split (1594 s). With whole-module shards the wall time is the `web` worker's (1918 s). Split by class and method, the floor is `test_unit_desktop` at 1114 s, so the wall time drops to about the even split: ~1600 s ≈ 27 min on 5 workers.
 
 **Local staging check for aimshee#28** (2026-10-05). Installed `staging` (`f9713f5`, the PR's parent) at runbot's Odoo/enterprise commits, then ran only the PR build's 91 failing tests (runbot-equivalent venv): `67 failed, 24 error(s) of 91 tests`. **All 91 also fail on staging: baseline.** The PR's only own problem is the stray ERROR from `TestInvisibleField`, which needs the PR's new module.
+
+## Decision
+- **Template install:** 149 s for 119 modules; cloning takes 0.9 s. A template build is cheap enough to redo whenever the snapshot moves.
+- **Full suite on 5 workers:** 32 min wall time vs runbot's 82 min, with **exactly runbot's result** (3320 tests, the same 91 failures). This needs runbot's test-only packages in the venv. About +2.5 GB of RAM for 5 workers with Chrome.
+- **at_install build:** runbot's result is reproduced (its 2 failures); the extra local failures are all missing venv packages or the sandbox.
+- **Heaviest units:** module `web` 1837 s, class `web.WebSuite` 1210 s, test `WebSuite.test_unit_desktop` 1114 s, against an even split of 1594 s. **Task 12b in scope (built).**
+- **Replay hit rate** on the failures the PRs caused: 3/5 with rules (a)–(c), **5/5** with (d) view → `base` all-view tests and (e) asset → `web` JS suites. Almost all red is baseline: aimshee#28's 91 failures all fail on staging too.
+- **Recommendation: (1) build Phase 3 selection as designed, with rules (d) and (e) added.** Baseline labelling (Phase 5) deserves equal priority: most of a red build is not the PR's.
+- **Gate decisions** (accepted by the user 2026-10-02, implemented in Task 11b): at_install part in full runs + prepare runs at_install tests + workers `-at_install`; per-version `exclude_tests` (18.0 built in); runbot's Odoo commit = build-day heads (no change); client submodules off by default. Added from the measurements: a warning when the venv lacks `websocket-client`/`phonenumbers`/`pdfminer.six`.
+- **Spec reconciled** (§1, §5, §6, §7, assumptions).

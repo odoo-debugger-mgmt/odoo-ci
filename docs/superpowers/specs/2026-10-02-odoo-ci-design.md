@@ -71,11 +71,15 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
    Odoo, so `odoo-ci run` works with no arguments and agents can't pass wrong flags:
    Odoo version (branch prefix `18.0-…`, else `.gitmodules` branch, else manifest
    `version` — branches like `4828617-record-rules-salm` have no prefix), venv, source
-   snapshot for that version, addons path (source worktrees + repo root + submodules, same
-   rule as `psae-ai/scripts/odoo-dev`), base branch (default `staging`, overridable).
+   snapshot for that version, addons path (source exports + repo root; client submodules
+   only with `submodules = true`, because runbot does not mount them — Step 0), base branch
+   (default `staging`, overridable).
    It is also the cache key root: nothing cached for one project leaks into another.
    Optional per-repo `.odoo-ci.toml`: base branch, extra/excluded modules, demo-data flag,
-   excluded tests.
+   `submodules`. Per-version `exclude_tests` (runbot's known-broken tests; built in for
+   18.0) live in config.toml. A run warns when the project venv lacks runbot's test-only
+   packages (`websocket-client` — without it Odoo skips every tour and JS suite —,
+   `phonenumbers`, `pdfminer.six`).
 2. **Source manager** — config lists, per version, the source repos (odoo, enterprise,
    design-themes) by path + tracked branch (e.g. `origin/18.0`); defaults imported from
    `~/Dev/odools.toml`.
@@ -101,7 +105,9 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
    - *Static rules:* all tests of changed modules + client modules depending on them;
      post_install tests of scope modules that define/inherit the touched models;
      widening rules for high-blast-radius changes (create/write/unlink/compute override,
-     new required field, ACL/record-rule, manifest deps) → model-wide.
+     new required field, ACL/record-rule, manifest deps) → model-wide; an added/changed
+     view → `base`'s all-view tests; a changed JS/SCSS/asset file → the `web` JS suites
+     (the last two from the Step 0 replay: they took the hit rate from 3/5 to 5/5).
    - *Traced map (when available):* tests whose recorded trace hit a changed function,
      touched model or rendered view; new code with no history falls back to static rules.
      Union of both.
@@ -112,12 +118,17 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
 6. **DB manager** — template DB per key (source snapshot, scope, base commit of
    repo+submodules): installs the scope at base revision without tests, saved as
    `odooci_tpl_<hash>` + filestore. Run = clone template (`CREATE DATABASE … TEMPLATE`,
-   filestore `cp --reflink=auto`) → *prepare* (`-u` changed modules, `-i` new ones, runs
-   selected at_install tests) → clone prepared DB once per worker. LRU GC of `odooci_*`
+   filestore `cp --reflink=auto`) → *prepare* (`-u` changed modules, `-i` modules the
+   change added to the scope, running their at_install tests) → clone prepared DB once per
+   worker. Workers run post_install tests only (`-at_install`), like runbot's post_install
+   build. A full run adds an *at_install part*: a fresh DB with `-i <client modules>
+   --test-tags -post_install`, like runbot's at_install build, in parallel with the
+   workers. LRU GC of `odooci_*`
    DBs/filestores/worktrees with a disk cap.
 7. **Worker pool** — N workers (default `min(cores/2, 5)`; Chrome for tours costs
-   ~300–500 MB each), each with its own DB clone and unique `--http-port`. Shards by test
-   class using historical durations (longest-first). Each runs
+   ~300–500 MB each), each with its own DB clone and unique `--http-port`. Shards by
+   module using historical durations (longest-first); a module heavier than its share is
+   split by class, and a class heavier than its share by method. Each runs
    `venv/python bootstrap.py <odoo args> --test-tags <spec> --stop-after-init`.
    Interactive runs preempt background ones.
 8. **bootstrap.py** — runs in the project venv's python; patches Odoo's test result class
@@ -258,7 +269,8 @@ ship phases 1–2 and treat selection as optional.
 ## Assumptions (not yet confirmed)
 
 - "Done" = fast run green ⇒ runbot very likely green; the full run is the guarantee.
-- psxrunbot builds against the latest commit of the version branch (to confirm in step 0).
+- psxrunbot builds against the latest commit of the version branch (confirmed in Step 0:
+  build-day heads, folders named by tree hash).
 - Local Postgres; supported Odoo versions 16.0–19.0 (15.0's venv is Python 3.14).
 - Runbot parity is checked by comparing one full local run with one real runbot build on
   the same commit.
