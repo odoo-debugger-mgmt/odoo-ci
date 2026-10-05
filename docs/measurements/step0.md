@@ -171,3 +171,5 @@ total 7972 s; even split on 5 workers 1594 s; heaviest module 1837 s; heaviest c
 Compared with runbot: the same leaders (`web`, `account`, `stock_barcode`; `WebSuite.test_unit_desktop`, `test_unit_mobile`, `TestPickingBarcodeClientAction`). Local/runbot time ratio: web 1.23, account 1.77, stock_barcode 1.67 (the JS suites suffer least from sharing the CPU).
 
 **Task 12b: in scope.** The heaviest module (`web`, 1837 s) takes longer than the even split (1594 s). With whole-module shards the wall time is the `web` worker's (1918 s). Split by class and method, the floor is `test_unit_desktop` at 1114 s, so the wall time drops to about the even split: ~1600 s ≈ 27 min on 5 workers.
+
+**Local staging check for aimshee#28** (2026-10-05). Installed `staging` (`f9713f5`, the PR's parent) at runbot's Odoo/enterprise commits, then ran only the PR build's 91 failing tests (runbot-equivalent venv): `67 failed, 24 error(s) of 91 tests`. **All 91 also fail on staging: baseline.** The PR's only own problem is the stray ERROR from `TestInvisibleField`, which needs the PR's new module.
