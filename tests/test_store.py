@@ -1,3 +1,4 @@
+import sqlite3
 import time
 
 import pytest
@@ -142,3 +143,71 @@ def test_test_durations_per_method_from_the_latest_module_run(store, tmp_path):
 
     assert store.test_durations(pid) == {("m1", "A", "t1"): 1.0, ("m1", "A", "t2"): 2.0,
                                          ("m1", "B", "t1"): 5.0}
+
+
+OLD_SCHEMA = """
+CREATE TABLE projects (id INTEGER PRIMARY KEY, root TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                       version TEXT NOT NULL, last_used_at REAL NOT NULL);
+CREATE TABLE runs (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
+                   mode TEXT NOT NULL, args_json TEXT NOT NULL, status TEXT NOT NULL, phase TEXT,
+                   head_sha TEXT, base_sha TEXT, dirty INTEGER, snapshot_json TEXT, tags_spec TEXT,
+                   workers INTEGER, warnings_json TEXT NOT NULL DEFAULT '[]', error TEXT,
+                   created_at REAL NOT NULL, started_at REAL, finished_at REAL);
+"""
+
+
+def test_old_databases_gain_the_selection_column(tmp_path):
+    path = tmp_path / "old.sqlite"
+    db = sqlite3.connect(path)
+    db.executescript(OLD_SCHEMA)
+    db.close()
+
+    store = Store(path)
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    run_id = store.create_run(pid, "fast", {})
+    store.update_run(run_id, selection={"specs": ["/a"]})
+
+    assert store.get_run(run_id)["selection"] == {"specs": ["/a"]}
+
+
+def test_interactive_runs_are_taken_before_background_baselines(store, tmp_path):
+    pid, baseline = new_run(store, tmp_path / "repo", "baseline")
+    fast = store.create_run(pid, "fast", {})
+
+    assert store.next_queued() == fast and store.has_queued_interactive()
+    store.update_run(fast, status="passed")
+    assert store.next_queued() == baseline and not store.has_queued_interactive()
+
+
+def test_find_baseline_matches_snapshot_and_base_exactly(store, tmp_path):
+    pid, b1 = new_run(store, tmp_path / "repo", "baseline")
+    store.update_run(b1, status="failed", base_sha="aaa", snapshot={"odoo": "1", "enterprise": "2"})
+
+    assert store.find_baseline(pid, {"enterprise": "2", "odoo": "1"}, "aaa")["id"] == b1
+    assert store.find_baseline(pid, {"odoo": "1", "enterprise": "3"}, "aaa") is None
+    assert store.find_baseline(pid, {"odoo": "1", "enterprise": "2"}, "bbb") is None
+
+    b2 = store.create_run(pid, "baseline", {})
+    assert store.pending_baseline(pid)["id"] == b2
+    store.update_run(b2, status="error", base_sha="aaa", snapshot={"odoo": "1", "enterprise": "2"})
+    assert store.find_baseline(pid, {"odoo": "1", "enterprise": "2"}, "aaa")["id"] == b1  # errors don't count
+    assert store.pending_baseline(pid) is None
+
+
+def test_labels_are_stored_counted_and_filterable(store, tmp_path):
+    pid, run_id = new_run(store, tmp_path / "repo", "fast")
+    a = store.add_result(run_id, fail_result("odoo.addons.m.tests.t.C.test_a", method="test_a"))
+    b = store.add_result(run_id, fail_result())
+    store.add_result(run_id, {"test_id": "ok", "status": "pass"})
+    store.update_run(run_id, status="failed", base_sha="aaa", snapshot={"odoo": "1"})
+
+    assert store.failing_keys(run_id) == {("odoo.addons.m.tests.t.C.test_a", "C", "test_a"),
+                                          ("odoo.addons.m.tests.t.C.test_b", "C", "test_b")}
+    assert store.get_run(run_id)["labels"] == {"unlabelled": 2}
+    assert store.runs_awaiting_labels(pid, {"odoo": "1"}, "aaa") == [run_id]
+
+    store.set_labels({a: "baseline", b: "new"})
+
+    assert [r["id"] for r in store.results(run_id, ["fail", "error"], label="new")] == [b]
+    assert store.get_run(run_id)["labels"] == {"baseline": 1, "new": 1}
+    assert store.runs_awaiting_labels(pid, {"odoo": "1"}, "aaa") == []

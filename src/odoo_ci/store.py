@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS runs (
     workers INTEGER,
     warnings_json TEXT NOT NULL DEFAULT '[]',
     error TEXT,
+    selection_json TEXT,
     created_at REAL NOT NULL,
     started_at REAL,
     finished_at REAL
@@ -67,18 +68,23 @@ CREATE TABLE IF NOT EXISTS templates (
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
+# Columns added after Phase 2: (table, column, declaration). Applied to existing databases.
+MIGRATIONS = [("runs", "selection_json", "TEXT")]
 
 TERMINAL = ("passed", "failed", "error", "cancelled", "aborted")
-JSON_COLUMNS = {"args_json": "args", "snapshot_json": "snapshot",
-                "warnings_json": "warnings", "installed_json": "installed"}
+BACKGROUND_MODES = ("baseline",)
+HISTORY_MODES = ("full", "changed", "module", "fast", "baseline")  # runs whose durations feed sharding
+JSON_COLUMNS = {"args_json": "args", "snapshot_json": "snapshot", "warnings_json": "warnings",
+                "installed_json": "installed", "selection_json": "selection"}
 KEY_TO_COLUMN = {key: column for column, key in JSON_COLUMNS.items()}
 RUN_FIELDS = {"status", "phase", "head_sha", "base_sha", "dirty", "snapshot", "tags_spec",
-              "workers", "error", "started_at", "finished_at", "warnings"}
+              "workers", "error", "started_at", "finished_at", "warnings", "selection"}
 RESULT_COLUMNS = ("test_id", "module", "klass", "method", "status", "duration", "message",
                   "traceback", "log_tail", "label", "worker", "logfile")
 LIST_COLUMNS = "id, run_id, test_id, module, klass, method, status, duration, message, label, worker"
 RUN_SELECT = ("SELECT r.*, p.root AS project_root, p.name AS project_name, p.version AS version "
               "FROM runs r JOIN projects p ON p.id = r.project_id")
+_IN = lambda values: ", ".join(f"'{v}'" for v in values)  # noqa: E731 - constants only, never user input
 
 
 def _decode(row: sqlite3.Row) -> dict:
@@ -100,6 +106,10 @@ class Store:
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.executescript(SCHEMA)
+            for table, column, declaration in MIGRATIONS:
+                existing = {row[1] for row in self._db.execute(f"PRAGMA table_info({table})")}
+                if column not in existing:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
 
     def _query(self, sql: str, params=()) -> list[dict]:
         with self._lock:
@@ -136,7 +146,7 @@ class Store:
         for key, value in fields.items():
             column = KEY_TO_COLUMN.get(key, key)
             sets.append(f"{column} = ?")
-            values.append(json.dumps(value) if column in JSON_COLUMNS else value)
+            values.append(json.dumps(value, sort_keys=True) if column in JSON_COLUMNS else value)
         self._exec(f"UPDATE runs SET {', '.join(sets)} WHERE id = ?", (*values, run_id))
 
     def add_warning(self, run_id: int, message: str) -> None:
@@ -149,6 +159,9 @@ class Store:
         rows = self._query("SELECT status, COUNT(*) AS n FROM results WHERE run_id = ? GROUP BY status",
                            (run["id"],))
         run["counts"] = {r["status"]: r["n"] for r in rows}
+        rows = self._query("SELECT COALESCE(label, 'unlabelled') AS label, COUNT(*) AS n FROM results "
+                           "WHERE run_id = ? AND status IN ('fail', 'error') GROUP BY 1", (run["id"],))
+        run["labels"] = {r["label"]: r["n"] for r in rows}
         return run
 
     def get_run(self, run_id: int) -> dict | None:
@@ -164,8 +177,14 @@ class Store:
         return [self._with_counts(r) for r in rows]
 
     def next_queued(self) -> int | None:
-        rows = self._query("SELECT id FROM runs WHERE status = 'queued' ORDER BY id LIMIT 1")
+        """Interactive runs first; background runs (baselines) only when nothing else waits."""
+        rows = self._query("SELECT id FROM runs WHERE status = 'queued' ORDER BY "
+                           f"CASE WHEN mode IN ({_IN(BACKGROUND_MODES)}) THEN 1 ELSE 0 END, id LIMIT 1")
         return rows[0]["id"] if rows else None
+
+    def has_queued_interactive(self) -> bool:
+        return bool(self._query("SELECT 1 FROM runs WHERE status = 'queued' "
+                                f"AND mode NOT IN ({_IN(BACKGROUND_MODES)}) LIMIT 1"))
 
     def abort_unfinished(self) -> int:
         with self._lock:
@@ -175,6 +194,40 @@ class Store:
                 (time.time(),))
             return cur.rowcount
 
+    # baselines and labels
+    def find_baseline(self, project_id: int, snapshot: dict, base_sha: str) -> dict | None:
+        """Latest finished baseline for exactly this (snapshot, base commit)."""
+        rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' "
+                           "AND r.status IN ('passed', 'failed') AND r.base_sha = ? AND r.snapshot_json = ? "
+                           "ORDER BY r.id DESC LIMIT 1",
+                           (project_id, base_sha, json.dumps(snapshot, sort_keys=True)))
+        return self._with_counts(rows[0]) if rows else None
+
+    def pending_baseline(self, project_id: int) -> dict | None:
+        rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' "
+                           "AND r.status IN ('queued', 'running') ORDER BY r.id DESC LIMIT 1", (project_id,))
+        return rows[0] if rows else None
+
+    def failing_keys(self, run_id: int) -> set[tuple[str, str | None, str | None]]:
+        rows = self._query("SELECT test_id, klass, method FROM results "
+                           "WHERE run_id = ? AND status IN ('fail', 'error')", (run_id,))
+        return {(r["test_id"], r["klass"], r["method"]) for r in rows}
+
+    def set_labels(self, labels: dict[int, str]) -> None:
+        with self._lock:
+            self._db.executemany("UPDATE results SET label = ? WHERE id = ?",
+                                 [(label, result_id) for result_id, label in labels.items()])
+
+    def runs_awaiting_labels(self, project_id: int, snapshot: dict, base_sha: str) -> list[int]:
+        """Finished non-baseline runs on this key that still have unlabelled failures."""
+        rows = self._query(
+            "SELECT DISTINCT r.id FROM runs r JOIN results res ON res.run_id = r.id "
+            "WHERE r.project_id = ? AND r.mode NOT IN ('baseline', 'basecheck') "
+            "AND r.status IN ('passed', 'failed', 'error') AND r.base_sha = ? AND r.snapshot_json = ? "
+            "AND res.status IN ('fail', 'error') AND res.label IS NULL ORDER BY r.id",
+            (project_id, base_sha, json.dumps(snapshot, sort_keys=True)))
+        return [r["id"] for r in rows]
+
     # results
     def add_result(self, run_id: int, result: dict) -> int:
         columns = [c for c in RESULT_COLUMNS if c in result]
@@ -182,11 +235,17 @@ class Store:
         return self._exec(f"INSERT INTO results (run_id, {', '.join(columns)}) VALUES (?, {placeholders})",
                           (run_id, *(result[c] for c in columns)))
 
-    def results(self, run_id: int, statuses: list[str] | None = None) -> list[dict]:
+    def results(self, run_id: int, statuses: list[str] | None = None,
+                label: str | None = None) -> list[dict]:
         sql, params = f"SELECT {LIST_COLUMNS} FROM results WHERE run_id = ?", [run_id]
         if statuses:
             sql += f" AND status IN ({', '.join('?' for _ in statuses)})"
             params += list(statuses)
+        if label == "unlabelled":
+            sql += " AND label IS NULL"
+        elif label:
+            sql += " AND label = ?"
+            params.append(label)
         return self._query(sql + " ORDER BY id", params)
 
     def result(self, result_id: int) -> dict | None:
@@ -196,12 +255,12 @@ class Store:
     def module_durations(self, project_id: int) -> dict[str, float]:
         """Total test time per module in the latest full/changed/module run that ran it."""
         rows = self._query(
-            """
+            f"""
             SELECT r.module AS module, SUM(r.duration) AS total
             FROM results r
             JOIN (SELECT res.module AS module, MAX(res.run_id) AS run_id
                   FROM results res JOIN runs ru ON ru.id = res.run_id
-                  WHERE ru.project_id = ? AND ru.mode IN ('full', 'changed', 'module')
+                  WHERE ru.project_id = ? AND ru.mode IN ({_IN(HISTORY_MODES)})
                     AND res.module IS NOT NULL AND res.duration IS NOT NULL
                   GROUP BY res.module) last
               ON last.module = r.module AND last.run_id = r.run_id
@@ -213,12 +272,12 @@ class Store:
     def test_durations(self, project_id: int) -> dict[tuple[str, str, str], float]:
         """Seconds per (module, class, method), from the runs module_durations uses."""
         rows = self._query(
-            """
+            f"""
             SELECT r.module AS module, r.klass AS klass, r.method AS method, SUM(r.duration) AS total
             FROM results r
             JOIN (SELECT res.module AS module, MAX(res.run_id) AS run_id
                   FROM results res JOIN runs ru ON ru.id = res.run_id
-                  WHERE ru.project_id = ? AND ru.mode IN ('full', 'changed', 'module')
+                  WHERE ru.project_id = ? AND ru.mode IN ({_IN(HISTORY_MODES)})
                     AND res.module IS NOT NULL AND res.duration IS NOT NULL
                   GROUP BY res.module) last
               ON last.module = r.module AND last.run_id = r.run_id
