@@ -1,3 +1,4 @@
+import dataclasses
 import shutil
 import subprocess
 import threading
@@ -224,3 +225,25 @@ def test_full_run_with_a_change_reports_each_at_install_test_once(stack):
     got = at_install_results(stack, run["id"])
     assert len(got) == 1, got
     assert got[0]["worker"] == run["workers"]
+
+
+def test_fast_run_selects_the_change_explains_it_and_warns(stack):
+    test_file = stack.repo / "odooci_fixture_two" / "tests" / "test_two.py"
+    broken = stack.repo / "odooci_fixture_two" / "broken.py"  # not imported by the module
+    original, original_cfg = test_file.read_text(), stack.runner.cfg
+    test_file.write_text(original + "\n# touched for a fast run\n")
+    broken.write_text("def oops(:\n")
+    stack.runner.cfg = dataclasses.replace(original_cfg, fast_threshold=0.0)
+    try:
+        run = start(stack, "fast")
+    finally:
+        stack.runner.cfg = original_cfg
+        test_file.write_text(original)
+        broken.unlink()
+
+    assert run["status"] == "passed", run["error"]
+    assert run["tags_spec"] == "/odooci_fixture_two"
+    assert run["selection"]["reasons"] == {"/odooci_fixture_two": ["changed in this branch"]}
+    assert run["selection"]["total_classes"] > 1  # base's post_install classes are indexed too
+    assert any("cannot parse odooci_fixture_two/broken.py" in w for w in run["warnings"])
+    assert any("odoo-ci run --full" in w for w in run["warnings"])

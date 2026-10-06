@@ -76,6 +76,7 @@ class Config:
     fetch_interval_hours: int
     postgres: PostgresConfig
     versions: dict[str, VersionConfig]
+    fast_threshold: float = 0.6  # warn when a fast run selects more than this share of test classes
 
 
 def _default_workers() -> int:
@@ -117,6 +118,7 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         fetch_interval_hours=int(general.get("fetch_interval_hours", 24)),
         postgres=PostgresConfig(pg.get("host"), pg.get("port"), pg.get("user"), pg.get("password")),
         versions=versions,
+        fast_threshold=float(general.get("fast_threshold", 0.6)),
     )
 
 

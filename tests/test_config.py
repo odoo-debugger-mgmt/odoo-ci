@@ -107,3 +107,11 @@ def test_exclude_tests_default_per_version_and_explicit_override(tmp_path):
     path.write_text('[versions."18.0"]\nvenv = "/v"\nexclude_tests = []\n'
                     '[versions."18.0".sources.odoo]\npath = "/o"\n')
     assert load_config(path).versions["18.0"].exclude_tests == ()
+
+
+def test_fast_threshold_default_and_override(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(MINIMAL)
+    assert load_config(path).fast_threshold == 0.6
+    path.write_text("[general]\nfast_threshold = 0.4\n" + MINIMAL)
+    assert load_config(path).fast_threshold == 0.4

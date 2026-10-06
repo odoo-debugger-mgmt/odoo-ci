@@ -23,7 +23,7 @@ from ..store import Store
 
 class RunCreate(BaseModel):
     repo: str
-    mode: str = "changed"
+    mode: str = "fast"
     modules: list[str] = []
     tags: str | None = None
     from_run: int | None = None

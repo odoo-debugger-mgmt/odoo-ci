@@ -35,7 +35,10 @@ def odoo_cfg():
     version = os.environ.get("ODOOCI_TEST_VERSION", "18.0")
     data = Path(os.environ.get("ODOOCI_TEST_DATA", "~/.cache/odoo-ci-tests")).expanduser()
     source = SourceRepo("odoo", odoo, f"origin/{version}")
-    return make_config(data, {version: VersionConfig(version, venv, {"odoo": source})},
+    # web's JS suites take ~30 min per full run once the venv has websocket-client; the runner
+    # tests are about odoo-ci, not Odoo's JS, so full-mode fixture runs leave them out.
+    exclude = ("-/web:WebSuite", "-/web:MobileWebSuite")
+    return make_config(data, {version: VersionConfig(version, venv, {"odoo": source}, exclude)},
                        workers=2, max_templates=3, run_timeout=1800)
 
 

@@ -44,13 +44,14 @@ def fake(monkeypatch):
     return client
 
 
-def test_run_defaults_to_changed_mode_and_returns_the_run_id(fake, tmp_path):
+def test_run_defaults_to_fast_mode_and_returns_the_run_id(fake, tmp_path):
     result = runner.invoke(cli.app, ["run", "--repo", str(tmp_path), "--json"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {"run_id": 7}
     _, _, kwargs = fake.calls[0]
-    assert kwargs["json"] == {"repo": str(tmp_path.resolve()), "mode": "changed", "modules": [],
+    assert kwargs["json"] == {"repo": str(tmp_path.resolve()), "mode": "fast", "modules": [],
                               "tags": None, "from_run": None}
+    assert runner.invoke(cli.app, ["run", "--fast", "--full"]).exit_code == 2  # still one mode only
 
 
 def test_run_rejects_two_modes(fake):
@@ -128,3 +129,30 @@ def test_config_init_writes_once(monkeypatch, tmp_path):
 
     assert first.exit_code == 0 and '[versions."18.0"]' in target.read_text()
     assert second.exit_code == 2 and "--force" in second.output
+
+
+SELECTION = {"specs": ["/psae_a", "/sale:TestSale"],
+             "reasons": {"/psae_a": ["changed in this branch"],
+                         "/sale:TestSale": ["uses sale.order, changed in psae_a/models/sale.py: class SaleOrder"]},
+             "selected_classes": 2, "total_classes": 40, "coverage": 0.05}
+
+
+def test_explain_prints_each_spec_with_its_reasons(monkeypatch):
+    run = run_obj(mode="fast", selection=SELECTION, tags_spec="/psae_a,/sale:TestSale")
+    monkeypatch.setattr(cli, "_client", lambda: FakeClient({("GET", "/runs/7"): run}))
+
+    result = runner.invoke(cli.app, ["explain", "7"])
+
+    assert result.exit_code == 0, result.output
+    assert "2/40 test classes (5%)" in result.output
+    assert "/sale:TestSale" in result.output and "uses sale.order" in result.output
+    as_json = json.loads(runner.invoke(cli.app, ["explain", "7", "--json"]).stdout)
+    assert as_json == {"run_id": 7, "mode": "fast", "tags_spec": "/psae_a,/sale:TestSale",
+                       "selection": SELECTION}
+
+
+def test_explain_on_a_run_without_selection(monkeypatch):
+    run = run_obj(mode="full", selection=None, tags_spec="/a,/b")
+    monkeypatch.setattr(cli, "_client", lambda: FakeClient({("GET", "/runs/7"): run}))
+    result = runner.invoke(cli.app, ["explain", "7"])
+    assert result.exit_code == 0 and "full run" in result.output and "/a,/b" in result.output

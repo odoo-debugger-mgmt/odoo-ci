@@ -9,17 +9,20 @@ import time
 from pathlib import Path
 
 from .bootstrap import parse_test_id
+from .changes import analyse_changes
 from .config import Config
 from .errors import OdooCiError, RunCancelled, RunError, ScopeError
 from .gitutil import changed_paths, content_key, is_dirty, merge_base, rev_parse
+from .index import index_cache_dir, load_index
 from .manifest import ModuleInfo, scan_addons
 from .odoo_cmd import OdooEnv, build_odoo_env, odoo_args
 from .pgdb import PgAdmin
-from .project import resolve_project
+from .project import Project, resolve_project
 from .scope import (client_modules, compute_scope, dependents, modules_to_install,
                     submodule_only_deps)
+from .selector import select_tests
 from .sharding import plan_shards
-from .sources import SourceManager
+from .sources import Snapshot, SourceManager
 from .store import Store
 from .templates import TemplateManager
 from .testspec import (at_install_tags, changed_modules, specs_for_failures, specs_for_modules,
@@ -28,7 +31,7 @@ from .worker import missing_test_deps, run_odoo, tail_lines
 
 _logger = logging.getLogger(__name__)
 
-MODES = ("full", "changed", "module", "tags", "failed")
+MODES = ("fast", "full", "changed", "module", "tags", "failed")
 LOGGER_MODULE = re.compile(r"^odoo\.addons\.(\w+)")
 CHROME_BINARIES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
 
@@ -147,8 +150,11 @@ class Runner:
         to_update = sorted(m for m in changed if m in installed)
         available = installed | set(to_install)
 
-        specs = self._specs(run_id, mode, args, available=available, roots=roots,
-                            changed=changed, index=index)
+        if mode == "fast":
+            specs = self._select(run_id, project, snapshot, root, base, scope, roots, index, available)
+        else:
+            specs = self._specs(run_id, mode, args, available=available, roots=roots,
+                                changed=changed, index=index)
         self.store.update_run(run_id, tags_spec=",".join(specs))
         if not specs:
             return "passed"
@@ -201,6 +207,27 @@ class Runner:
                 self.store.add_warning(run_id, f"run {args['from_run']} has no failures to rerun")
             return specs
         raise RunError(f"unknown mode {mode!r}")
+
+    def _select(self, run_id: int, project: Project, snapshot: Snapshot, tree: Path, base: str,
+                scope: list[str], roots: list[str], index: dict[str, ModuleInfo],
+                available: set[str]) -> list[str]:
+        """Fast mode: the tests the change can affect (spec §5), each with its reasons."""
+        modules = {m: index[m] for m in scope if m in index}
+        tests = load_index(modules, index_cache_dir(self.cfg.data_dir, project.version, snapshot.shas()),
+                           cacheable=lambda info: not info.path.is_relative_to(tree))
+        known = {model for entry in tests.values() for model in entry.models}
+        changes = analyse_changes(tree, base, changed_paths(tree, base), index, known)
+        selection = select_tests(changes, tests, scope, roots, index, project.version)
+        self.store.update_run(run_id, selection=selection.to_json())
+        for note in changes.notes:
+            self.store.add_warning(run_id, note)
+        if not selection.specs:
+            self.store.add_warning(run_id, "no module changed compared to the base branch; nothing to run")
+        elif selection.coverage > self.cfg.fast_threshold:
+            self.store.add_warning(
+                run_id, f"the selection covers {selection.coverage:.0%} of the scope's test classes: "
+                        "`odoo-ci run --full` takes about as long and matches runbot exactly")
+        return [s for s in selection.specs if s.lstrip("/").split(":")[0] in available]
 
     def _shards(self, run: dict, specs: list[str], index: dict[str, ModuleInfo]) -> list[list[str]]:
         if run["mode"] == "tags":  # a raw tags spec cannot be split safely

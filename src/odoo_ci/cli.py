@@ -132,6 +132,7 @@ def _wait_and_report(client: DaemonClient, run_id: int, timeout: int, as_json: b
 
 @app.command()
 def run(
+    fast: bool = typer.Option(False, "--fast", help="Only the tests the change can affect (the default)."),
     full: bool = typer.Option(False, "--full", help="Every test of every installed module (= runbot)."),
     module: Optional[list[str]] = typer.Option(None, "--module", "-m", help="Tests of this module (repeatable)."),
     tags: Optional[str] = typer.Option(None, "--tags", help="Raw Odoo --test-tags spec."),
@@ -141,12 +142,12 @@ def run(
     timeout: int = typer.Option(3600, "--timeout", help="Seconds to wait with --wait."),
     as_json: bool = _json_option(),
 ):
-    """Queue a test run. Default: tests of changed modules and the client modules depending on them."""
-    chosen = [name for name, on in (("full", full), ("module", bool(module)),
+    """Queue a test run. Default: the tests your change can affect (fast; see `odoo-ci explain`)."""
+    chosen = [name for name, on in (("fast", fast), ("full", full), ("module", bool(module)),
                                     ("tags", tags is not None), ("failed", failed)) if on]
     if len(chosen) > 1:
-        _fail("choose only one of --full, --module, --tags, --failed")
-    mode = chosen[0] if chosen else "changed"
+        _fail("choose only one of --fast, --full, --module, --tags, --failed")
+    mode = chosen[0] if chosen else "fast"
     client = _get_client()
     body = {"repo": str(repo.resolve()), "mode": mode, "modules": module or [], "tags": tags,
             "from_run": None}
@@ -201,6 +202,28 @@ def failures(run_id: int, as_json: bool = _json_option()):
 def failure(result_id: int, as_json: bool = _json_option()):
     """Show one result: message, traceback, log tail, screenshots."""
     _emit(_call(_get_client(), "GET", f"/results/{result_id}"), as_json, _print_failure)
+
+
+@app.command()
+def explain(run_id: int, as_json: bool = _json_option()):
+    """Why each test of a fast run was selected."""
+    run = _call(_get_client(), "GET", f"/runs/{run_id}")
+    data = {"run_id": run_id, "mode": run["mode"], "tags_spec": run.get("tags_spec"),
+            "selection": run.get("selection")}
+
+    def human(d: dict) -> None:
+        selection = d["selection"]
+        if not selection:
+            typer.echo(f"run {run_id} is a {d['mode']} run: no selection; it ran {d['tags_spec'] or 'nothing yet'}")
+            return
+        typer.echo(f"run {run_id}: {len(selection['specs'])} specs, {selection['selected_classes']}/"
+                   f"{selection['total_classes']} test classes ({selection['coverage']:.0%})")
+        for spec in selection["specs"]:
+            typer.echo(f"  {spec}")
+            for reason in selection["reasons"].get(spec, []):
+                typer.echo(f"      ← {reason}")
+
+    _emit(data, as_json, human)
 
 
 @app.command("rerun-failed")
