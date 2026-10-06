@@ -1,0 +1,94 @@
+"""Which tests a change can affect: the static rules of spec §5, with a reason per test."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .changes import ChangeSet
+from .index import ModuleIndex, TestClass
+from .manifest import ModuleInfo
+from .scope import dependents
+
+# post_install standard tests that check every installed view (rule d), per Odoo version.
+VIEW_WIDE_TESTS: dict[str, tuple[str, ...]] = {
+    "18.0": ("/base:TestInvisibleField",),
+    "19.0": ("/base:TestInvisibleField",),
+}
+JS_SUITES_MODULE = "web"  # its browser tests run every installed module's JS unit tests
+
+
+@dataclass
+class Selection:
+    specs: list[str]
+    reasons: dict[str, list[str]]
+    selected_classes: int
+    total_classes: int
+
+    @property
+    def coverage(self) -> float:
+        return self.selected_classes / self.total_classes if self.total_classes else 0.0
+
+    def to_json(self) -> dict:
+        return {"specs": self.specs, "reasons": self.reasons, "selected_classes": self.selected_classes,
+                "total_classes": self.total_classes, "coverage": round(self.coverage, 3)}
+
+
+def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[str],
+                 roots: list[str], index: dict[str, ModuleInfo], version: str) -> Selection:
+    in_scope = set(scope)
+    reasons: dict[str, list[str]] = {}
+
+    def add(spec: str, reason: str) -> None:
+        bucket = reasons.setdefault(spec, [])
+        if reason not in bucket:
+            bucket.append(reason)
+
+    def classes(module: str) -> list[TestClass]:
+        entry = tests.get(module)
+        return [t for t in (entry.tests if entry else ()) if t.post_install and t.standard]
+
+    # (a) changed modules, client modules depending on them, modules newly in scope
+    changed = set(changes.modules) & in_scope
+    for module in sorted(changed):
+        add(f"/{module}", "changed in this branch")
+    for module in sorted((dependents(changed, roots, index) & in_scope) - changed):
+        add(f"/{module}", "client module depending on a changed module")
+    for module, why in sorted(changes.added_deps.items()):
+        if module in in_scope:
+            add(f"/{module}", f"newly in scope: {why[0]}")
+    whole = {spec[1:] for spec in reasons}
+    others = sorted(in_scope - whole)
+
+    # (b) touched models: classes using them, in modules that define or extend them
+    for model, why in sorted(changes.touched.items()):
+        for module in others:
+            if module in tests and model in tests[module].models:
+                for test in classes(module):
+                    if model in test.models:
+                        add(f"/{module}:{test.klass}", f"uses {model}, changed in {why[0]}")
+
+    # (c) high-impact changes: every class in the scope using the model
+    for model, why in sorted(changes.blast.items()):
+        for module in others:
+            for test in classes(module):
+                if model in test.models:
+                    add(f"/{module}:{test.klass}", f"uses {model}; high-impact change: {why[0]}")
+
+    # (d) views: the tests that check every installed view
+    if changes.views:
+        more = f" (+{len(changes.views) - 1} more)" if len(changes.views) > 1 else ""
+        for spec in VIEW_WIDE_TESTS.get(version, ()):
+            if spec.split(":")[0][1:] in in_scope:
+                add(spec, f"checks every view; changed: {changes.views[0]}{more}")
+
+    # (e) assets: browser tests of web (JS suites), the client modules and patched modules
+    if changes.assets:
+        targets = ({JS_SUITES_MODULE} | set(roots) | set(changes.patched)) & set(others)
+        for module in sorted(targets):
+            for test in classes(module):
+                if test.browser:
+                    add(f"/{module}:{test.klass}", f"browser test; assets changed: {changes.assets[0]}")
+
+    specs = sorted(s for s in reasons if ":" not in s or s.split(":")[0][1:] not in whole)
+    total = sum(len(classes(m)) for m in in_scope)
+    selected = sum(len(classes(s[1:])) if ":" not in s else 1 for s in specs)
+    return Selection(specs, {s: reasons[s] for s in specs}, selected, total)

@@ -1,0 +1,89 @@
+from pathlib import Path
+
+from odoo_ci.changes import ChangeSet
+from odoo_ci.index import ModuleIndex
+from odoo_ci.index import TestClass as IndexedClass  # alias: pytest would try to collect TestClass
+from odoo_ci.manifest import ModuleInfo
+from odoo_ci.selector import select_tests
+
+
+def tc(module, klass, models=(), browser=False, post=True, standard=True):
+    return IndexedClass(module, klass, post, standard, browser, tuple(models))
+
+
+DEPENDS = {"base": (), "web": ("base",), "sale": ("base",), "stock": ("base",),
+           "sale_stock": ("sale", "stock"), "psae_a": ("sale",), "psae_b": ("psae_a",),
+           "psae_c": ("stock",)}
+INDEX = {n: ModuleInfo(n, Path("/x") / n, d, False, True) for n, d in DEPENDS.items()}
+TESTS = {
+    "base": ModuleIndex("base", ("res.partner",), (tc("base", "TestInvisibleField", ("ir.ui.view",)),
+                                                   tc("base", "TestPartner", ("res.partner",)))),
+    "web": ModuleIndex("web", (), (tc("web", "WebSuite", browser=True), tc("web", "TestRoutes"))),
+    "sale": ModuleIndex("sale", ("sale.order",), (tc("sale", "TestSale", ("sale.order",)),
+                                                  tc("sale", "TestOther", ("product.product",)),
+                                                  tc("sale", "TestSaleAt", ("sale.order",), post=False))),
+    "stock": ModuleIndex("stock", ("stock.picking",), (tc("stock", "TestPicking", ("stock.picking", "sale.order")),)),
+    "sale_stock": ModuleIndex("sale_stock", ("sale.order", "stock.picking"),
+                              (tc("sale_stock", "TestSaleStock", ("sale.order",)),
+                               tc("sale_stock", "TestTour", browser=True))),
+    "psae_a": ModuleIndex("psae_a", ("sale.order",), (tc("psae_a", "TestA", ("sale.order",)),)),
+    "psae_b": ModuleIndex("psae_b", (), (tc("psae_b", "TestB"),)),
+    "psae_c": ModuleIndex("psae_c", ("stock.picking",), (tc("psae_c", "TestC", browser=True),)),
+}
+SCOPE = sorted(INDEX)
+ROOTS = ["psae_a", "psae_b", "psae_c"]
+
+
+def select(changes, version="18.0"):
+    return select_tests(changes, TESTS, SCOPE, ROOTS, INDEX, version)
+
+
+def test_changed_modules_and_client_dependents_run_whole():
+    sel = select(ChangeSet(modules=["psae_a"]))
+    assert sel.specs == ["/psae_a", "/psae_b"]
+    assert sel.reasons == {"/psae_a": ["changed in this branch"],
+                           "/psae_b": ["client module depending on a changed module"]}
+
+
+def test_touched_model_selects_classes_using_it_in_modules_extending_it():
+    sel = select(ChangeSet(modules=["psae_a"], touched={"sale.order": ["psae_a/models/sale.py: class SaleOrder"]}))
+    # stock.TestPicking uses sale.order but stock does not extend it; TestSaleAt is at_install
+    assert sel.specs == ["/psae_a", "/psae_b", "/sale:TestSale", "/sale_stock:TestSaleStock"]
+    assert sel.reasons["/sale:TestSale"] == ["uses sale.order, changed in psae_a/models/sale.py: class SaleOrder"]
+
+
+def test_high_impact_change_selects_every_class_using_the_model():
+    sel = select(ChangeSet(modules=["psae_a"],
+                           blast={"sale.order": ["psae_a/models/sale.py: write() override in SaleOrder"]}))
+    assert sel.specs == ["/psae_a", "/psae_b", "/sale:TestSale", "/sale_stock:TestSaleStock", "/stock:TestPicking"]
+    assert sel.reasons["/stock:TestPicking"] == [
+        "uses sale.order; high-impact change: psae_a/models/sale.py: write() override in SaleOrder"]
+
+
+def test_view_change_selects_the_view_wide_tests_on_versions_that_have_them():
+    changes = ChangeSet(modules=["psae_a"], views=["psae_a/views/sale.xml: view_order_form_x"])
+    assert "/base:TestInvisibleField" in select(changes).specs
+    assert select(changes, version="17.0").specs == ["/psae_a", "/psae_b"]
+
+
+def test_asset_change_selects_js_suites_client_tours_and_patched_modules_tours():
+    changes = ChangeSet(modules=["psae_c"], assets=["psae_c/static/src/x.js"],
+                        patched={"sale_stock": ["psae_c/static/src/x.js imports @sale_stock"]})
+    sel = select(changes)
+    assert sel.specs == ["/psae_c", "/sale_stock:TestTour", "/web:WebSuite"]
+    assert sel.reasons["/web:WebSuite"] == ["browser test; assets changed: psae_c/static/src/x.js"]
+
+
+def test_new_dependency_runs_whole_and_absorbs_class_specs_with_coverage():
+    sel = select(ChangeSet(modules=["psae_a"], added_deps={"sale": ["psae_a/__manifest__.py now depends on sale"]},
+                           touched={"sale.order": ["psae_a/models/sale.py: class SaleOrder"]}))
+    assert sel.specs == ["/psae_a", "/psae_b", "/sale", "/sale_stock:TestSaleStock"]
+    assert sel.reasons["/sale"] == ["newly in scope: psae_a/__manifest__.py now depends on sale"]
+    # post_install standard classes in scope: base 2, web 2, sale 2, stock 1, sale_stock 2, psae_* 3 = 12
+    assert (sel.selected_classes, sel.total_classes) == (5, 12)
+    assert sel.to_json()["coverage"] == 0.417
+
+
+def test_nothing_changed_selects_nothing():
+    sel = select(ChangeSet())
+    assert sel.specs == [] and sel.coverage == 0.0
