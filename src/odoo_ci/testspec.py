@@ -41,20 +41,28 @@ def specs_for_failures(results: list[dict]) -> tuple[list[str], list[str]]:
     return specs, warnings
 
 
+def module_for_path(path: str, tree: Path, index: dict[str, ModuleInfo]) -> str | None:
+    """The client module a repo-relative path belongs to (repo root or one container deep)."""
+    parts = Path(path).parts
+    if not parts:
+        return None
+    first = parts[0]
+    if first in index and index[first].path.parent == tree:
+        return first
+    if len(parts) >= 2 and parts[1] in index and index[parts[1]].path.parent == tree / first:
+        return parts[1]
+    return None
+
+
 def changed_modules(paths: list[str], tree: Path, index: dict[str, ModuleInfo]) -> list[str]:
     """Modules of the client tree touched by `paths` (relative to the repo root)."""
     found: set[str] = set()
     for path in paths:
+        module = module_for_path(path, tree, index)
+        if module is not None:
+            found.add(module)
+            continue
         parts = Path(path).parts
-        if not parts:
-            continue
-        first = parts[0]
-        if first in index and index[first].path.parent == tree:
-            found.add(first)
-            continue
-        container = tree / first
-        if len(parts) >= 2 and parts[1] in index and index[parts[1]].path.parent == container:
-            found.add(parts[1])
-        elif len(parts) == 1 and container.is_dir():  # a submodule pointer moved
-            found |= {name for name, info in index.items() if info.path.parent == container}
+        if len(parts) == 1 and (tree / parts[0]).is_dir():  # a submodule pointer moved
+            found |= {name for name, info in index.items() if info.path.parent == tree / parts[0]}
     return sorted(found)
