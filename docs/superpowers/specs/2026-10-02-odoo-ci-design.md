@@ -268,9 +268,11 @@ Status as of 2026-10-05; deferred small items live in `docs/backlog.md`.
    (`skill/odoo-ci/`; adding it to psae-ai is a separate PR). Also done, outside the
    original phases: runbot fidelity (at_install part, per-version exclusions, submodules
    off by default, venv test-package warning).
-3. **Next.** Static selector + `explain` (fast mode becomes default), together with the
-   baseline half of the old phase 5: background full runs of the base branch and
-   classification of failures as new / baseline ("not yours").
+3. **Done.** Static selector (rules (a)–(e), rule (b) per test class) + `explain` (fast mode is
+   the default), background full runs of the base branch (`baseline`, preempted by interactive
+   runs), a quick `basecheck` fallback, and labels new / baseline. Traced map, flaky and
+   invalidation stay in phases 5–6. Measurements: `docs/measurements/phase3.md` (replay 5/5;
+   aimshee#28 loop: 1 new, 80 baseline).
 4. Dashboard + pre-push hook.
 5. Invalidation when the source snapshot moves, flaky retry.
 6. Tracing in bootstrap → impact map → hybrid selection.

@@ -27,3 +27,7 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - Rule (d)'s view-wide test list is hard-coded per version (`selector.VIEW_WIDE_TESTS`); derive it from the index (tests that iterate `ir.ui.view`).
 - Cross-module test base classes: tags and model mentions inherited from a base class in another module are not followed.
 - Inherited views given only by `inherit_id` (no `model` field) count as view changes (rule d) but touch no model; resolve the parent view's model from the index.
+- Rule (b) explodes on core accounting models even per class (`account.move`: 165 classes, 51% of aimshee#28's scope; `res.company`: 85 in sharjah#116). Weigh or cap per model before tracing replaces it (`docs/measurements/phase3.md`, finding 2).
+- "Newly in scope" runs every dependency added to a manifest whole, even when it was already in scope (`/mail`, `/sale`). Pass the base scope to the selector and keep only deps outside it (phase3.md, finding 3).
+- A `basecheck` run's summary prints `failures: N unlabelled`; basecheck results are never labelled, so hide the line for that mode.
+- venv check beyond the three runbot packages: `venv-18.0` lacks `rl-renderPM` (one extra `base` barcode failure).
