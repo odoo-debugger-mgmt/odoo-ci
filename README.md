@@ -38,16 +38,23 @@ are **not** on the addons path, because runbot does not mount them. Set
 
 ```bash
 cd ~/Dev/custom/psae-acme
-odoo-ci run --wait               # tests of changed modules + client modules depending on them
-odoo-ci failures 12              # what failed
+odoo-ci run --wait               # fast: only the tests your change can affect
+odoo-ci explain 12               # why each test was selected
+odoo-ci failures 12 --label new  # failures that are yours (baseline = already failing on the base branch)
 odoo-ci failure 345              # traceback, log tail, screenshots
 odoo-ci rerun-failed 12 --wait   # only the failures
 odoo-ci run --full --wait        # everything runbot runs; do this before asking for review
+odoo-ci baseline status          # the base-branch run used for the labels
 ```
 
 The daemon starts on first use (`odoo-ci daemon status|start|stop`). It fetches the configured
 Odoo sources once a day; runs always use exported snapshots of the tracked branches, never
 your working checkouts of Odoo.
+
+After each run the daemon labels failures `new` or `baseline` by comparing with a full run of
+the base branch (`odoo-ci baseline …`), which it queues in the background when the sources or
+the base commit change. Interactive runs always go first: a running baseline is paused and
+requeued. Turn background baselines off with `background_baselines = false` in `[general]`.
 
 Per-repo settings, optional, in `<repo>/.odoo-ci.toml`:
 

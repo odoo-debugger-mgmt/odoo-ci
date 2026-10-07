@@ -27,6 +27,7 @@ app.add_typer(baseline_app, name="baseline")
 
 EXIT_BY_STATUS = {"passed": 0, "failed": 1}
 FINISHED = ("passed", "failed", "error")
+LABELS = ("new", "baseline", "unlabelled")
 
 
 def _json_option():
@@ -79,7 +80,15 @@ def _print_run(run: dict) -> None:
         typer.echo(f"  error: {run['error']}")
     for warning in run.get("warnings") or []:
         typer.echo(f"  warning: {warning}")
-    if counts.get("fail") or counts.get("error"):
+    labels = run.get("labels") or {}
+    if labels:
+        parts = [f"{labels['new']} new" if labels.get("new") else "",
+                 f"{labels['baseline']} baseline (not yours)" if labels.get("baseline") else "",
+                 f"{labels['unlabelled']} unlabelled" if labels.get("unlabelled") else ""]
+        typer.echo(f"  failures: {', '.join(p for p in parts if p)}")
+    if labels.get("new"):
+        typer.echo(f"  next: odoo-ci failures {run['id']} --label new")
+    elif counts.get("fail") or counts.get("error"):
         typer.echo(f"  next: odoo-ci failures {run['id']}")
 
 
@@ -102,7 +111,9 @@ def _print_results(data: dict) -> None:
     for r in data["results"]:
         name = _name(r)
         duration = f"{r['duration']:.1f}s" if r.get("duration") is not None else "-"
-        typer.echo(f"{r['id']:>7}  {r['status']:<5}  {name}  {duration}  {_first_line(r.get('message'))}")
+        label = r.get("label") or "-"
+        typer.echo(f"{r['id']:>7}  {r['status']:<5}  {label:<9}  {name}  {duration}  "
+                   f"{_first_line(r.get('message'))}")
 
 
 def _print_failure(r: dict) -> None:
@@ -195,10 +206,18 @@ def results(
 
 
 @app.command()
-def failures(run_id: int, as_json: bool = _json_option()):
-    """List the failed and errored results of a run."""
-    _emit(_call(_get_client(), "GET", f"/runs/{run_id}/results", params={"status": "fail,error"}),
-          as_json, _print_results)
+def failures(
+    run_id: int,
+    label: Optional[str] = typer.Option(None, "--label", help="new, baseline or unlabelled."),
+    as_json: bool = _json_option(),
+):
+    """List the failed and errored results of a run (labelled new / baseline when known)."""
+    params = {"status": "fail,error"}
+    if label is not None:
+        if label not in LABELS:
+            _fail("--label must be new, baseline or unlabelled")
+        params["label"] = label
+    _emit(_call(_get_client(), "GET", f"/runs/{run_id}/results", params=params), as_json, _print_results)
 
 
 @app.command()

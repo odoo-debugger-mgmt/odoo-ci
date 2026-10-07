@@ -8,13 +8,16 @@ meaning.
 
 ```json
 {
-  "id": 12, "mode": "changed", "status": "failed", "phase": null,
+  "id": 12, "mode": "fast", "status": "failed", "phase": null,
   "project_name": "psae-acme", "project_root": "/home/me/Dev/custom/psae-acme", "version": "18.0",
-  "args": {"repo": "...", "mode": "changed", "modules": [], "tags": null, "from_run": null},
+  "args": {"repo": "...", "mode": "fast", "modules": [], "tags": null, "from_run": null},
   "head_sha": "…", "base_sha": "…", "dirty": 1,
   "snapshot": {"odoo": "…", "enterprise": "…"},
   "tags_spec": "/psae_x,/psae_y", "workers": 2,
   "counts": {"pass": 40, "fail": 1, "error": 1, "skip": 2},
+  "labels": {"new": 1, "baseline": 88, "unlabelled": 0},
+  "selection": {"specs": ["/psae_x", "/sale:TestSale"], "reasons": {"/sale:TestSale": ["uses sale.order, changed in psae_x/models/sale.py: class SaleOrder"]},
+                "selected_classes": 14, "total_classes": 1830, "coverage": 0.008},
   "warnings": ["submodule psae-internal is not initialized …"],
   "error": null, "created_at": 1790000000.0, "started_at": 1790000001.0, "finished_at": 1790000100.0
 }
@@ -23,6 +26,14 @@ meaning.
 - `status`: `queued` → `running` → `passed` | `failed` | `error` | `cancelled` | `aborted`.
 - `phase` while running: `resolve`, `sources`, `template`, `prepare`, `tests`.
 - `failed`: at least one `fail` or `error` result. `error`: the run could not complete (see `error`).
+- `mode`: `fast` (default: the tests the change can affect), `full`, `changed`, `module`, `tags`,
+  `failed`, `baseline` (a full run of the base branch, queued in the background), `basecheck`
+  (the failures of another run, rerun on the base branch).
+- `labels`: failing results (fail + error) by label. `new`: does not fail on the base branch —
+  yours. `baseline`: also fails on the base branch with the same sources — not yours.
+  `unlabelled`: no baseline yet; a `basecheck` run is labelling them.
+- `selection` (fast runs only, else `null`): every selected test-tags spec with its reasons, and
+  the share of the scope's post_install test classes selected.
 
 `odoo-ci run --json` without `--wait` prints `{"run_id": 12}`. `odoo-ci status --json` without an
 id prints `{"runs": [<run>, …]}` (newest first).
@@ -38,12 +49,31 @@ id prints `{"runs": [<run>, …]}` (newest first).
 - `status`: `pass` | `fail` | `error` | `skip`.
 - `test_id` `install`: the module install/upgrade failed before tests. `log:<logger>`: an ERROR
   log line outside an assertion (`klass`/`method`: the test running at the time, if any).
-- `label` is reserved for Phase 5 (`new`, `baseline`, `flaky`).
+- `label`: `new` | `baseline` | `null` (not labelled yet). Filter with
+  `odoo-ci failures N --label new|baseline|unlabelled` (`?label=` on the API).
 
 ## Result detail (`odoo-ci failure ID --json`)
 
 All result fields plus `traceback`, `log_tail` (last lines of the worker log), `logfile` and
 `screenshots` (PNG paths, tours only).
+
+## Explain (`odoo-ci explain N --json`)
+
+```json
+{"run_id": 12, "mode": "fast", "tags_spec": "/psae_x,/sale:TestSale", "selection": {…}}
+```
+
+`selection` is the run's `selection` (above); `null` for runs of other modes.
+
+## Baseline (`odoo-ci baseline status --json`, `odoo-ci baseline run --json`)
+
+```json
+{"project": "psae-acme", "base_ref": "origin/staging", "base_sha": "…", "snapshot": {"odoo": "…"},
+ "baseline": <run> | null, "pending": <run> | null}
+```
+
+`baseline` is the latest finished baseline for exactly these sources and base commit.
+`odoo-ci baseline run --json` prints `{"run_id": N}`.
 
 ## Sources (`odoo-ci sources status --json`)
 

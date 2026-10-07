@@ -18,3 +18,12 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 
 ## Housekeeping
 - Starlette deprecation warning from `fastapi.testclient` in the test suite (third-party; revisit when upgrading). (Task 10)
+
+## Selection and labels
+- Traced impact map (spec §5 "traced map", Phase 6): selection by recorded execution instead of static rules.
+- `flaky` label and retry of failed tours on a fresh clone (Phase 5).
+- "Base branch red on current Odoo" label after a source update with no client change (Phase 5).
+- Background baselines limited to idle time / configured hours (spec §9).
+- Rule (d)'s view-wide test list is hard-coded per version (`selector.VIEW_WIDE_TESTS`); derive it from the index (tests that iterate `ir.ui.view`).
+- Cross-module test base classes: tags and model mentions inherited from a base class in another module are not followed.
+- Inherited views given only by `inherit_id` (no `model` field) count as view changes (rule d) but touch no model; resolve the parent view's model from the index.

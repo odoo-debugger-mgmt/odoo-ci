@@ -11,17 +11,20 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 
 ## The loop
 
-1. `odoo-ci run --json` (run it inside the client repo). Default mode `changed`: tests of the
-   modules changed against the base branch (uncommitted work included) and of the client
-   modules depending on them. Returns `{"run_id": N}` at once.
+1. `odoo-ci run --json` (run it inside the client repo). Default mode `fast`: only the tests
+   the change can affect (uncommitted work included). Returns `{"run_id": N}` at once.
+   `odoo-ci explain N --json` says why each test was selected.
 2. `odoo-ci status N --json` until `status` is `passed`, `failed`, `error`, `cancelled` or
    `aborted`. Poll every 30–60 s. The first run of a project builds a template database and
    can take 10–30 minutes. If your shell allows long commands, `odoo-ci run --wait --timeout 3000 --json` does both.
-3. `failed`: `odoo-ci failures N --json`, then `odoo-ci failure <result id> --json` for each one:
-   `message`, `traceback`, `log_tail`, `screenshots` (for a tour, open the PNG).
-4. Fix the code, then `odoo-ci rerun-failed N --json`: only the failures, a few minutes. Repeat until green.
+3. `failed`: `odoo-ci failures N --label new --json` lists the failures that are yours. Then
+   `odoo-ci failure <result id> --json` for each one: `message`, `traceback`, `log_tail`,
+   `screenshots` (for a tour, open the PNG).
+4. Fix the code, then `odoo-ci rerun-failed N --json`: only the failures, a few minutes. Repeat
+   until there is no `new` failure.
 5. Before saying the work is ready for review: `odoo-ci run --full --json` (same scope as
-   runbot, long) must end `passed`, or every remaining failure must be explained to the user.
+   runbot, long) must end with no `new` failure, and every `baseline` failure must be reported
+   to the user as "already failing on the base branch".
 
 ## Reading results
 
@@ -31,6 +34,11 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
   these too. `klass` and `method` name the test that was running, if any.
 - Read the run's `warnings`: uninitialized submodules, errors logged by the base install,
   nothing to run.
+- Labels: `new` = yours to fix. `baseline` = the same test fails on the base branch with the
+  same Odoo sources: not caused by this change; report it, do not fix it here. `unlabelled` =
+  no baseline yet; wait a few minutes (`odoo-ci status N --json` shows `labels`) or treat it as
+  yours.
+- A fast run warning that the selection covers most of the scope: run `--full` instead.
 
 ## Rules
 
@@ -46,3 +54,4 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 - `odoo-ci run --tags "/module:Class.test_method" --json`: an exact Odoo test-tags spec.
 - `odoo-ci run --failed --json`: rerun the failures of this repo's latest finished run.
 - `odoo-ci cancel N`, `odoo-ci sources status --json`, `odoo-ci daemon status`.
+- `odoo-ci baseline status --json`: is there a baseline for the current sources; `odoo-ci baseline run`: queue one.

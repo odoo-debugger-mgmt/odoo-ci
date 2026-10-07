@@ -248,3 +248,17 @@ def test_fetcher_ensures_a_baseline_for_each_active_project(tmp_path):
 
     [(project_id, root, snapshot, base)] = calls
     assert (project_id, root, snapshot) == (pid, str(repo), {"odoo": "abc"}) and len(base) == 40
+
+
+def test_results_can_be_filtered_by_label(api):
+    run_id = create(api).json()["run_id"]
+    wait_for(api, run_id, {"failed"})
+    [result] = api.store.results(run_id)
+    api.store.set_labels({result["id"]: "baseline"})
+
+    def listed(label):
+        return api.http.get(f"/runs/{run_id}/results", params={"status": "fail,error", "label": label}).json()
+
+    assert [r["id"] for r in listed("baseline")["results"]] == [result["id"]]
+    assert listed("new")["results"] == []
+    assert api.http.get(f"/runs/{run_id}").json()["labels"] == {"baseline": 1}

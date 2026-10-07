@@ -108,6 +108,7 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
      new required field, ACL/record-rule, manifest deps) → model-wide; an added/changed
      view → `base`'s all-view tests; a changed JS/SCSS/asset file → the `web` JS suites
      (the last two from the Step 0 replay: they took the hit rate from 3/5 to 5/5).
+   - As built (Phase 3): rule (b) selects the test classes that mention the model, within modules defining/extending it, not whole modules (Step 0: whole modules explode on common models such as res.company).
    - *Traced map (when available):* tests whose recorded trace hit a changed function,
      touched model or rendered view; new code with no history falls back to static rules.
      Union of both.
@@ -162,8 +163,7 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
       change, it is reported as **"base branch red on current Odoo"** (a standard change
       broke existing client code, or a standard bug — exception #1 candidate).
     - `flaky` — retried once on a fresh clone and passed.
-    - While the baseline for the current snapshot is still building: fallback check that
-      reruns only the failing tests on a worktree of the base branch.
+    - While no baseline exists for the run's (snapshot, base commit): a quick `basecheck` run reruns only the failing tests on the base-branch export, and labels them.
 11. **Store** (SQLite): projects, snapshots, runs (mode, commit tuple, selection
     explanation, status), test_results (module, class, method, status, duration,
     traceback, log excerpt, screenshots, classification), templates, impact_map

@@ -75,10 +75,10 @@ def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
         return run_or_404(run_id)
 
     @app.get("/runs/{run_id}/results")
-    def run_results(run_id: int, status: str | None = None):
+    def run_results(run_id: int, status: str | None = None, label: str | None = None):
         run_or_404(run_id)
         statuses = [s for s in (status or "").split(",") if s] or None
-        return {"results": store.results(run_id, statuses)}
+        return {"results": store.results(run_id, statuses, label)}
 
     @app.get("/results/{result_id}")
     def result_detail(result_id: int):

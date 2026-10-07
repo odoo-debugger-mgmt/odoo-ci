@@ -173,3 +173,22 @@ def test_baseline_run_and_status(monkeypatch, tmp_path):
     result = runner.invoke(cli.app, ["baseline", "status", "--repo", str(tmp_path)])
     assert result.exit_code == 0
     assert "baseline: run 3 failed, 2 failing tests" in result.output
+
+
+def test_failures_can_be_filtered_by_label_and_show_it(fake):
+    fake.responses[("GET", "/runs/8/results")] = {"results": [
+        {"id": 1, "status": "fail", "module": "m", "klass": "C", "method": "test_x", "test_id": "x",
+         "duration": 1.0, "message": "boom", "label": "new"}]}
+    result = runner.invoke(cli.app, ["failures", "8", "--label", "new"])
+    assert result.exit_code == 0 and "  new  " in result.stdout
+    assert fake.calls[-1][2]["params"] == {"status": "fail,error", "label": "new"}
+    result = runner.invoke(cli.app, ["failures", "8", "--label", "mine"])
+    assert result.exit_code == 2 and "new, baseline or unlabelled" in result.output
+
+
+def test_run_summary_splits_failures_by_label(fake):
+    fake.responses[("GET", "/runs/7")] = run_obj(status="failed", counts={"pass": 3, "fail": 3},
+                                                 labels={"new": 1, "baseline": 2})
+    result = runner.invoke(cli.app, ["status", "7"])
+    assert "failures: 1 new, 2 baseline (not yours)" in result.output
+    assert "next: odoo-ci failures 7 --label new" in result.output

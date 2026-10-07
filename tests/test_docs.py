@@ -23,3 +23,11 @@ def test_skill_readme_and_contract_only_mention_real_commands():
 def test_skill_has_frontmatter():
     text = (ROOT / "skill/odoo-ci/SKILL.md").read_text()
     assert text.startswith("---\nname: odoo-ci\ndescription: ")
+
+
+def test_contract_and_skill_cover_phase3():
+    contract = (ROOT / "docs" / "cli-json.md").read_text()
+    for text in ('"selection"', '"labels"', "odoo-ci explain", "odoo-ci baseline status", "unlabelled"):
+        assert text in contract
+    skill = (ROOT / "skill" / "odoo-ci" / "SKILL.md").read_text()
+    assert "--label new" in skill and "odoo-ci explain" in skill
