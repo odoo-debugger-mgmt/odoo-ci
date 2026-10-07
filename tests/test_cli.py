@@ -156,3 +156,20 @@ def test_explain_on_a_run_without_selection(monkeypatch):
     monkeypatch.setattr(cli, "_client", lambda: FakeClient({("GET", "/runs/7"): run}))
     result = runner.invoke(cli.app, ["explain", "7"])
     assert result.exit_code == 0 and "full run" in result.output and "/a,/b" in result.output
+
+
+def test_baseline_run_and_status(monkeypatch, tmp_path):
+    status = {"project": "psae-acme", "base_ref": "origin/staging", "base_sha": "a" * 40,
+              "snapshot": {"odoo": "abc"}, "baseline": run_obj(id=3, mode="baseline", status="failed",
+                                                               counts={"pass": 5, "fail": 2}),
+              "pending": None}
+    client = FakeClient({("POST", "/runs"): {"run_id": 9}, ("GET", "/baseline"): status})
+    monkeypatch.setattr(cli, "_client", lambda: client)
+
+    result = runner.invoke(cli.app, ["baseline", "run", "--repo", str(tmp_path), "--json"])
+    assert json.loads(result.stdout) == {"run_id": 9}
+    assert client.calls[0][2]["json"]["mode"] == "baseline"
+
+    result = runner.invoke(cli.app, ["baseline", "status", "--repo", str(tmp_path)])
+    assert result.exit_code == 0
+    assert "baseline: run 3 failed, 2 failing tests" in result.output

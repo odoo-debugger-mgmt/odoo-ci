@@ -42,6 +42,9 @@ class FakeSources:
     def fetch_all(self):
         return {"18.0/odoo": "ok"}
 
+    def current(self, version):
+        return SimpleNamespace(shas=lambda: {"odoo": "abc"})
+
 
 @pytest.fixture
 def api(tmp_path):
@@ -184,3 +187,17 @@ def test_fetcher_runs_once_per_interval(tmp_path):
     assert fetcher.tick(now + 60) is False
     assert fetcher.tick(now + 25 * 3600) is True
     assert store.get_meta("last_fetch") == str(now + 25 * 3600)
+
+
+def test_baseline_status_reports_the_current_key(api):
+    run_id = create(api, mode="baseline").json()["run_id"]
+    wait_for(api, run_id, {"failed"})
+    body = api.http.get("/baseline", params={"repo": str(api.repo)}).json()
+    assert body["project"] == "psae-acme" and body["snapshot"] == {"odoo": "abc"}
+    assert body["base_ref"] == "origin/staging" and len(body["base_sha"]) == 40
+    assert body["pending"] is None
+    assert body["baseline"] is None  # the fake runner does not record snapshot/base on the run
+
+
+def test_basecheck_needs_a_source_run(api):
+    assert create(api, mode="basecheck").status_code == 400

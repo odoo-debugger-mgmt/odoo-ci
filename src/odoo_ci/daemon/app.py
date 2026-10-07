@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from .. import __version__
 from ..config import Config
 from ..errors import OdooCiError
-from ..gitutil import repo_root
+from ..gitutil import merge_base, repo_root
 from ..project import resolve_project
 from ..runner import MODES, screenshots_for
 from ..store import Store
@@ -54,8 +54,9 @@ def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
             raise HTTPException(400, "mode 'module' needs at least one module")
         if body.mode == "tags" and not body.tags:
             raise HTTPException(400, "mode 'tags' needs tags")
-        if body.mode == "failed" and (body.from_run is None or store.get_run(body.from_run) is None):
-            raise HTTPException(400, "mode 'failed' needs an existing from_run")
+        if body.mode in ("failed", "basecheck") and (body.from_run is None
+                                                     or store.get_run(body.from_run) is None):
+            raise HTTPException(400, f"mode '{body.mode}' needs an existing from_run")
         project = resolve_project(Path(body.repo), cfg)
         project_id = store.upsert_project(project.root, project.name, project.version)
         args = body.model_dump()
@@ -100,6 +101,16 @@ def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
         new_id = store.create_run(run["project_id"], "failed", args)
         executor.wake()
         return {"run_id": new_id}
+
+    @app.get("/baseline")
+    def baseline_status(repo: str):
+        project = resolve_project(Path(repo), cfg)
+        project_id = store.upsert_project(project.root, project.name, project.version)
+        base = merge_base(project.root, "HEAD", project.base_ref)
+        snapshot = sources.current(project.version).shas()
+        return {"project": project.name, "base_ref": project.base_ref, "base_sha": base,
+                "snapshot": snapshot, "baseline": store.find_baseline(project_id, snapshot, base),
+                "pending": store.pending_baseline(project_id)}
 
     @app.get("/sources")
     def sources_status():

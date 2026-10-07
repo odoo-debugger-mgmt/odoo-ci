@@ -31,7 +31,10 @@ from .worker import missing_test_deps, run_odoo, tail_lines
 
 _logger = logging.getLogger(__name__)
 
-MODES = ("fast", "full", "changed", "module", "tags", "failed")
+MODES = ("fast", "full", "changed", "module", "tags", "failed", "baseline", "basecheck")
+ON_BASE_MODES = ("baseline", "basecheck")   # test the base-branch export, not the working tree
+FULL_MODES = ("full", "baseline")           # all modules + the at_install part
+EXACT_MODES = ("tags", "failed", "basecheck")  # exact specs: never filter out at_install tests
 LOGGER_MODULE = re.compile(r"^odoo\.addons\.(\w+)")
 CHROME_BINARIES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
 
@@ -109,8 +112,9 @@ class Runner:
         project = resolve_project(Path(run["project_root"]), self.cfg)
         root, settings = project.root, project.settings
         base = merge_base(root, "HEAD", project.base_ref)
-        self.store.update_run(run_id, head_sha=rev_parse(root, "HEAD"), base_sha=base,
-                              dirty=int(is_dirty(root)), phase="sources")
+        on_base = mode in ON_BASE_MODES
+        self.store.update_run(run_id, head_sha=base if on_base else rev_parse(root, "HEAD"), base_sha=base,
+                              dirty=0 if on_base else int(is_dirty(root)), phase="sources")
         snapshot = self.sources.current(project.version)
         base_tree, warnings = self.sources.export_client_tree(project, base)
         self.store.update_run(run_id, snapshot=snapshot.shas())
@@ -118,12 +122,13 @@ class Runner:
             self.store.add_warning(run_id, warning)
         self._check(cancel)
 
+        tree = base_tree if on_base else root
         exclude = self.cfg.versions[project.version].exclude_tests
-        env = build_odoo_env(self.cfg, project, snapshot, root)
+        env = build_odoo_env(self.cfg, project, snapshot, tree)
         index = scan_addons(env.scan_dirs())
-        roots = client_modules(root, settings.modules, settings.exclude_modules)
+        roots = client_modules(tree, settings.modules, settings.exclude_modules)
         if not settings.submodules:
-            found = submodule_only_deps(roots, root, index)
+            found = submodule_only_deps(roots, tree, index)
             if found:
                 raise ScopeError("\n".join(
                     f"runbot will fail to install: {dep} (needed by {module}) is only in submodule "
@@ -144,7 +149,7 @@ class Runner:
         self._check(cancel)
 
         scope = compute_scope(roots, index)
-        changed = changed_modules(changed_paths(root, base), root, index)
+        changed = [] if on_base else changed_modules(changed_paths(root, base), root, index)
         installed = set(template.installed)
         to_install = modules_to_install(scope, base_scope, installed)
         to_update = sorted(m for m in changed if m in installed)
@@ -169,18 +174,18 @@ class Runner:
         prepared = f"odooci_run_{run_id}"
         dbs.append(prepared)
         self.pg.clone(template.dbname, prepared)
-        # full mode's at_install part runs every at_install test: prepare must not repeat them
+        # a full/baseline run's at_install part runs every at_install test: prepare must not repeat them
         if (to_install or to_update) and not self._prepare(run_id, env, prepared, to_install,
                                                             to_update, rdir, cancel, exclude,
-                                                            at_install_tests=mode != "full"):
+                                                            at_install_tests=mode not in FULL_MODES):
             return "error"
         self._check(cancel)
 
         self.store.update_run(run_id, phase="tests")
         return self._run_tests(run_id, env, prepared, self._shards(run, specs, index), rdir, cancel, dbs,
-                               # tags/failed name exact tests: never filter out their at_install ones
-                               exclude=exclude, tags_mode=mode in ("tags", "failed"),
-                               at_install_roots=roots if mode == "full" else None)
+                               # tags/failed/basecheck name exact tests: never filter out their at_install ones
+                               exclude=exclude, tags_mode=mode in EXACT_MODES,
+                               at_install_roots=roots if mode in FULL_MODES else None)
 
     def _specs(self, run_id: int, mode: str, args: dict, *, available: set[str], roots: list[str],
                changed: list[str], index: dict[str, ModuleInfo]) -> list[str]:
@@ -205,6 +210,13 @@ class Runner:
                 self.store.add_warning(run_id, warning)
             if not specs:
                 self.store.add_warning(run_id, f"run {args['from_run']} has no failures to rerun")
+            return specs
+        if mode == "baseline":
+            return specs_for_modules(sorted(available))
+        if mode == "basecheck":
+            specs, warnings = specs_for_failures(self.store.results(args["from_run"], ["fail", "error"]))
+            for warning in warnings:
+                self.store.add_warning(run_id, warning)
             return specs
         raise RunError(f"unknown mode {mode!r}")
 

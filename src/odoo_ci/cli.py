@@ -21,6 +21,9 @@ config_app = typer.Typer(no_args_is_help=True, help="Configuration.")
 app.add_typer(sources_app, name="sources")
 app.add_typer(daemon_app, name="daemon")
 app.add_typer(config_app, name="config")
+baseline_app = typer.Typer(no_args_is_help=True,
+                           help="Full runs of the base branch; failures that also fail there are 'baseline'.")
+app.add_typer(baseline_app, name="baseline")
 
 EXIT_BY_STATUS = {"passed": 0, "failed": 1}
 FINISHED = ("passed", "failed", "error")
@@ -224,6 +227,41 @@ def explain(run_id: int, as_json: bool = _json_option()):
                 typer.echo(f"      ← {reason}")
 
     _emit(data, as_json, human)
+
+
+@baseline_app.command("status")
+def baseline_status(repo: Path = typer.Option(Path("."), "--repo"), as_json: bool = _json_option()):
+    """The baseline for the current sources and base commit, and any pending one."""
+    data = _call(_get_client(), "GET", "/baseline", params={"repo": str(repo.resolve())})
+
+    def human(d: dict) -> None:
+        typer.echo(f"{d['project']}: base {d['base_ref']} @ {d['base_sha'][:12]}")
+        baseline, pending = d["baseline"], d["pending"]
+        if baseline:
+            failing = baseline["counts"].get("fail", 0) + baseline["counts"].get("error", 0)
+            typer.echo(f"  baseline: run {baseline['id']} {baseline['status']}, {failing} failing tests")
+        else:
+            typer.echo("  baseline: none for the current sources yet")
+        if pending:
+            typer.echo(f"  pending: run {pending['id']} {pending['status']}")
+
+    _emit(data, as_json, human)
+
+
+@baseline_app.command("run")
+def baseline_run(
+    repo: Path = typer.Option(Path("."), "--repo"),
+    wait: bool = typer.Option(False, "--wait"),
+    timeout: int = typer.Option(14400, "--timeout"),
+    as_json: bool = _json_option(),
+):
+    """Queue a full run of the base branch (it runs after interactive runs)."""
+    client = _get_client()
+    body = {"repo": str(repo.resolve()), "mode": "baseline", "modules": [], "tags": None, "from_run": None}
+    run_id = _call(client, "POST", "/runs", json=body)["run_id"]
+    if wait:
+        _wait_and_report(client, run_id, timeout, as_json)
+    _emit({"run_id": run_id}, as_json, lambda d: typer.echo(f"baseline run {run_id} queued"))
 
 
 @app.command("rerun-failed")

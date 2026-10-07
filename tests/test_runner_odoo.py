@@ -247,3 +247,32 @@ def test_fast_run_selects_the_change_explains_it_and_warns(stack):
     assert run["selection"]["total_classes"] > 1  # base's post_install classes are indexed too
     assert any("cannot parse odooci_fixture_two/broken.py" in w for w in run["warnings"])
     assert any("odoo-ci run --full" in w for w in run["warnings"])
+
+
+def test_baseline_runs_the_base_branch_not_the_working_tree(stack):
+    test_file = stack.repo / "odooci_fixture" / "tests" / "test_fixture.py"
+    original = test_file.read_text()
+    test_file.write_text(original.replace('self.assertEqual(1, 2, "deliberate failure")', "pass"))
+    try:
+        run = start(stack, "baseline")
+    finally:
+        test_file.write_text(original)
+
+    assert run["head_sha"] == run["base_sha"] and run["dirty"] == 0
+    assert outcomes(stack, run["id"])[("TestFixtureOutcomes", "test_fail")] == "fail"  # base still fails
+    assert len(at_install_results(stack, run["id"])) == 1  # a full run: the at_install part ran
+    assert stack.store.find_baseline(run["project_id"], run["snapshot"], run["base_sha"])["id"] == run["id"]
+
+
+def test_basecheck_reruns_failures_on_the_base_branch(stack):
+    pid = stack.store.upsert_project(stack.repo, stack.repo.name, stack.version)
+    source = stack.store.create_run(pid, "fast", {})
+    for method in ("test_fail", "test_pass"):
+        stack.store.add_result(source, {
+            "test_id": f"odoo.addons.odooci_fixture.tests.test_fixture.TestFixtureOutcomes.{method}",
+            "module": "odooci_fixture", "klass": "TestFixtureOutcomes", "method": method, "status": "fail"})
+
+    run = start(stack, "basecheck", from_run=source)
+
+    assert outcomes(stack, run["id"]) == {("TestFixtureOutcomes", "test_fail"): "fail",
+                                          ("TestFixtureOutcomes", "test_pass"): "pass"}
