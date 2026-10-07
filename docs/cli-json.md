@@ -15,7 +15,7 @@ meaning.
   "snapshot": {"odoo": "…", "enterprise": "…"},
   "tags_spec": "/psae_x,/psae_y", "workers": 2,
   "counts": {"pass": 40, "fail": 1, "error": 1, "skip": 2},
-  "labels": {"new": 1, "baseline": 88, "unlabelled": 0},
+  "labels": {"new": 1, "baseline": 88},
   "selection": {"specs": ["/psae_x", "/sale:TestSale"], "reasons": {"/sale:TestSale": ["uses sale.order, changed in psae_x/models/sale.py: class SaleOrder"]},
                 "selected_classes": 14, "total_classes": 1830, "coverage": 0.008},
   "warnings": ["submodule psae-internal is not initialized …"],
@@ -29,7 +29,8 @@ meaning.
 - `mode`: `fast` (default: the tests the change can affect), `full`, `changed`, `module`, `tags`,
   `failed`, `baseline` (a full run of the base branch, queued in the background), `basecheck`
   (the failures of another run, rerun on the base branch).
-- `labels`: failing results (fail + error) by label. `new`: does not fail on the base branch —
+- `labels`: failing results (fail + error) by label; only the labels that have failures appear
+  (`{}` when nothing failed). `new`: does not fail on the base branch —
   yours. `baseline`: also fails on the base branch with the same sources — not yours.
   `unlabelled`: no baseline yet; a `basecheck` run is labelling them.
 - `selection` (fast runs only, else `null`): every selected test-tags spec with its reasons, and

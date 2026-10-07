@@ -192,3 +192,13 @@ def test_run_summary_splits_failures_by_label(fake):
     result = runner.invoke(cli.app, ["status", "7"])
     assert "failures: 1 new, 2 baseline (not yours)" in result.output
     assert "next: odoo-ci failures 7 --label new" in result.output
+
+
+def test_run_failed_takes_the_latest_run_of_the_working_tree_not_a_base_branch_run(fake, tmp_path):
+    fake.responses[("GET", "/runs")] = {"runs": [
+        {"id": 9, "status": "failed", "mode": "basecheck"},
+        {"id": 8, "status": "failed", "mode": "baseline"},
+        {"id": 7, "status": "failed", "mode": "fast"}]}
+    result = runner.invoke(cli.app, ["run", "--failed", "--repo", str(tmp_path), "--json"])
+    assert result.exit_code == 0, result.output
+    assert fake.calls[-1][2]["json"]["from_run"] == 7

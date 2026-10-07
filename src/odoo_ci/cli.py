@@ -27,6 +27,7 @@ app.add_typer(baseline_app, name="baseline")
 
 EXIT_BY_STATUS = {"passed": 0, "failed": 1}
 FINISHED = ("passed", "failed", "error")
+ON_BASE_MODES = ("baseline", "basecheck")  # runs of the base branch, not of your working tree
 LABELS = ("new", "baseline", "unlabelled")
 
 
@@ -167,7 +168,7 @@ def run(
             "from_run": None}
     if mode == "failed":
         runs = _call(client, "GET", "/runs", params={"repo": body["repo"], "limit": 50})["runs"]
-        finished = [r for r in runs if r["status"] in FINISHED]
+        finished = [r for r in runs if r["status"] in FINISHED and r.get("mode") not in ON_BASE_MODES]
         if not finished:
             _fail("no finished run to take failures from")
         body["from_run"] = finished[0]["id"]

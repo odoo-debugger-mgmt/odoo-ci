@@ -88,7 +88,8 @@ from another sandboxed command).
    `base` 12 s (223 s). The sharder packed `web`'s JS suites together with `mail`, `purchase`
    and others on one worker, and baseline run 9 took 47.5 min instead of about 30. To fix:
    only runs that run whole modules (`full`, `baseline`, `changed`, `module`) may feed module
-   durations.
+   durations. **Fixed on this branch after the final review** (`fast` removed from
+   `HISTORY_MODES`; `test_fast_runs_do_not_replace_the_duration_history`).
 2. **Rule (b) still explodes on core accounting models, even at class level.** aimshee#28
    touches `account.move` (a `_compute_*` method and fields), and 165 classes in modules
    that extend `account.move` mention it. The fast run selected 51% of the scope's classes and

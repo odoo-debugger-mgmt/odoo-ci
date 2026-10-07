@@ -211,3 +211,16 @@ def test_labels_are_stored_counted_and_filterable(store, tmp_path):
     assert [r["id"] for r in store.results(run_id, ["fail", "error"], label="new")] == [b]
     assert store.get_run(run_id)["labels"] == {"baseline": 1, "new": 1}
     assert store.runs_awaiting_labels(pid, {"odoo": "1"}, "aaa") == []
+
+
+def test_fast_runs_do_not_replace_the_duration_history(store, tmp_path):
+    pid, full = new_run(store, tmp_path / "repo", "full")
+    for klass in ("A", "B"):
+        store.add_result(full, {"test_id": f"web-{klass}", "module": "web", "klass": klass, "method": "test_x",
+                                "status": "pass", "duration": 100.0})
+    fast = store.create_run(pid, "fast", {})  # ran one class of web only
+    store.add_result(fast, {"test_id": "web-A-2", "module": "web", "klass": "A", "method": "test_x",
+                            "status": "pass", "duration": 2.0})
+
+    assert store.module_durations(pid) == {"web": 200.0}
+    assert store.test_durations(pid) == {("web", "A", "test_x"): 100.0, ("web", "B", "test_x"): 100.0}

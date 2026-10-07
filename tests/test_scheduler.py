@@ -112,3 +112,15 @@ def test_background_baselines_can_be_turned_off(env, tmp_path):
     scheduler = Scheduler(make_config(tmp_path / "data", background_baselines=False), store, sources=None)
     scheduler.after_run(finished(store, pid, "fast", status="passed"))
     assert queued(store, pid) == []
+
+
+@pytest.mark.parametrize("key", [{"base": "b2"}, {"snapshot": {"odoo": "o2", "enterprise": "e1"}}])
+def test_a_basecheck_on_another_base_or_sources_never_labels(env, key):
+    store, pid, scheduler, _ = env
+    source = finished(store, pid, "fast", fails=["test_a"])
+    check = finished(store, pid, "basecheck", fails=[], from_run=source, **key)
+
+    scheduler.after_run(check)
+
+    assert labels(store, source) == {"test_a": None}
+    assert "other base commit or sources" in store.get_run(source)["warnings"][0]

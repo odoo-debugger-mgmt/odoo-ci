@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 from .gitutil import git
 from .index import model_names
 from .manifest import ModuleInfo
-from .testspec import module_for_path
+from .testspec import changed_modules, module_for_path
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 JS_IMPORT = re.compile(r"""(?:from|import)\s+["']@(\w+)/""")
@@ -49,6 +49,7 @@ def analyse_changes(repo: Path, base_sha: str, paths: list[str], index: dict[str
     for path in paths:
         module = module_for_path(path, repo, index)
         if module is None:
+            modules.update(changed_modules([path], repo, index))  # a moved submodule pointer
             continue
         modules.add(module)
         inner = (repo / path).relative_to(index[module].path).parts
@@ -94,7 +95,7 @@ def _changed_lines(repo: Path, base_sha: str, path: str, old: str | None,
         return set(range(1, len(old.splitlines()) + 1)), set()
     old_lines: set[int] = set()
     new_lines: set[int] = set()
-    for m in HUNK.finditer(git(repo, "diff", "-U0", base_sha, "--", path, check=False)):
+    for m in HUNK.finditer(git(repo, "diff", "--no-ext-diff", "--no-color", "-U0", base_sha, "--", path, check=False)):
         a, b, c, d = int(m[1]), int(m[2] or 1), int(m[3]), int(m[4] or 1)
         old_lines.update(range(a, a + b))
         new_lines.update(range(c, c + d))

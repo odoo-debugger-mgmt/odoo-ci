@@ -64,6 +64,12 @@ class Scheduler:
             self.store.add_warning(source, f"could not check the failures on the base branch (run "
                                            f"{check['id']} ended in error); they stay unlabelled")
             return
+        run = self.store.get_run(source)
+        if run is None or (run["snapshot"], run["base_sha"]) != (check["snapshot"], check["base_sha"]):
+            self.store.add_warning(source, f"the base-branch check (run {check['id']}) ran on another base "
+                                           "commit or sources; the failures stay unlabelled until a baseline "
+                                           "for this run's key exists")
+            return
         label_against(self.store, source, self.store.failing_keys(check["id"]))
 
     def _queue(self, project_id: int, mode: str, root: str, from_run: int | None = None) -> int:

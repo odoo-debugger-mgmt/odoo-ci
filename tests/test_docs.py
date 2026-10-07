@@ -31,3 +31,15 @@ def test_contract_and_skill_cover_phase3():
         assert text in contract
     skill = (ROOT / "skill" / "odoo-ci" / "SKILL.md").read_text()
     assert "--label new" in skill and "odoo-ci explain" in skill
+
+
+def test_skill_loop_treats_unlabelled_failures_as_yours():
+    skill = (ROOT / "skill" / "odoo-ci" / "SKILL.md").read_text()
+    loop = skill.split("## The loop")[1].split("## Reading results")[0]
+    assert "unlabelled" in loop
+
+
+def test_contract_says_labels_lists_only_nonzero_counts():
+    contract = (ROOT / "docs" / "cli-json.md").read_text()
+    assert '"unlabelled": 0' not in contract
+    assert "only the labels that have failures" in contract

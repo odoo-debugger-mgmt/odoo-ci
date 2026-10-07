@@ -73,7 +73,7 @@ MIGRATIONS = [("runs", "selection_json", "TEXT")]
 
 TERMINAL = ("passed", "failed", "error", "cancelled", "aborted")
 BACKGROUND_MODES = ("baseline",)
-HISTORY_MODES = ("full", "changed", "module", "fast", "baseline")  # runs whose durations feed sharding
+HISTORY_MODES = ("full", "changed", "module", "baseline")  # runs of whole modules: their durations feed sharding
 JSON_COLUMNS = {"args_json": "args", "snapshot_json": "snapshot", "warnings_json": "warnings",
                 "installed_json": "installed", "selection_json": "selection"}
 KEY_TO_COLUMN = {key: column for column, key in JSON_COLUMNS.items()}

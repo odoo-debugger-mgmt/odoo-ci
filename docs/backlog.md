@@ -31,3 +31,11 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - "Newly in scope" runs every dependency added to a manifest whole, even when it was already in scope (`/mail`, `/sale`). Pass the base scope to the selector and keep only deps outside it (phase3.md, finding 3).
 - A `basecheck` run's summary prints `failures: N unlabelled`; basecheck results are never labelled, so hide the line for that mode.
 - venv check beyond the three runbot packages: `venv-18.0` lacks `rl-renderPM` (one extra `base` barcode failure).
+- Preemption races (executor): an interactive run queued between `next_queued()` and setting `_current` does not preempt; a background run that finishes just as it is preempted is requeued anyway and its labels wait for the duplicate; `ensure_baseline` from the executor and fetcher threads can queue two baselines (check-then-insert).
+- An errored or user-cancelled baseline is queued again after every run and fetch (`find_baseline` ignores error/cancelled; no backoff).
+- Failures a `basecheck` cannot rerun (results without a module, e.g. `install`) are labelled `new` for good; a later baseline never relabels them.
+- README says a preempted baseline is "paused"; it is cancelled and restarts from zero.
+- `GET /baseline` has side effects: it bumps the project's `last_used_at` and may export sources.
+- `explain` lists specs dropped later because their module is not installed; they differ from `tags_spec`.
+- Fetcher hook: a non-`OdooCiError` from `ensure_baseline` aborts `tick` before `last_fetch` is saved; an `OdooCiError` there overwrites the project's successful fetch result.
+- `git()` strips output, so `git show base:path` loses leading blank lines and old-side line numbers can shift by that much.

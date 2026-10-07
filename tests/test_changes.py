@@ -154,3 +154,34 @@ def test_module_for_path_and_changed_modules_agree(tmp_path):
     assert module_for_path("psae_x/models/sale.py", repo, index) == "psae_x"
     assert module_for_path("README.md", repo, index) is None
     assert changed_modules(["psae_x/models/sale.py", "README.md"], repo, index) == ["psae_x"]
+
+
+def test_a_file_moved_to_another_module_changes_both(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    (repo / "psae_y").mkdir()
+    (repo / "psae_y/__init__.py").write_text("")
+    (repo / "psae_y/__manifest__.py").write_text(manifest(depends=["sale"]))
+    base = commit_all(repo, "add psae_y")
+    (repo / "psae_y/models").mkdir()
+    git(repo, "mv", "psae_x/models/sale.py", "psae_y/models/sale.py")
+    commit_all(repo, "move sale.py")
+    changes = analyse(repo, base)
+    assert changes.modules == ["psae_x", "psae_y"]
+    assert "psae_x/models/sale.py: class SaleOrder" in changes.touched["sale.order"]
+
+
+def test_a_moved_submodule_pointer_marks_its_modules_changed(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    (repo / "sub" / "psae_s").mkdir(parents=True)
+    (repo / "sub/psae_s/__init__.py").write_text("")
+    (repo / "sub/psae_s/__manifest__.py").write_text(manifest())
+    index = scan_addons([repo, repo / "sub"])
+    assert analyse_changes(repo, base, ["sub"], index, KNOWN).modules == ["psae_s"]
+
+
+def test_a_configured_external_diff_or_color_does_not_hide_changed_lines(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    git(repo, "config", "diff.external", "true")
+    git(repo, "config", "color.diff", "always")
+    edit(repo, "psae_x/models/sale.py", "return True", "return False")
+    assert analyse(repo, base).touched == {"sale.order": ["psae_x/models/sale.py: class SaleOrder"]}

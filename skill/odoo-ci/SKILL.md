@@ -17,14 +17,17 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 2. `odoo-ci status N --json` until `status` is `passed`, `failed`, `error`, `cancelled` or
    `aborted`. Poll every 30–60 s. The first run of a project builds a template database and
    can take 10–30 minutes. If your shell allows long commands, `odoo-ci run --wait --timeout 3000 --json` does both.
-3. `failed`: `odoo-ci failures N --label new --json` lists the failures that are yours. Then
-   `odoo-ci failure <result id> --json` for each one: `message`, `traceback`, `log_tail`,
+3. `failed`: read the run's `labels`. Labels arrive after the run: while `labels` has
+   `unlabelled`, a quick check on the base branch is still running; poll `odoo-ci status N
+   --json` until it is gone, or treat unlabelled failures as yours. Then
+   `odoo-ci failures N --label new --json` lists the failures that are yours, and
+   `odoo-ci failure <result id> --json` gives each one: `message`, `traceback`, `log_tail`,
    `screenshots` (for a tour, open the PNG).
 4. Fix the code, then `odoo-ci rerun-failed N --json`: only the failures, a few minutes. Repeat
    until there is no `new` failure.
 5. Before saying the work is ready for review: `odoo-ci run --full --json` (same scope as
-   runbot, long) must end with no `new` failure, and every `baseline` failure must be reported
-   to the user as "already failing on the base branch".
+   runbot, long) must end with no `new` and no `unlabelled` failure, and every `baseline`
+   failure must be reported to the user as "already failing on the base branch".
 
 ## Reading results
 
