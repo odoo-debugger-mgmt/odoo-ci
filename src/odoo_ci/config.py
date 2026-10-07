@@ -77,6 +77,7 @@ class Config:
     postgres: PostgresConfig
     versions: dict[str, VersionConfig]
     fast_threshold: float = 0.6  # warn when a fast run selects more than this share of test classes
+    background_baselines: bool = True  # queue full runs of the base branch in the background
 
 
 def _default_workers() -> int:
@@ -119,6 +120,7 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         postgres=PostgresConfig(pg.get("host"), pg.get("port"), pg.get("user"), pg.get("password")),
         versions=versions,
         fast_threshold=float(general.get("fast_threshold", 0.6)),
+        background_baselines=bool(general.get("background_baselines", True)),
     )
 
 

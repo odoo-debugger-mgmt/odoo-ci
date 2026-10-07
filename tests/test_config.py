@@ -115,3 +115,11 @@ def test_fast_threshold_default_and_override(tmp_path):
     assert load_config(path).fast_threshold == 0.6
     path.write_text("[general]\nfast_threshold = 0.4\n" + MINIMAL)
     assert load_config(path).fast_threshold == 0.4
+
+
+def test_background_baselines_default_on_and_can_be_turned_off(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(MINIMAL)
+    assert load_config(path).background_baselines is True
+    path.write_text("[general]\nbackground_baselines = false\n" + MINIMAL)
+    assert load_config(path).background_baselines is False

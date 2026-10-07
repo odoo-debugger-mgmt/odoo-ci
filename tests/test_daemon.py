@@ -201,3 +201,50 @@ def test_baseline_status_reports_the_current_key(api):
 
 def test_basecheck_needs_a_source_run(api):
     assert create(api, mode="basecheck").status_code == 400
+
+
+def test_interactive_run_preempts_a_background_baseline(api):
+    api.runner.block = True
+    baseline = create(api, mode="baseline").json()["run_id"]
+    assert api.runner.started.wait(5)
+    api.runner.block = False
+
+    interactive = create(api, mode="full").json()["run_id"]
+
+    wait_for(api, interactive, {"failed"})
+    run = api.http.get(f"/runs/{baseline}").json()
+    assert run["status"] == "cancelled"
+    assert run["warnings"][0].startswith("preempted by an interactive run; requeued as run ")
+    requeued = int(run["warnings"][0].rsplit(" ", 1)[1])
+    assert api.http.get(f"/runs/{requeued}").json()["mode"] == "baseline"
+
+
+def test_finished_runs_are_reported_to_the_hook(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    seen = []
+    executor = Executor(store, FakeRunner(store), on_finished=seen.append)
+    executor.start()
+    run_id = store.create_run(pid, "full", {})
+    executor.wake()
+    deadline = time.monotonic() + 5
+    while not seen and time.monotonic() < deadline:
+        time.sleep(0.05)
+    executor.stop()
+    assert seen == [run_id]
+
+
+def test_fetcher_ensures_a_baseline_for_each_active_project(tmp_path):
+    repo = make_repo(tmp_path / "psae-acme", {"a/__manifest__.py": manifest()}, branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(repo, "psae-acme", "18.0")
+    calls = []
+    scheduler = SimpleNamespace(ensure_baseline=lambda *a: calls.append(a))
+
+    Fetcher(cfg, store, FakeSources(), scheduler=scheduler).tick(1_000_000.0)
+
+    [(project_id, root, snapshot, base)] = calls
+    assert (project_id, root, snapshot) == (pid, str(repo), {"odoo": "abc"}) and len(base) == 40

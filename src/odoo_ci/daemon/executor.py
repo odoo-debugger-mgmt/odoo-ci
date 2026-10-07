@@ -4,26 +4,36 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 
-from ..store import Store
+from ..store import BACKGROUND_MODES, Store
 
 _logger = logging.getLogger(__name__)
 
 
 class Executor:
-    def __init__(self, store: Store, runner):
+    def __init__(self, store: Store, runner, on_finished: Callable[[int], None] | None = None):
         self.store = store
         self.runner = runner
+        self.on_finished = on_finished
         self._wake = threading.Event()
         self._stopping = threading.Event()
         self._lock = threading.Lock()
-        self._current: tuple[int, threading.Event] | None = None
+        self._current: tuple[int, threading.Event, str] | None = None  # run id, cancel, mode
+        self._preempted: set[int] = set()
         self._thread = threading.Thread(target=self._loop, name="odoo-ci-executor", daemon=True)
 
     def start(self) -> None:
         self._thread.start()
 
     def wake(self) -> None:
+        """New work is queued. An interactive run never waits behind a background run."""
+        with self._lock:
+            current = self._current
+            if (current is not None and current[2] in BACKGROUND_MODES
+                    and self.store.has_queued_interactive()):
+                self._preempted.add(current[0])
+                current[1].set()
         self._wake.set()
 
     def cancel(self, run_id: int) -> bool:
@@ -52,9 +62,10 @@ class Executor:
                 self._wake.wait(5)
                 self._wake.clear()
                 continue
+            run = self.store.get_run(run_id)
             cancel = threading.Event()
             with self._lock:
-                self._current = (run_id, cancel)
+                self._current = (run_id, cancel, run["mode"])
             try:
                 self.runner.execute(run_id, cancel)
             except Exception:
@@ -62,6 +73,16 @@ class Executor:
             finally:
                 with self._lock:
                     self._current = None
+                    preempted = run_id in self._preempted
+                    self._preempted.discard(run_id)
+            if preempted and not self._stopping.is_set():
+                new_id = self.store.create_run(run["project_id"], run["mode"], run["args"])
+                self.store.add_warning(run_id, f"preempted by an interactive run; requeued as run {new_id}")
+            elif self.on_finished is not None:
+                try:
+                    self.on_finished(run_id)
+                except Exception:
+                    _logger.exception("after-run hook failed for run %s", run_id)
 
 
 def startup_cleanup(store: Store, pg) -> dict:

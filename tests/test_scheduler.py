@@ -1,0 +1,114 @@
+import time
+
+import pytest
+
+from odoo_ci.daemon.scheduler import Scheduler
+from odoo_ci.store import Store
+from tests.helpers import make_config
+
+SNAP = {"odoo": "o1", "enterprise": "e1"}
+
+
+@pytest.fixture
+def env(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    woken = []
+    scheduler = Scheduler(make_config(tmp_path / "data"), store, sources=None, wake=lambda: woken.append(1))
+    return store, pid, scheduler, woken
+
+
+def finished(store, pid, mode, fails=(), status="failed", snapshot=SNAP, base="b1", from_run=None):
+    run_id = store.create_run(pid, mode, {"repo": "/repo", "mode": mode, "modules": [], "tags": None,
+                                          "from_run": from_run})
+    for name in fails:
+        store.add_result(run_id, {"test_id": f"odoo.addons.m.tests.t.C.{name}", "module": "m",
+                                  "klass": "C", "method": name, "status": "fail"})
+    store.update_run(run_id, status=status, snapshot=snapshot, base_sha=base, finished_at=time.time())
+    return run_id
+
+
+def labels(store, run_id):
+    return {r["method"]: r["label"] for r in store.results(run_id, ["fail", "error"])}
+
+
+def queued(store, pid):
+    return [(r["mode"], r["args"]["from_run"]) for r in reversed(store.list_runs())
+            if r["status"] == "queued" and r["project_id"] == pid]
+
+
+def test_failures_are_labelled_against_the_matching_baseline(env):
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", fails=["test_a", "test_b"])
+    run = finished(store, pid, "fast", fails=["test_b", "test_c"])
+
+    scheduler.after_run(run)
+
+    assert labels(store, run) == {"test_b": "baseline", "test_c": "new"}
+    assert queued(store, pid) == []
+
+
+def test_without_a_baseline_a_basecheck_and_one_background_baseline_are_queued(env):
+    store, pid, scheduler, woken = env
+    run = finished(store, pid, "fast", fails=["test_a"])
+    scheduler.after_run(run)
+    other = finished(store, pid, "full", fails=["test_b"])
+    scheduler.after_run(other)
+
+    assert queued(store, pid) == [("basecheck", run), ("baseline", None), ("basecheck", other)]
+    assert woken
+
+
+def test_a_passing_run_queues_no_basecheck(env):
+    store, pid, scheduler, _ = env
+    scheduler.after_run(finished(store, pid, "fast", status="passed"))
+    assert queued(store, pid) == [("baseline", None)]
+
+
+def test_basecheck_labels_its_source_run(env):
+    store, pid, scheduler, _ = env
+    source = finished(store, pid, "fast", fails=["test_a", "test_b"])
+    check = finished(store, pid, "basecheck", fails=["test_a"], from_run=source)
+
+    scheduler.after_run(check)
+
+    assert labels(store, source) == {"test_a": "baseline", "test_b": "new"}
+
+
+def test_errored_basecheck_leaves_labels_empty_with_a_warning(env):
+    store, pid, scheduler, _ = env
+    source = finished(store, pid, "fast", fails=["test_a"])
+    check = finished(store, pid, "basecheck", status="error", from_run=source)
+
+    scheduler.after_run(check)
+
+    assert labels(store, source) == {"test_a": None}
+    assert "could not check the failures on the base branch" in store.get_run(source)["warnings"][0]
+
+
+def test_a_finished_baseline_labels_the_runs_waiting_for_it(env):
+    store, pid, scheduler, _ = env
+    waiting = finished(store, pid, "fast", fails=["test_a", "test_b"])
+    baseline = finished(store, pid, "baseline", fails=["test_a"])
+
+    scheduler.after_run(baseline)
+
+    assert labels(store, waiting) == {"test_a": "baseline", "test_b": "new"}
+
+
+def test_a_baseline_for_other_sources_never_labels(env):
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", fails=["test_a"], snapshot={"odoo": "o2", "enterprise": "e1"})
+    run = finished(store, pid, "fast", fails=["test_a"])
+
+    scheduler.after_run(run)
+
+    assert labels(store, run) == {"test_a": None}
+    assert ("basecheck", run) in queued(store, pid)
+
+
+def test_background_baselines_can_be_turned_off(env, tmp_path):
+    store, pid, _, _ = env
+    scheduler = Scheduler(make_config(tmp_path / "data", background_baselines=False), store, sources=None)
+    scheduler.after_run(finished(store, pid, "fast", status="passed"))
+    assert queued(store, pid) == []

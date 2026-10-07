@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ..config import Config
 from ..errors import OdooCiError
-from ..gitutil import fetch
+from ..gitutil import fetch, merge_base
 from ..project import resolve_project
 from ..store import Store
 
@@ -17,11 +17,12 @@ _logger = logging.getLogger(__name__)
 
 
 class Fetcher:
-    def __init__(self, cfg: Config, store: Store, sources, check_every: float = 900):
+    def __init__(self, cfg: Config, store: Store, sources, check_every: float = 900, scheduler=None):
         self.cfg = cfg
         self.store = store
         self.sources = sources
         self.check_every = check_every
+        self.scheduler = scheduler
 
     def start(self) -> None:
         threading.Thread(target=self._loop, name="odoo-ci-fetcher", daemon=True).start()
@@ -45,6 +46,10 @@ class Fetcher:
                 resolved = resolve_project(Path(project["root"]), self.cfg)
                 fetch(resolved.root, resolved.base_ref)
                 results[key] = "ok"
+                if self.scheduler is not None:
+                    base = merge_base(resolved.root, "HEAD", resolved.base_ref)
+                    snapshot = self.sources.current(resolved.version).shas()
+                    self.scheduler.ensure_baseline(project["id"], str(resolved.root), snapshot, base)
             except OdooCiError as e:
                 results[key] = str(e)
         self.store.set_meta("last_fetch", str(now))

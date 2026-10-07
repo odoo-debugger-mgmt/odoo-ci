@@ -16,6 +16,7 @@ from ..templates import TemplateManager
 from .app import create_app
 from .executor import Executor, startup_cleanup
 from .fetcher import Fetcher
+from .scheduler import Scheduler
 
 
 def main() -> None:
@@ -26,9 +27,11 @@ def main() -> None:
     logging.getLogger("odoo_ci").info("startup cleanup: %s", startup_cleanup(store, pg))
     sources = SourceManager(cfg)
     runner = Runner(cfg, store, sources, TemplateManager(cfg, store, pg, sources), pg)
-    executor = Executor(store, runner)
+    scheduler = Scheduler(cfg, store, sources)
+    executor = Executor(store, runner, on_finished=scheduler.after_run)
+    scheduler.wake = executor.wake
     executor.start()
-    Fetcher(cfg, store, sources).start()
+    Fetcher(cfg, store, sources, scheduler=scheduler).start()
     state = cfg.data_dir / "daemon.json"
     state.write_text(json.dumps({"pid": os.getpid(), "port": cfg.daemon_port}))
     try:
