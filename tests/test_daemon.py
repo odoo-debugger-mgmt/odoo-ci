@@ -262,3 +262,8 @@ def test_results_can_be_filtered_by_label(api):
     assert [r["id"] for r in listed("baseline")["results"]] == [result["id"]]
     assert listed("new")["results"] == []
     assert api.http.get(f"/runs/{run_id}").json()["labels"] == {"baseline": 1}
+
+
+def test_health_reports_when_the_daemon_started(api):
+    health = api.http.get("/health").json()
+    assert 0 < health["started_at"] <= time.time()

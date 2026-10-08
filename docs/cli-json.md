@@ -20,7 +20,7 @@ meaning.
                 "selected_classes": 14, "total_classes": 1830, "coverage": 0.008,
                 "additive": {"res.partner": ["psae_x/models/partner.py: own method _x_label() in Partner"]}},
   "warnings": ["submodule psae-internal is not initialized …"],
-  "error": null, "created_at": 1790000000.0, "started_at": 1790000001.0, "finished_at": 1790000100.0
+  "queue": null, "error": null, "created_at": 1790000000.0, "started_at": 1790000001.0, "finished_at": 1790000100.0
 }
 ```
 
@@ -39,6 +39,9 @@ meaning.
   no other module can reach (own fields and methods), which select no test of their own. Any
   model change also selects the standard tests that check every model ("checks every model"), and a
   `res.config.settings` change the one that executes every settings model ("checks every settings model").
+- `queue`: `null` unless the run is `queued`; then `{"ahead": N, "running": <run id> | null}`: how many
+  queued runs start before it (interactive runs before background baselines, then oldest first) and
+  the run in progress.
 
 `odoo-ci run --json` without `--wait` prints `{"run_id": 12}`. `odoo-ci status --json` without an
 id prints `{"runs": [<run>, …]}` (newest first).

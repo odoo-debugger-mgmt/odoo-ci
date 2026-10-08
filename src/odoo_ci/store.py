@@ -162,6 +162,7 @@ class Store:
         rows = self._query("SELECT COALESCE(label, 'unlabelled') AS label, COUNT(*) AS n FROM results "
                            "WHERE run_id = ? AND status IN ('fail', 'error') GROUP BY 1", (run["id"],))
         run["labels"] = {r["label"]: r["n"] for r in rows}
+        run["queue"] = self.queue_info(run["id"]) if run["status"] == "queued" else None
         return run
 
     def get_run(self, run_id: int) -> dict | None:
@@ -181,6 +182,21 @@ class Store:
         rows = self._query("SELECT id FROM runs WHERE status = 'queued' ORDER BY "
                            f"CASE WHEN mode IN ({_IN(BACKGROUND_MODES)}) THEN 1 ELSE 0 END, id LIMIT 1")
         return rows[0]["id"] if rows else None
+
+    def queue_info(self, run_id: int) -> dict | None:
+        """For a queued run: how many queued runs start before it (same order as next_queued),
+        and the run in progress."""
+        rows = self._query("SELECT id, mode FROM runs WHERE status = 'queued'")
+        me = next((r for r in rows if r["id"] == run_id), None)
+        if me is None:
+            return None
+
+        def order(r: dict) -> tuple[bool, int]:
+            return r["mode"] in BACKGROUND_MODES, r["id"]
+
+        running = self._query("SELECT id FROM runs WHERE status = 'running' ORDER BY id LIMIT 1")
+        return {"ahead": sum(1 for r in rows if order(r) < order(me)),
+                "running": running[0]["id"] if running else None}
 
     def has_queued_interactive(self) -> bool:
         return bool(self._query("SELECT 1 FROM runs WHERE status = 'queued' "

@@ -224,3 +224,19 @@ def test_fast_runs_do_not_replace_the_duration_history(store, tmp_path):
 
     assert store.module_durations(pid) == {"web": 200.0}
     assert store.test_durations(pid) == {("web", "A", "test_x"): 100.0, ("web", "B", "test_x"): 100.0}
+
+
+def test_queued_runs_know_how_many_start_before_them(store, tmp_path):
+    root = tmp_path / "repo"
+    _, background = new_run(store, root, mode="baseline")
+    _, running = new_run(store, root)
+    store.update_run(running, status="running")
+    _, first = new_run(store, root)
+    _, second = new_run(store, root, mode="fast")
+
+    assert store.get_run(first)["queue"] == {"ahead": 0, "running": running}
+    assert store.get_run(second)["queue"] == {"ahead": 1, "running": running}
+    assert store.get_run(background)["queue"] == {"ahead": 2, "running": running}  # waits for interactive runs
+    assert store.get_run(running)["queue"] is None
+    assert [r["queue"] for r in store.list_runs(root, 2)] == [{"ahead": 1, "running": running},
+                                                              {"ahead": 0, "running": running}]

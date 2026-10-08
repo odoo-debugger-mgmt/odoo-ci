@@ -31,6 +31,7 @@ class RunCreate(BaseModel):
 
 def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
     app = FastAPI(title="odoo-ci", version=__version__)
+    started_at = time.time()
 
     @app.exception_handler(OdooCiError)
     async def user_error(_request, exc: OdooCiError):
@@ -44,7 +45,7 @@ def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
 
     @app.get("/health")
     def health():
-        return {"ok": True, "version": __version__, "pid": os.getpid()}
+        return {"ok": True, "version": __version__, "pid": os.getpid(), "started_at": started_at}
 
     @app.post("/runs")
     def create_run(body: RunCreate):
