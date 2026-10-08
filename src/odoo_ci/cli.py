@@ -16,15 +16,50 @@ from .errors import OdooCiError
 from . import ui
 from .follow import Detached, follow
 
-app = typer.Typer(no_args_is_help=True, add_completion=False,
+HELP = {"help_option_names": ["-h", "--help"]}
+EXAMPLES: dict[str, list[tuple[str, str]]] = {
+    "run": [("odoo-ci run", "fast: the tests your change can affect, followed live"),
+            ("odoo-ci run --full", "everything runbot runs; do this before asking for review"),
+            ("odoo-ci run -m psae_x --detach", "one module's tests; return at once")],
+    "watch": [("odoo-ci watch 42", "follow run 42 until it ends")],
+    "status": [("odoo-ci status", "this repo's latest runs"),
+               ("odoo-ci status 42", "one run: verdict, your failures, next step")],
+    "results": [("odoo-ci results 42 --status fail,error", "failed and errored results only")],
+    "failures": [("odoo-ci failures 42", "yours first; baseline failures counted"),
+                 ("odoo-ci failures 42 --label baseline", "the ones also failing on the base branch")],
+    "failure": [("odoo-ci failure 345", "message, traceback, log tail, screenshots")],
+    "explain": [("odoo-ci explain 42", "why these tests, grouped by rule"),
+                ("odoo-ci explain 42 --all", "every class with its reasons")],
+    "rerun-failed": [("odoo-ci rerun-failed 42", "only the failures of run 42")],
+    "cancel": [("odoo-ci cancel 42", "stop run 42")],
+    "baseline status": [("odoo-ci baseline status", "the base-branch run used for the labels")],
+    "baseline run": [("odoo-ci baseline run", "queue a full run of the base branch now")],
+    "sources status": [("odoo-ci sources status", "tracked Odoo commits and the last fetch")],
+    "sources fetch": [("odoo-ci sources fetch", "git fetch the Odoo sources now")],
+    "daemon start": [("odoo-ci daemon start", "start it (other commands do it for you)")],
+    "daemon stop": [("odoo-ci daemon stop", "stop it, e.g. after upgrading odoo-ci")],
+    "daemon status": [("odoo-ci daemon status", "is it running?")],
+    "config init": [("odoo-ci config init", "import the version profiles of ~/Dev/odools.toml"),
+                    ("odoo-ci config init --from ~/odools.toml", "from another file")],
+}
+TOP_EPILOG = ("The daily loop: odoo-ci run, then odoo-ci failures N, fix, then odoo-ci rerun-failed N; "
+              "odoo-ci run --full before asking for review.\n\n"
+              "Agents: add --json to any command (docs/cli-json.md in the odoo-ci repo).")
+
+
+def _examples(name: str) -> str:
+    return "Examples:\n\n" + "\n\n".join(f"{command}   {what}" for command, what in EXAMPLES[name])
+
+
+app = typer.Typer(no_args_is_help=True, context_settings=HELP, epilog=TOP_EPILOG,
                   help="Local, change-aware runbot for Odoo PS client repos.")
-sources_app = typer.Typer(no_args_is_help=True, help="Odoo/enterprise source snapshots.")
-daemon_app = typer.Typer(no_args_is_help=True, help="The background daemon.")
-config_app = typer.Typer(no_args_is_help=True, help="Configuration.")
+sources_app = typer.Typer(no_args_is_help=True, context_settings=HELP, help="Odoo/enterprise source snapshots.")
+daemon_app = typer.Typer(no_args_is_help=True, context_settings=HELP, help="The background daemon.")
+config_app = typer.Typer(no_args_is_help=True, context_settings=HELP, help="Configuration.")
 app.add_typer(sources_app, name="sources")
 app.add_typer(daemon_app, name="daemon")
 app.add_typer(config_app, name="config")
-baseline_app = typer.Typer(no_args_is_help=True,
+baseline_app = typer.Typer(no_args_is_help=True, context_settings=HELP,
                            help="Full runs of the base branch; failures that also fail there are 'baseline'.")
 app.add_typer(baseline_app, name="baseline")
 
@@ -32,6 +67,27 @@ EXIT_BY_STATUS = {"passed": 0, "failed": 1}
 FINISHED = ("passed", "failed", "error")
 ON_BASE_MODES = ("baseline", "basecheck")  # runs of the base branch, not of your working tree
 LABELS = ("new", "baseline", "unlabelled")
+
+
+def _complete_run_ids(incomplete: str) -> list[str]:
+    """Recent run ids of the repo in the current directory, if the daemon is up (never starts it)."""
+    try:
+        client = _client()
+        if not client.healthy():
+            return []
+        runs = client.call("GET", "/runs", params={"repo": str(Path.cwd()), "limit": 20},
+                           timeout=0.5)["runs"]
+    except Exception:  # completion must never print a traceback into the user's shell
+        return []
+    return [str(r["id"]) for r in runs if str(r["id"]).startswith(incomplete)]
+
+
+def _complete_labels(incomplete: str) -> list[str]:
+    return [label for label in LABELS if label.startswith(incomplete)]
+
+
+def _run_id_argument(help_text: str = "Run id."):
+    return typer.Argument(..., help=help_text, autocompletion=_complete_run_ids)
 
 
 def _json_option():
@@ -123,7 +179,7 @@ def _wait_and_report(client: DaemonClient, run_id: int, timeout: int, as_json: b
     raise typer.Exit(EXIT_BY_STATUS.get(run["status"], 2))
 
 
-@app.command()
+@app.command(epilog=_examples("run"))
 def run(
     fast: bool = typer.Option(False, "--fast", help="Only the tests the change can affect (the default)."),
     full: bool = typer.Option(False, "--full", help="Every test of every installed module (= runbot)."),
@@ -160,15 +216,16 @@ def run(
           lambda d: _console().print(f"run {run_id} queued {ui.DOT} follow it: odoo-ci watch {run_id}"))
 
 
-@app.command()
-def watch(run_id: int = typer.Argument(..., help="The run to follow.")):
+@app.command(epilog=_examples("watch"))
+def watch(run_id: int = _run_id_argument("The run to follow.")):
     """Follow a run live until it ends, then show its summary (Ctrl-C detaches; the run goes on)."""
     _follow_and_report(_get_client(), run_id)
 
 
-@app.command()
+@app.command(epilog=_examples("status"))
 def status(
-    run_id: Optional[int] = typer.Argument(None, help="Run id; omit to list this repo's latest runs."),
+    run_id: Optional[int] = typer.Argument(None, help="Run id; omit to list this repo's latest runs.",
+                                           autocompletion=_complete_run_ids),
     repo: Path = typer.Option(Path("."), "--repo"),
     limit: int = typer.Option(10, "--limit"),
     as_json: bool = _json_option(),
@@ -182,9 +239,9 @@ def status(
           as_json, lambda d: ui.render_runs(_console(), d["runs"], now=time.time()))
 
 
-@app.command()
+@app.command(epilog=_examples("results"))
 def results(
-    run_id: int,
+    run_id: int = _run_id_argument(),
     status_filter: Optional[str] = typer.Option(None, "--status", help="e.g. fail,error"),
     as_json: bool = _json_option(),
 ):
@@ -194,10 +251,11 @@ def results(
           lambda d: ui.render_results(_console(), d["results"]))
 
 
-@app.command()
+@app.command(epilog=_examples("failures"))
 def failures(
-    run_id: int,
-    label: Optional[str] = typer.Option(None, "--label", help="new, baseline or unlabelled."),
+    run_id: int = _run_id_argument(),
+    label: Optional[str] = typer.Option(None, "--label", help="new, baseline or unlabelled.",
+                                        autocompletion=_complete_labels),
     show_all: bool = typer.Option(False, "--all", help="Also list the baseline failures one by one."),
     as_json: bool = _json_option(),
 ):
@@ -212,7 +270,7 @@ def failures(
                                        show_baseline=show_all or label == "baseline"))
 
 
-@app.command()
+@app.command(epilog=_examples("failure"))
 def failure(result_id: int, as_json: bool = _json_option()):
     """Show one result: message, traceback, log tail, screenshots."""
     client = _get_client()
@@ -224,8 +282,8 @@ def failure(result_id: int, as_json: bool = _json_option()):
     _emit(_call(client, "GET", f"/results/{result_id}"), as_json, human)
 
 
-@app.command()
-def explain(run_id: int,
+@app.command(epilog=_examples("explain"))
+def explain(run_id: int = _run_id_argument(),
             show_all: bool = typer.Option(False, "--all", help="Every selected class with its reasons."),
             as_json: bool = _json_option()):
     """Why each test of a fast run was selected, grouped by rule."""
@@ -235,14 +293,14 @@ def explain(run_id: int,
     _emit(data, as_json, lambda d: ui.render_explain(_console(), d, show_all=show_all))
 
 
-@baseline_app.command("status")
+@baseline_app.command("status", epilog=_examples("baseline status"))
 def baseline_status(repo: Path = typer.Option(Path("."), "--repo"), as_json: bool = _json_option()):
     """The baseline for the current sources and base commit, and any pending one."""
     data = _call(_get_client(), "GET", "/baseline", params={"repo": str(repo.resolve())})
     _emit(data, as_json, lambda d: ui.render_baseline(_console(), d, now=time.time()))
 
 
-@baseline_app.command("run")
+@baseline_app.command("run", epilog=_examples("baseline run"))
 def baseline_run(
     repo: Path = typer.Option(Path("."), "--repo"),
     wait: bool = typer.Option(False, "--wait"),
@@ -259,9 +317,9 @@ def baseline_run(
           lambda d: _console().print(f"baseline run {run_id} queued {ui.DOT} follow it: odoo-ci watch {run_id}"))
 
 
-@app.command("rerun-failed")
+@app.command("rerun-failed", epilog=_examples("rerun-failed"))
 def rerun_failed(
-    run_id: int,
+    run_id: int = _run_id_argument(),
     wait: bool = typer.Option(False, "--wait"),
     detach: bool = typer.Option(False, "--detach", help="Return at once instead of following the run."),
     timeout: int = typer.Option(3600, "--timeout"),
@@ -278,28 +336,28 @@ def rerun_failed(
           lambda d: _console().print(f"run {new_id} queued {ui.DOT} follow it: odoo-ci watch {new_id}"))
 
 
-@app.command()
-def cancel(run_id: int, as_json: bool = _json_option()):
+@app.command(epilog=_examples("cancel"))
+def cancel(run_id: int = _run_id_argument(), as_json: bool = _json_option()):
     """Cancel a queued or running run."""
     data = _call(_get_client(), "POST", f"/runs/{run_id}/cancel")
     _emit(data, as_json, lambda d: typer.echo("cancelled" if d["cancelled"] else "nothing to cancel"))
 
 
-@sources_app.command("status")
+@sources_app.command("status", epilog=_examples("sources status"))
 def sources_status(as_json: bool = _json_option()):
     """Tracked Odoo/enterprise commits per version, and the last daily fetch."""
     _emit(_call(_get_client(), "GET", "/sources"), as_json,
           lambda d: ui.render_sources(_console(), d, now=time.time()))
 
 
-@sources_app.command("fetch")
+@sources_app.command("fetch", epilog=_examples("sources fetch"))
 def sources_fetch(as_json: bool = _json_option()):
     """git fetch every configured source now."""
     _emit(_call(_get_client(), "POST", "/sources/fetch"), as_json,
           lambda d: [typer.echo(f"{k}: {v}") for k, v in d["results"].items()])
 
 
-@daemon_app.command("start")
+@daemon_app.command("start", epilog=_examples("daemon start"))
 def daemon_start():
     """Start the daemon (other commands start it automatically)."""
     client = _get_client()
@@ -310,7 +368,7 @@ def daemon_start():
     typer.echo(f"daemon running (pid {_call(client, 'GET', '/health')['pid']})")
 
 
-@daemon_app.command("stop")
+@daemon_app.command("stop", epilog=_examples("daemon stop"))
 def daemon_stop():
     """Stop the daemon; a running run is cancelled."""
     client = _get_client()
@@ -321,7 +379,7 @@ def daemon_stop():
     typer.echo("daemon stopping")
 
 
-@daemon_app.command("status")
+@daemon_app.command("status", epilog=_examples("daemon status"))
 def daemon_status(as_json: bool = _json_option()):
     """Is the daemon running?"""
     client = _get_client()
@@ -332,7 +390,7 @@ def daemon_status(as_json: bool = _json_option()):
           lambda d: typer.echo(f"daemon running (pid {d['pid']}, version {d['version']})"))
 
 
-@config_app.command("init")
+@config_app.command("init", epilog=_examples("config init"))
 def config_init(
     from_: Path = typer.Option(Path("~/Dev/odools.toml"), "--from", help="odools.toml to import version profiles from."),
     force: bool = typer.Option(False, "--force", help="Overwrite an existing config."),

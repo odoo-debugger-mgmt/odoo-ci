@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from odoo_ci import cli
@@ -318,3 +319,33 @@ def test_a_daemon_older_than_the_code_is_reported(fake, monkeypatch, tmp_path):
     result = runner.invoke(cli.app, ["run", "--repo", str(tmp_path), "--json"])
     assert result.exit_code == 0
     assert "the daemon runs older odoo-ci code" in result.output and "odoo-ci daemon stop" in result.output
+
+
+def command_paths():
+    root = typer.main.get_command(cli.app)
+    for name, command in root.commands.items():
+        subcommands = getattr(command, "commands", None)
+        if subcommands:
+            for sub in subcommands:
+                yield [name, sub]
+        else:
+            yield [name]
+
+
+def test_every_command_has_short_help_and_examples():
+    top = runner.invoke(cli.app, ["-h"])
+    assert top.exit_code == 0 and "daily loop" in top.output and "--install-completion" in top.output
+    for path in command_paths():
+        result = runner.invoke(cli.app, [*path, "-h"])
+        assert result.exit_code == 0, path
+        assert "Examples" in result.output and f"odoo-ci {' '.join(path)}" in result.output, path
+        assert set(cli.EXAMPLES) >= {" ".join(path)}
+
+
+def test_completion_offers_this_repos_run_ids_and_labels(monkeypatch):
+    client = FakeClient({("GET", "/runs"): {"runs": [{"id": 42}, {"id": 41}, {"id": 7}]}})
+    monkeypatch.setattr(cli, "_client", lambda: client)
+    assert cli._complete_run_ids("4") == ["42", "41"]
+    monkeypatch.setattr(client, "healthy", lambda: False)
+    assert cli._complete_run_ids("") == []
+    assert cli._complete_labels("b") == ["baseline"]
