@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from .gitutil import git
-from .index import model_names
+from .index import Members, inherit_names, model_names
 from .manifest import ModuleInfo
 from .testspec import changed_modules, module_for_path
 
@@ -20,6 +20,8 @@ BLAST_METHODS = {"create", "write", "unlink"}
 ASSET_SUFFIXES = {".js", ".scss", ".css", ".xml"}
 NOT_MODEL_CODE = {"tests", "migrations", "upgrades"}
 PARSE_ERRORS = (SyntaxError, ValueError, ET.ParseError, csv.Error, UnicodeDecodeError)
+ORM_HOOK_DECORATORS = {"constrains", "onchange", "ondelete", "autovacuum"}  # called by the ORM itself
+QUIET_ATTRS = {"_name", "_description"}  # declaring a model changes nothing for other modules
 
 
 @dataclass
@@ -27,6 +29,7 @@ class ChangeSet:
     modules: list[str] = field(default_factory=list)
     touched: dict[str, list[str]] = field(default_factory=dict)
     blast: dict[str, list[str]] = field(default_factory=dict)
+    additive: dict[str, list[str]] = field(default_factory=dict)
     views: list[str] = field(default_factory=list)
     assets: list[str] = field(default_factory=list)
     patched: dict[str, list[str]] = field(default_factory=dict)
@@ -39,9 +42,17 @@ class ChangeSet:
             bucket.append(reason)
 
 
+@dataclass(frozen=True)
+class ModelContext:
+    """What classification needs: who declares what, and which names the client's own code uses."""
+    members: Members
+    references: frozenset[str]
+
+
 def analyse_changes(repo: Path, base_sha: str, paths: list[str], index: dict[str, ModuleInfo],
-                    known_models: set[str]) -> ChangeSet:
+                    known_models: set[str], members: Members | None = None) -> ChangeSet:
     changes = ChangeSet()
+    ctx = ModelContext(members, _client_references(repo, index)) if members is not None else None
     modules: set[str] = set()
     by_flat: dict[str, list[str]] = {}
     for model in known_models:
@@ -66,7 +77,7 @@ def analyse_changes(repo: Path, base_sha: str, paths: list[str], index: dict[str
             elif name == "__manifest__.py":
                 _manifest(changes, path, old, new)
             elif name.endswith(".py") and not NOT_MODEL_CODE & set(inner[:-1]):
-                _python(changes, repo, base_sha, path, old, new)
+                _python(changes, repo, base_sha, path, old, new, module, ctx)
             elif name == "ir.model.access.csv":
                 _access(changes, path, old, new, by_flat)
             elif name.endswith(".xml"):
@@ -122,8 +133,142 @@ def _blast_reasons(node: ast.ClassDef, lines: set[int]) -> list[str]:
     return reasons
 
 
+def _client_references(repo: Path, index: dict[str, ModuleInfo]) -> frozenset[str]:
+    """Every name the client modules' Python uses: attributes, names, identifier strings."""
+    names: set[str] = set()
+    for info in index.values():
+        if not info.path.is_relative_to(repo):
+            continue
+        for path in info.path.rglob("*.py"):
+            if NOT_MODEL_CODE & set(path.relative_to(info.path).parts[:-1]):
+                continue
+            try:
+                tree = ast.parse(path.read_text(errors="replace"))
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute):
+                    names.add(node.attr)
+                elif isinstance(node, ast.Name):
+                    names.add(node.id)
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.isidentifier():
+                    names.add(node.value)
+    return frozenset(names)
+
+
+def _target(stmt: ast.stmt) -> str | None:
+    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+        return stmt.targets[0].id
+    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+        return stmt.target.id
+    return None
+
+
+def _field_call(value) -> ast.Call | None:
+    if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+            and isinstance(value.func.value, ast.Name) and value.func.value.id == "fields"):
+        return value
+    return None
+
+
+def _kw(call: ast.Call, name: str) -> ast.expr | None:
+    return next((k.value for k in call.keywords if k.arg == name), None)
+
+
+def _is_true(node: ast.expr | None) -> bool:
+    return isinstance(node, ast.Constant) and node.value is True
+
+
+def _decorators(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    out = set()
+    for deco in fn.decorator_list:
+        func = deco.func if isinstance(deco, ast.Call) else deco
+        if isinstance(func, ast.Attribute):
+            out.add(func.attr)
+        elif isinstance(func, ast.Name):
+            out.add(func.id)
+    return out
+
+
+def _computed_fields(node: ast.ClassDef) -> dict[str, list[tuple[str, bool]]]:
+    """compute method -> [(field, stored)] for the fields this class declares."""
+    out: dict[str, list[tuple[str, bool]]] = {}
+    for stmt in node.body:
+        name, call = _target(stmt), _field_call(getattr(stmt, "value", None))
+        if name and call is not None:
+            compute = _kw(call, "compute")
+            if isinstance(compute, ast.Constant) and isinstance(compute.value, str):
+                out.setdefault(compute.value, []).append((name, _is_true(_kw(call, "store"))))
+    return out
+
+
+def _classify_field(name: str, call: ast.Call, cls: str, module: str, model: str,
+                    ctx: ModelContext) -> tuple[str, str]:
+    if _is_true(_kw(call, "required")):
+        return "blast", f"required field {name} in {cls}"
+    if _is_true(_kw(call, "store")) and (_kw(call, "compute") is not None or _kw(call, "related") is not None):
+        return "blast", f"stored computed field {name} in {cls}"
+    if ctx.members.defined_elsewhere(model, name, module):
+        return "touched", f"field {name} redefined in {cls}"
+    default = _kw(call, "default")
+    if default is not None and not isinstance(default, ast.Constant):
+        return "touched", f"field {name} with a computed default in {cls}"
+    return "additive", f"own field {name} in {cls}"
+
+
+def _classify_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, cls: str, module: str, model: str,
+                     ctx: ModelContext, computes: dict[str, list[tuple[str, bool]]]) -> tuple[str, str]:
+    name = fn.name
+    if name in BLAST_METHODS:
+        return "blast", f"{name}() override in {cls}"
+    computed = computes.get(name, [])
+    stored = [f for f, is_stored in computed if is_stored]
+    if stored:
+        return "blast", f"{name}() computes stored field {', '.join(stored)} in {cls}"
+    if name.startswith("_compute") and not computed:
+        return "blast", f"{name}() override in {cls}"  # computes a field declared elsewhere
+    if computed:
+        return "touched", f"{name}() computes field {', '.join(f for f, _ in computed)} in {cls}"
+    hooks = _decorators(fn) & ORM_HOOK_DECORATORS
+    if hooks:
+        return "touched", f"@api.{sorted(hooks)[0]} {name}() in {cls}"
+    if ctx.members.defined_elsewhere(model, name, module):
+        return "touched", f"{name}() override in {cls}"
+    if name in ctx.references:
+        return "touched", f"{name}() used by other client code, in {cls}"
+    return "additive", f"own method {name}() in {cls}"
+
+
+def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
+              ctx: ModelContext) -> list[tuple[str, str]]:
+    """(kind, reason) for each changed statement of a model class; kind is touched, blast or additive."""
+    out: list[tuple[str, str]] = []
+    computes = _computed_fields(node)
+    for stmt in node.body:
+        if not _overlaps(stmt, lines):
+            continue
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            out.append(_classify_method(stmt, node.name, module, model, ctx, computes))
+            continue
+        name = _target(stmt)
+        call = _field_call(getattr(stmt, "value", None))
+        if name and call is not None:
+            out.append(_classify_field(name, call, node.name, module, model, ctx))
+        elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+            out.append(("additive", f"docstring in {node.name}"))
+        elif name in QUIET_ATTRS:
+            out.append(("additive", f"{name} in {node.name}"))
+        elif name == "_inherit":
+            mixins = sorted(set(inherit_names(node)) - {model})
+            out.append(("touched", f"{node.name} inherits {', '.join(mixins)}") if mixins
+                       else ("additive", f"_inherit in {node.name}"))
+        else:
+            out.append(("touched", f"{name or 'class body'} changed in {node.name}"))
+    return out or [("touched", f"class {node.name}")]
+
+
 def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str | None,
-            new: str | None) -> None:
+            new: str | None, module: str | None = None, ctx: ModelContext | None = None) -> None:
     old_lines, new_lines = _changed_lines(repo, base_sha, path, old, new)
     for text, lines, side in ((old, old_lines, "before"), (new, new_lines, "after")):
         if not text or not lines:
@@ -138,9 +283,13 @@ def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str |
             if not isinstance(node, ast.ClassDef) or not _overlaps(node, lines):
                 continue
             for model in model_names(node):
-                changes.add("touched", model, f"{path}: class {node.name}")
-                for reason in _blast_reasons(node, lines):
-                    changes.add("blast", model, f"{path}: {reason} in {node.name}")
+                if ctx is None:  # no index context: every changed class touches its models (Phase 3)
+                    changes.add("touched", model, f"{path}: class {node.name}")
+                    for reason in _blast_reasons(node, lines):
+                        changes.add("blast", model, f"{path}: {reason} in {node.name}")
+                    continue
+                for kind, reason in _classify(node, lines, module or "", model, ctx):
+                    changes.add(kind, model, f"{path}: {reason}")
 
 
 def _depends(text: str | None) -> set[str]:

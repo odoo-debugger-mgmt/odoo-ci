@@ -1,5 +1,6 @@
 from odoo_ci.changes import analyse_changes
 from odoo_ci.gitutil import changed_paths
+from odoo_ci.index import ModelDecl, ModuleIndex, model_members
 from odoo_ci.manifest import scan_addons
 from odoo_ci.testspec import changed_modules, module_for_path
 from tests.helpers import commit_all, git, make_repo, manifest
@@ -196,3 +197,98 @@ def test_a_changed_binary_file_does_not_break_the_analysis(tmp_path):
     font.write_bytes(b"\x00\x01\xd6\xff font v2")
     changes = analyse(repo, base)
     assert changes.modules == ["psae_x"]
+
+
+MEMBERS = model_members({
+    "sale": ModuleIndex("sale", ("sale.order",), (), decls=(
+        ModelDecl("sale.order", ("name", "state"), ("action_confirm",), ("mail.thread",)),)),
+    "mail": ModuleIndex("mail", ("mail.thread",), (), decls=(
+        ModelDecl("mail.thread", (), ("message_post",), ()),)),
+    "base": ModuleIndex("base", ("res.partner",), (), decls=(
+        ModelDecl("res.partner", ("name", "email"), (), ()),)),
+}, frozenset({"copy", "default_get", "create", "write", "unlink"}))
+
+
+def classify(repo, base):
+    index = scan_addons([repo])
+    return analyse_changes(repo, base, changed_paths(repo, base), index, KNOWN, members=MEMBERS)
+
+
+def test_own_fields_and_methods_are_additive(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "return True", "return False")
+    changes = classify(repo, base)
+    assert changes.touched == {} and changes.blast == {}
+    assert changes.additive == {"sale.order": ["psae_x/models/sale.py: own method action_x() in SaleOrder"]}
+
+
+def test_a_new_class_with_only_own_members_is_additive(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    (repo / "psae_x/models/picking.py").write_text(
+        'from odoo import fields, models\n\n\nclass Picking(models.Model):\n    _inherit = "stock.picking"\n\n'
+        '    x_ref = fields.Char(default="X")\n\n    def _x_label(self):\n        return self.x_ref\n')
+    changes = classify(repo, base)
+    assert changes.touched == {} and changes.blast == {}
+    assert changes.additive == {"stock.picking": ["psae_x/models/picking.py: _inherit in Picking",
+                                                  "psae_x/models/picking.py: own field x_ref in Picking",
+                                                  "psae_x/models/picking.py: own method _x_label() in Picking"]}
+
+
+def test_overrides_of_other_modules_mixins_and_the_orm_touch(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    def action_x(self):",
+         "    def action_confirm(self):\n        return super().action_confirm()\n\n"
+         "    def message_post(self, **kwargs):\n        return super().message_post(**kwargs)\n\n"
+         "    def copy(self, default=None):\n        return super().copy(default)\n\n"
+         "    def action_x(self):")
+    changes = classify(repo, base)
+    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: action_confirm() override in SaleOrder",
+                                              "psae_x/models/sale.py: message_post() override in SaleOrder",
+                                              "psae_x/models/sale.py: copy() override in SaleOrder"]}
+    assert changes.additive == {}
+
+
+def test_an_own_helper_used_by_other_client_code_touches(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    (repo / "psae_x/models/sale.py").write_text(
+        'from odoo import models\n\n\nclass SaleOrder(models.Model):\n    _inherit = "sale.order"\n\n'
+        '    def action_confirm(self):\n        self._x_check()\n        return super().action_confirm()\n\n'
+        '    def _x_check(self):\n        return True\n')
+    base = commit_all(repo, "override calling a helper")
+    edit(repo, "psae_x/models/sale.py", "        return True", "        return False")
+    changes = classify(repo, base)
+    assert changes.touched == {
+        "sale.order": ["psae_x/models/sale.py: _x_check() used by other client code, in SaleOrder"]}
+    assert changes.additive == {}
+
+
+def test_stored_computes_required_fields_and_computed_defaults_are_not_additive(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    note_x = fields.Char()\n",
+         '    note_x = fields.Char()\n'
+         '    total_x = fields.Float(compute="_compute_total_x", store=True)\n'
+         '    label_x = fields.Char(compute="_compute_label_x")\n'
+         '    ref_x = fields.Char(required=True)\n'
+         '    when_x = fields.Date(default=lambda self: fields.Date.today())\n\n'
+         '    def _compute_total_x(self):\n        self.total_x = 0\n\n'
+         '    def _compute_label_x(self):\n        self.label_x = ""\n')
+    changes = classify(repo, base)
+    p = "psae_x/models/sale.py"
+    assert changes.blast == {"sale.order": [f"{p}: stored computed field total_x in SaleOrder",
+                                            f"{p}: required field ref_x in SaleOrder",
+                                            f"{p}: _compute_total_x() computes stored field total_x in SaleOrder"]}
+    assert changes.touched == {"sale.order": [f"{p}: field when_x with a computed default in SaleOrder",
+                                              f"{p}: _compute_label_x() computes field label_x in SaleOrder"]}
+    assert changes.additive == {"sale.order": [f"{p}: own field label_x in SaleOrder"]}
+
+
+def test_a_removed_override_and_a_class_attribute_touch(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    head = 'from odoo import models\n\n\nclass SaleOrder(models.Model):\n    _inherit = "sale.order"\n'
+    (repo / "psae_x/models/sale.py").write_text(
+        head + '\n    def action_confirm(self):\n        return super().action_confirm()\n')
+    base = commit_all(repo, "an override")
+    (repo / "psae_x/models/sale.py").write_text(head + '    _order = "date_order desc"\n')
+    changes = classify(repo, base)
+    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: action_confirm() override in SaleOrder",
+                                              "psae_x/models/sale.py: _order changed in SaleOrder"]}
