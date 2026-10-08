@@ -48,14 +48,16 @@ def test_changed_modules_and_client_dependents_run_whole():
 def test_touched_model_selects_classes_using_it_in_modules_extending_it():
     sel = select(ChangeSet(modules=["psae_a"], touched={"sale.order": ["psae_a/models/sale.py: class SaleOrder"]}))
     # stock.TestPicking uses sale.order but stock does not extend it; TestSaleAt is at_install
-    assert sel.specs == ["/psae_a", "/psae_b", "/sale:TestSale", "/sale_stock:TestSaleStock"]
+    assert sel.specs == ["/base:TestEveryModel", "/base:TestModelDeprecations", "/psae_a", "/psae_b",
+                         "/sale:TestSale", "/sale_stock:TestSaleStock"]
     assert sel.reasons["/sale:TestSale"] == ["uses sale.order, changed in psae_a/models/sale.py: class SaleOrder"]
 
 
 def test_high_impact_change_selects_every_class_using_the_model():
     sel = select(ChangeSet(modules=["psae_a"],
                            blast={"sale.order": ["psae_a/models/sale.py: write() override in SaleOrder"]}))
-    assert sel.specs == ["/psae_a", "/psae_b", "/sale:TestSale", "/sale_stock:TestSaleStock", "/stock:TestPicking"]
+    assert sel.specs == ["/base:TestEveryModel", "/base:TestModelDeprecations", "/psae_a", "/psae_b",
+                         "/sale:TestSale", "/sale_stock:TestSaleStock", "/stock:TestPicking"]
     assert sel.reasons["/stock:TestPicking"] == [
         "uses sale.order; high-impact change: psae_a/models/sale.py: write() override in SaleOrder"]
 
@@ -77,11 +79,13 @@ def test_asset_change_selects_js_suites_client_tours_and_patched_modules_tours()
 def test_new_dependency_runs_whole_and_absorbs_class_specs_with_coverage():
     sel = select(ChangeSet(modules=["psae_a"], added_deps={"sale": ["psae_a/__manifest__.py now depends on sale"]},
                            touched={"sale.order": ["psae_a/models/sale.py: class SaleOrder"]}))
-    assert sel.specs == ["/psae_a", "/psae_b", "/sale", "/sale_stock:TestSaleStock"]
+    assert sel.specs == ["/base:TestEveryModel", "/base:TestModelDeprecations", "/psae_a", "/psae_b", "/sale",
+                         "/sale_stock:TestSaleStock"]
     assert sel.reasons["/sale"] == ["newly in scope: psae_a/__manifest__.py now depends on sale"]
-    # post_install standard classes in scope: base 2, web 2, sale 2, stock 1, sale_stock 2, psae_* 3 = 12
-    assert (sel.selected_classes, sel.total_classes) == (5, 12)
-    assert sel.to_json()["coverage"] == 0.417
+    # post_install standard classes in scope: base 2, web 2, sale 2, stock 1, sale_stock 2, psae_* 3 = 12;
+    # selected: 5 classes + the 2 every-model checks
+    assert (sel.selected_classes, sel.total_classes) == (7, 12)
+    assert sel.to_json()["coverage"] == 0.583
 
 
 def test_nothing_changed_selects_nothing():
@@ -99,3 +103,22 @@ def test_an_added_dependency_already_in_scope_before_the_change_is_not_run_whole
 
     assert "/sale" not in sel.specs
     assert sel.reasons["/stock"] == ["newly in scope: psae_a/__manifest__.py now depends on stock"]
+
+
+def test_additive_changes_select_no_class_but_the_model_wide_checks():
+    sel = select(ChangeSet(modules=["psae_a"],
+                           additive={"sale.order": ["psae_a/models/sale.py: own field x in SaleOrder"]}))
+    assert sel.specs == ["/base:TestEveryModel", "/base:TestModelDeprecations", "/psae_a", "/psae_b"]
+    assert sel.reasons["/base:TestModelDeprecations"] == ["checks every model; changed: sale.order"]
+    assert sel.to_json()["additive"] == {"sale.order": ["psae_a/models/sale.py: own field x in SaleOrder"]}
+
+
+def test_model_wide_checks_follow_the_version_and_touched_models_are_not_listed_as_additive():
+    changes = ChangeSet(modules=["psae_a"],
+                        touched={"sale.order": ["psae_a/models/sale.py: action_confirm() override in SaleOrder"]},
+                        additive={"sale.order": ["psae_a/models/sale.py: own field x in SaleOrder"],
+                                  "res.partner": ["psae_a/models/partner.py: own method _x() in Partner"]})
+    sel = select(changes, version="16.0")
+    assert "/base:TestModelDeprecations" in sel.specs and "/base:TestEveryModel" not in sel.specs
+    assert sel.reasons["/base:TestModelDeprecations"] == ["checks every model; changed: res.partner (+1 more)"]
+    assert sel.additive == {"res.partner": ["psae_a/models/partner.py: own method _x() in Partner"]}

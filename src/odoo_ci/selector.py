@@ -1,7 +1,7 @@
 """Which tests a change can affect: the static rules of spec §5, with a reason per test."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .changes import ChangeSet
 from .index import ModuleIndex, TestClass
@@ -13,6 +13,13 @@ VIEW_WIDE_TESTS: dict[str, tuple[str, ...]] = {
     "18.0": ("/base:TestInvisibleField",),
     "19.0": ("/base:TestInvisibleField",),
 }
+# post_install standard tests that check every installed model (rule f), per Odoo version.
+MODEL_WIDE_TESTS: dict[str, tuple[str, ...]] = {
+    "16.0": ("/base:TestModelDeprecations",),
+    "17.0": ("/base:TestModelDeprecations", "/base:TestEveryModel"),
+    "18.0": ("/base:TestModelDeprecations", "/base:TestEveryModel"),
+    "19.0": ("/base:TestModelDeprecations", "/base:TestEveryModel"),
+}
 JS_SUITES_MODULE = "web"  # its browser tests run every installed module's JS unit tests
 
 
@@ -22,6 +29,7 @@ class Selection:
     reasons: dict[str, list[str]]
     selected_classes: int
     total_classes: int
+    additive: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def coverage(self) -> float:
@@ -29,7 +37,8 @@ class Selection:
 
     def to_json(self) -> dict:
         return {"specs": self.specs, "reasons": self.reasons, "selected_classes": self.selected_classes,
-                "total_classes": self.total_classes, "coverage": round(self.coverage, 3)}
+                "total_classes": self.total_classes, "coverage": round(self.coverage, 3),
+                "additive": self.additive}
 
 
 def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[str],
@@ -83,6 +92,14 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
             if spec.split(":")[0][1:] in in_scope:
                 add(spec, f"checks every view; changed: {changes.views[0]}{more}")
 
+    # (f) models: the tests that check every installed model
+    changed_models = sorted(set(changes.touched) | set(changes.blast) | set(changes.additive))
+    if changed_models:
+        more = f" (+{len(changed_models) - 1} more)" if len(changed_models) > 1 else ""
+        for spec in MODEL_WIDE_TESTS.get(version, ()):
+            if spec.split(":")[0][1:] in in_scope:
+                add(spec, f"checks every model; changed: {changed_models[0]}{more}")
+
     # (e) assets: browser tests of web (JS suites), the client modules and patched modules
     if changes.assets:
         targets = ({JS_SUITES_MODULE} | set(roots) | set(changes.patched)) & set(others)
@@ -94,4 +111,6 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
     specs = sorted(s for s in reasons if ":" not in s or s.split(":")[0][1:] not in whole)
     total = sum(len(classes(m)) for m in in_scope)
     selected = sum(len(classes(s[1:])) if ":" not in s else 1 for s in specs)
-    return Selection(specs, {s: reasons[s] for s in specs}, selected, total)
+    additive = {model: why for model, why in sorted(changes.additive.items())
+                if model not in changes.touched and model not in changes.blast}
+    return Selection(specs, {s: reasons[s] for s in specs}, selected, total, additive)
