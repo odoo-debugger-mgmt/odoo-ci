@@ -118,3 +118,29 @@ from another sandboxed command).
    item stands.
 7. The run summary of a `basecheck` run prints `failures: N unlabelled`: basecheck results are
    never labelled (they are the reference), so the line is noise there.
+
+## Wider replay (2026-10-08)
+Every merged feature PR of psae-aimshee and psae-sharjah-government that is still reachable
+(`gh pr list --state merged`; head = the PR head, base = merge base with the merge commit's
+first parent; PRs whose merge commit is gone with its branch are skipped: 1 and 14). Script:
+`~/Dev/odoo-ci-phase3/replay_many.py` (scratch), against today's odoo/enterprise 18.0.
+
+| repo | PRs | median coverage | > 30% | > 20% | < 5% |
+|---|---|---|---|---|---|
+| aimshee | 20 | 4.2% | 8 | 8 | 10 |
+| sharjah | 32 | 7.5% | 1 | 3 | 10 |
+
+- **Rule (b) selects 87–88% of all selected classes** (aimshee 1867 of 2110, sharjah 1999 of
+  2296); rule (c) 6–7%, rule (a) 3–5%.
+- Most of it is not justified by the change. aimshee PR #6 adds a One2many field and a new
+  helper method to `account.move` and a new helper to `res.partner`, overriding nothing, and
+  rule (b) selects 263 classes (49.5%). Rule (b) treats any changed line inside a model class
+  as "the model is touched", whatever the change.
+- Rule (c) flags every changed `_compute*` method, stored or not (aimshee #21: a non-stored
+  client compute on `res.partner` adds 38 classes).
+- The added-dependency fix (`select_tests(base_scope=…)`) shrinks 10 of 52 PRs, by 80 classes in
+  all: real but small.
+- The replay found a crash, now fixed: a PR that modifies a binary file in a module (sharjah's
+  fonts) made `analyse_changes` raise `UnicodeDecodeError`, so a fast run would have ended in
+  `internal error`.
+
