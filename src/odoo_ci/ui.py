@@ -109,3 +109,196 @@ def failure_line(r: dict, *, indent: int = 2, with_duration: bool = False) -> Te
     took = f"  {duration(r['duration'])}" if with_duration and r.get("duration") is not None else ""
     return Text.assemble(" " * indent, (FAIL, "red"), f" {r['id']:>6}  ", (test_name(r), "bold"),
                          took, f"  {detail}" if detail else "")
+
+
+PHASES = {
+    "resolve": "resolving the project",
+    "sources": "exporting the Odoo sources",
+    "template": "building the template database (first run on these sources: 10–30 min)",
+    "prepare": "preparing: installing/updating the changed modules",
+}
+NEW_SHOWN = 10  # new failures listed in a run summary
+
+
+def run_seconds(run: dict, now: float) -> float | None:
+    start = run.get("started_at")
+    return None if not start else (run.get("finished_at") or now) - start
+
+
+def queue_text(queue: dict | None) -> str:
+    if not queue:
+        return ""
+    parts = []
+    if queue.get("ahead"):
+        parts.append(f"{plural(queue['ahead'], 'run')} ahead")
+    if queue.get("running"):
+        parts.append(f"(run {queue['running']} running)")
+    return " ".join(parts)
+
+
+def progress_text(run: dict, *, hint: str | None = None) -> str:
+    """What a queued or running run is doing now, in words."""
+    if run["status"] == "queued":
+        return f" {DOT} ".join(p for p in ("queued", queue_text(run.get("queue")), hint or "") if p)
+    phase = run.get("phase")
+    if phase in PHASES:
+        return PHASES[phase]
+    if phase == "tests":
+        return f"tests {DOT} {counts_text(run.get('counts') or {})}"
+    return run["status"]
+
+
+def run_header(run: dict) -> str:
+    parts = [f"run {run['id']}", run["mode"],
+             f"{run.get('project_name') or ''} {run.get('version') or ''}".strip()]
+    if run.get("base_sha"):
+        parts.append(f"base @ {short(run['base_sha'])}")
+    if run.get("dirty"):
+        parts.append("with uncommitted changes")
+    return f" {DOT} ".join(p for p in parts if p)
+
+
+def selection_line(run: dict) -> str:
+    sel = run["selection"]
+    return (f"selected {sel['selected_classes']} of {sel['total_classes']} test classes "
+            f"({sel['coverage']:.0%}) {DOT} why: odoo-ci explain {run['id']}")
+
+
+def labelling_text(run: dict, check: dict | None) -> str:
+    n = (run.get("labels") or {}).get("unlabelled", 0)
+    text = f"checking {plural(n, 'failure')} on the base branch"
+    if check:
+        text += f" (run {check['id']} {check['status']})"
+    return f"{text} {DOT} Ctrl-C to skip"
+
+
+def yours_text(run: dict) -> str:
+    """Whose the failures are, for the verdict line: `1 yours, 1 not yours`. "0 yours" only once
+    every failure is labelled; empty for runs of the base branch and runs without failures."""
+    labels = run.get("labels") or {}
+    if run["mode"] in ON_BASE or not any(labels.values()):
+        return ""
+    new, unlabelled, baseline = (labels.get(key, 0) for key in ("new", "unlabelled", "baseline"))
+    parts = [f"{new} yours" if new or not unlabelled else "",
+             f"{unlabelled} not labelled yet" if unlabelled else "",
+             f"{baseline} not yours" if baseline else ""]
+    return ", ".join(p for p in parts if p)
+
+
+def next_step(run: dict, failures: list[dict]) -> str | None:
+    """The command to type next, with real ids; None when there is nothing to do."""
+    rid, status, labels = run["id"], run["status"], run.get("labels") or {}
+    if status in ("queued", "running"):
+        return f"odoo-ci watch {rid}"
+    if status == "error":
+        first = next((r for r in failures if r["test_id"] == "install"), None) or (
+            failures[0] if failures else None)
+        return f"odoo-ci failure {first['id']}" if first else None
+    if run["mode"] in ON_BASE:
+        return None
+    new = [r for r in failures if r.get("label") == "new"]
+    if new:
+        return f"odoo-ci failure {new[0]['id']}, fix, then odoo-ci rerun-failed {rid}"
+    if labels.get("unlabelled"):
+        return f"odoo-ci watch {rid} (labels arrive in a few minutes)"
+    if status == "passed" and run["mode"] != "full":
+        return "before asking for review: odoo-ci run --full"
+    return None
+
+
+def _label_groups(con: Console, run: dict, failures: list[dict]) -> None:
+    rid, labels = run["id"], run.get("labels") or {}
+    if labels.get("new"):
+        con.print(Text(f"  yours (new) {labels['new']}", style="bold red"))
+        for r in [r for r in failures if r.get("label") == "new"][:NEW_SHOWN]:
+            con.print(failure_line(r, indent=4))
+        if labels["new"] > NEW_SHOWN:
+            con.print(f"    … {labels['new'] - NEW_SHOWN} more: odoo-ci failures {rid} --label new")
+    if labels.get("unlabelled"):
+        con.print(f"  not labelled yet {labels['unlabelled']}: being checked against the base branch "
+                  f"{DOT} odoo-ci watch {rid}")
+    if labels.get("baseline"):
+        con.print(f"  not yours (baseline: also failing on the base branch) {labels['baseline']} "
+                  f"{DOT} odoo-ci failures {rid} --label baseline")
+        if not labels.get("new") and not labels.get("unlabelled"):
+            con.print(Text(f"  {OK} nothing of yours failed: every failure also fails on the base branch",
+                           style="green"))
+
+
+def render_run(con: Console, run: dict, failures: list[dict], *, now: float) -> None:
+    """A run's summary: verdict, counts, failures by label (yours first), warnings, next command."""
+    status, rid = run["status"], run["id"]
+    took = run_seconds(run, now)
+    verdict = f"run {rid} {status}"
+    if took is not None and status not in ("queued", "running"):
+        verdict += f" {'after' if status == 'error' else 'in'} {duration(took)}"
+    whose = yours_text(run) if status not in ("queued", "running") else ""
+    if whose:
+        verdict += f" ({whose})"
+    tail = [run["mode"], f"{run.get('project_name') or ''} {run.get('version') or ''}".strip()]
+    stamp = run.get("finished_at") or run.get("started_at") or run.get("created_at")
+    if stamp:
+        tail.append(ago(stamp, now))
+    con.print(Text.assemble((SYMBOL.get(status, DOT), STYLE.get(status, "")), " ", (verdict, "bold"),
+                            "".join(f" {DOT} {part}" for part in tail if part)))
+    if run.get("base_sha"):
+        on_base = run["mode"] in ON_BASE
+        con.print(f"  {'the base branch' if on_base else 'base'} @ {short(run['base_sha'])}"
+                  + (f" {DOT} with uncommitted changes" if run.get("dirty") and not on_base else ""))
+    counts = run.get("counts") or {}
+    if status in ("queued", "running"):
+        con.print(f"  {progress_text(run)}")
+    elif counts:
+        con.print(f"  {plural(sum(counts.values()), 'test')}: {counts_text(counts)}")
+    if run.get("error"):
+        con.print(Text(f"  error: {run['error']}", style="red"))
+    if status == "error":
+        for r in failures:
+            if r["test_id"] == "install":
+                con.print(failure_line(r, indent=4))
+    elif run["mode"] in ON_BASE:
+        failing = counts.get("fail", 0) + counts.get("error", 0)
+        if failing:
+            con.print(f"  failing on the base branch: {failing} {DOT} odoo-ci failures {rid}")
+    else:
+        _label_groups(con, run, failures)
+    for warning in run.get("warnings") or []:
+        con.print(Text(f"  {WARN} {warning}", style="yellow"))
+    step = next_step(run, failures)
+    if step:
+        con.print(Text(f"  next: {step}", style="bold"))
+
+
+def run_result(run: dict) -> str:
+    """The result column of the run table."""
+    status, counts, labels = run["status"], run.get("counts") or {}, run.get("labels") or {}
+    if status == "queued":
+        ahead = (run.get("queue") or {}).get("ahead")
+        return f"waiting, {ahead} ahead" if ahead else "waiting"
+    if status == "running":
+        return progress_text(run)
+    if status == "error":
+        return first_line(run.get("error"))[:60] or "error"
+    failing = counts.get("fail", 0) + counts.get("error", 0)
+    if run["mode"] in ON_BASE:
+        return f"base branch: {failing} failing" if failing else "base branch: all passed"
+    parts = [f"{labels[key]} {key}" for key in ("new", "unlabelled", "baseline") if labels.get(key)]
+    if parts:
+        return f" {DOT} ".join(parts)
+    return f"{counts.get('pass', 0)} passed" if counts else "no results"
+
+
+def render_runs(con: Console, runs: list[dict], *, now: float) -> None:
+    if not runs:
+        con.print(f"no runs yet for this repo {DOT} start one: odoo-ci run")
+        return
+    first = runs[0]
+    con.print(Text(f"{first.get('project_name') or ''} ({first.get('version') or '?'})", style="bold"))
+    con.print(f"  {'id':>5}  {'when':<11}  {'mode':<9}  {'status':<9}  {'took':<7}  result")
+    for run in runs:
+        took = run_seconds(run, now)
+        status = run["status"]
+        con.print(Text.assemble(
+            f"  {run['id']:>5}  {ago(run.get('created_at'), now):<11}  {run['mode']:<9}  ",
+            (f"{status:<9}", STYLE.get(status, "")),
+            f"  {duration(took) if took is not None else '-':<7}  {run_result(run)}"))

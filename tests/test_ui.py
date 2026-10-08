@@ -71,3 +71,122 @@ def test_console_is_plain_when_not_a_terminal_or_no_color(monkeypatch):
             return True
 
     assert ui.make_console(Tty()).no_color
+
+
+def run(**kw):
+    base = {"id": 42, "mode": "fast", "status": "failed", "phase": None, "project_name": "psae-acme",
+            "project_root": "/repo", "version": "18.0", "base_sha": "1a2b3c4d5e6f", "dirty": 1,
+            "counts": {"pass": 128, "fail": 2, "skip": 3}, "labels": {"new": 1, "baseline": 1},
+            "warnings": [], "error": None, "queue": None, "selection": None,
+            "created_at": NOW - 520, "started_at": NOW - 520, "finished_at": NOW - 120}
+    base.update(kw)
+    return base
+
+
+FAIL_NEW = {"id": 345, "run_id": 42, "test_id": "t1", "module": "psae_x", "klass": "TestFoo",
+            "method": "test_bar", "status": "fail", "duration": 1.0,
+            "message": "AssertionError: 1 != 2", "label": "new"}
+FAIL_BASE = {**FAIL_NEW, "id": 346, "klass": "TestOld", "message": "old", "label": "baseline"}
+
+
+def test_failed_run_summary_leads_with_the_verdict_and_what_is_yours():
+    assert squash(render(ui.render_run, run(), [FAIL_NEW, FAIL_BASE], now=NOW)) == [
+        "✗ run 42 failed in 6m40s (1 yours, 1 not yours) · fast · psae-acme 18.0 · 2 min ago",
+        "base @ 1a2b3c4 · with uncommitted changes",
+        "133 tests: 128 passed · 2 failed · 3 skipped",
+        "yours (new) 1",
+        "✗ 345 psae_x:TestFoo.test_bar AssertionError: 1 != 2",
+        "not yours (baseline: also failing on the base branch) 1 · odoo-ci failures 42 --label baseline",
+        "next: odoo-ci failure 345, fix, then odoo-ci rerun-failed 42",
+    ]
+
+
+def test_summary_variants_say_what_to_do():
+    passed = squash(render(ui.render_run, run(status="passed", counts={"pass": 5}, labels={}), [],
+                           now=NOW))
+    assert passed[0].startswith("✓ run 42 passed in 6m40s ·")
+    assert passed[-1] == "next: before asking for review: odoo-ci run --full"
+
+    only_base = squash(render(ui.render_run, run(labels={"baseline": 2}), [FAIL_BASE], now=NOW))
+    assert only_base[0].startswith("✗ run 42 failed in 6m40s (0 yours, 2 not yours) ·")
+    assert "✓ nothing of yours failed: every failure also fails on the base branch" in only_base
+    assert not any(line.startswith("next:") for line in only_base)
+
+    unlabelled = squash(render(ui.render_run, run(labels={"unlabelled": 2}), [], now=NOW))
+    assert unlabelled[0].startswith("✗ run 42 failed in 6m40s (2 not labelled yet) ·")
+    assert "not labelled yet 2: being checked against the base branch · odoo-ci watch 42" in unlabelled
+    assert unlabelled[-1] == "next: odoo-ci watch 42 (labels arrive in a few minutes)"
+
+    many = [{**FAIL_NEW, "id": 300 + i} for i in range(12)]
+    lines = squash(render(ui.render_run, run(labels={"new": 12}), many, now=NOW))
+    assert lines[0].startswith("✗ run 42 failed in 6m40s (12 yours) ·")
+    assert sum(line.startswith("✗ 3") for line in lines) == 10
+    assert "… 2 more: odoo-ci failures 42 --label new" in lines
+
+    install = {"id": 2, "run_id": 42, "test_id": "install", "module": "psae_x", "klass": None,
+               "method": None, "status": "error", "message": "psae_x: KeyError 'x'", "label": None}
+    error = squash(render(ui.render_run, run(status="error", error="module psae_x could not be installed",
+                                             counts={"error": 1}, labels={}), [install], now=NOW))
+    assert error[0].startswith("✗ run 42 error after 6m40s ·")
+    assert "error: module psae_x could not be installed" in error
+    assert "✗ 2 install of psae_x psae_x: KeyError 'x'" in error
+    assert error[-1] == "next: odoo-ci failure 2"
+
+    warned = squash(render(ui.render_run, run(warnings=["Chrome not found"]), [FAIL_NEW], now=NOW))
+    assert "! Chrome not found" in warned
+
+
+def test_queued_running_and_base_branch_runs():
+    queued = squash(render(ui.render_run, run(status="queued", base_sha=None, dirty=None, counts={},
+                                              labels={}, queue={"ahead": 2, "running": 41},
+                                              started_at=None, finished_at=None), [], now=NOW))
+    assert queued == ["· run 42 queued · fast · psae-acme 18.0 · 9 min ago",
+                      "queued · 2 runs ahead (run 41 running)", "next: odoo-ci watch 42"]
+
+    baseline = squash(render(ui.render_run, run(mode="baseline", labels={}, dirty=0), [], now=NOW))
+    assert baseline[0].startswith("✗ run 42 failed in 6m40s · baseline ·")
+    assert "the base branch @ 1a2b3c4" in baseline
+    assert "failing on the base branch: 2 · odoo-ci failures 42" in baseline
+    assert not any(line.startswith(("yours", "next:")) for line in baseline)
+
+
+def test_progress_text_explains_waiting():
+    queued = run(status="queued", queue={"ahead": 2, "running": 41})
+    assert ui.progress_text(queued, hint="last fast run here took 6m12s") == \
+        "queued · 2 runs ahead (run 41 running) · last fast run here took 6m12s"
+    assert ui.progress_text(run(status="queued", queue=None)) == "queued"
+    assert ui.progress_text(run(status="running", phase="template")) == \
+        "building the template database (first run on these sources: 10–30 min)"
+    assert ui.progress_text(run(status="running", phase="tests", counts={"pass": 3})) == "tests · 3 passed"
+    assert ui.progress_text(run(status="running", phase="tests", counts={})) == "tests · no results yet"
+    assert ui.run_header(run()) == "run 42 · fast · psae-acme 18.0 · base @ 1a2b3c4 · with uncommitted changes"
+    sel = {"selected_classes": 35, "total_classes": 699, "coverage": 0.05}
+    assert ui.selection_line(run(selection=sel)) == \
+        "selected 35 of 699 test classes (5%) · why: odoo-ci explain 42"
+    assert ui.labelling_text(run(labels={"unlabelled": 1}), {"id": 43, "status": "running"}) == \
+        "checking 1 failure on the base branch (run 43 running) · Ctrl-C to skip"
+
+
+def test_run_table_shows_one_line_per_run():
+    runs = [run(),
+            run(id=41, mode="full", status="passed", counts={"pass": 1412}, labels={},
+                created_at=NOW - 3600, started_at=NOW - 3600, finished_at=NOW - 3600 + 1862),
+            run(id=40, mode="baseline", status="passed", counts={"pass": 10, "fail": 80}, labels={},
+                created_at=NOW - 7200, started_at=NOW - 7200, finished_at=NOW - 7200 + 1795)]
+    lines = render(ui.render_runs, runs, now=NOW).splitlines()
+    assert lines[0] == "psae-acme (18.0)"
+    assert lines[1].split() == ["id", "when", "mode", "status", "took", "result"]
+    assert lines[2].split() == ["42", "9", "min", "ago", "fast", "failed", "6m40s", "1", "new", "·",
+                                "1", "baseline"]
+    assert lines[3].split() == ["41", "1", "h", "ago", "full", "passed", "31m02s", "1412", "passed"]
+    assert lines[4].split() == ["40", "2", "h", "ago", "baseline", "passed", "29m55s", "base",
+                                "branch:", "80", "failing"]
+    assert render(ui.render_runs, [], now=NOW) == "no runs yet for this repo · start one: odoo-ci run\n"
+
+
+def test_a_minimal_run_renders():
+    """Runs stored by older versions, or from an older daemon, lack most keys."""
+    minimal = {"id": 7, "status": "passed", "mode": "changed"}
+    assert squash(render(ui.render_run, minimal, [], now=NOW))[0] == "✓ run 7 passed · changed"
+    assert render(ui.render_runs, [minimal], now=NOW)
+    assert ui.progress_text({"id": 7, "status": "running", "mode": "fast"}) == "running"
