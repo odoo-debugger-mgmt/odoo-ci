@@ -38,7 +38,8 @@ are **not** on the addons path, because runbot does not mount them. Set
 
 ```bash
 cd ~/Dev/custom/psae-acme
-odoo-ci run --wait               # fast: only the tests your change can affect
+odoo-ci run                      # fast: only the tests your change can affect, followed live (Ctrl-C detaches)
+odoo-ci watch 12                 # follow a run again; odoo-ci status shows this repo's runs
 odoo-ci explain 12               # why each test was selected
 odoo-ci failures 12 --label new  # failures that are yours (baseline = already failing on the base branch)
 odoo-ci failure 345              # traceback, log tail, screenshots

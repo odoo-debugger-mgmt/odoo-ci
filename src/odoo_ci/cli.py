@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
@@ -12,6 +13,8 @@ from . import config as config_mod
 from .client import DaemonClient, WaitTimeout
 from .config import config_from_odools, load_config
 from .errors import OdooCiError
+from . import ui
+from .follow import Detached, follow
 
 app = typer.Typer(no_args_is_help=True, add_completion=False,
                   help="Local, change-aware runbot for Odoo PS client repos.")
@@ -65,71 +68,40 @@ def _emit(data: dict, as_json: bool, human: Callable[[dict], None]) -> None:
         human(data)
 
 
-def _first_line(text: str | None) -> str:
-    return text.splitlines()[0] if text else ""
+def _console():
+    return ui.make_console()
 
 
-def _print_run(run: dict) -> None:
+def _show_run(client: DaemonClient, run: dict) -> None:
+    """The run summary, with its failures when it has some."""
     counts = run.get("counts") or {}
-    summary = ", ".join(f"{n} {status}" for status, n in sorted(counts.items())) or "no results yet"
-    typer.echo(f"run {run['id']} {run['status']}  [{run['mode']}] "
-               f"{run.get('project_name', '')} {run.get('version', '')}".rstrip())
-    typer.echo(f"  results: {summary}")
-    if run.get("phase"):
-        typer.echo(f"  phase: {run['phase']}")
-    if run.get("error"):
-        typer.echo(f"  error: {run['error']}")
-    for warning in run.get("warnings") or []:
-        typer.echo(f"  warning: {warning}")
-    labels = run.get("labels") or {}
-    if labels:
-        parts = [f"{labels['new']} new" if labels.get("new") else "",
-                 f"{labels['baseline']} baseline (not yours)" if labels.get("baseline") else "",
-                 f"{labels['unlabelled']} unlabelled" if labels.get("unlabelled") else ""]
-        typer.echo(f"  failures: {', '.join(p for p in parts if p)}")
-    if labels.get("new"):
-        typer.echo(f"  next: odoo-ci failures {run['id']} --label new")
-    elif counts.get("fail") or counts.get("error"):
-        typer.echo(f"  next: odoo-ci failures {run['id']}")
+    failures: list[dict] = []
+    if counts.get("fail") or counts.get("error"):
+        failures = _call(client, "GET", f"/runs/{run['id']}/results",
+                         params={"status": "fail,error"})["results"]
+    ui.render_run(_console(), run, failures, now=time.time())
 
 
-def _print_runs(data: dict) -> None:
-    if not data["runs"]:
-        typer.echo("no runs yet")
-    for run in data["runs"]:
-        _print_run(run)
-
-
-def _name(r: dict) -> str:
-    if r["test_id"].startswith("log:"):
-        return r["test_id"] + (f" (during {r['klass']}.{r['method']})" if r.get("klass") else "")
-    return f"{r['module']}:{r['klass']}.{r['method']}" if r.get("klass") else r["test_id"]
-
-
-def _print_results(data: dict) -> None:
-    if not data["results"]:
-        typer.echo("no results")
-    for r in data["results"]:
-        name = _name(r)
-        duration = f"{r['duration']:.1f}s" if r.get("duration") is not None else "-"
-        label = r.get("label") or "-"
-        typer.echo(f"{r['id']:>7}  {r['status']:<5}  {label:<9}  {name}  {duration}  "
-                   f"{_first_line(r.get('message'))}")
-
-
-def _print_failure(r: dict) -> None:
-    typer.echo(f"result {r['id']} (run {r['run_id']}): {r['status']}  {_name(r)}")
-    if r.get("message"):
-        typer.echo(f"\n{r['message']}")
-    if r.get("traceback"):
-        typer.echo(f"\n{r['traceback']}")
-    if r.get("log_tail"):
-        typer.echo(f"\n--- log tail ({r.get('logfile')}) ---\n{r['log_tail']}")
-    for shot in r.get("screenshots") or []:
-        typer.echo(f"screenshot: {shot}")
+def _follow_and_report(client: DaemonClient, run_id: int) -> None:
+    """Follow a run live, then show its summary; exits with the run's exit code."""
+    con = _console()
+    try:
+        run = follow(client, run_id, con)
+    except Detached:
+        con.print(f"detached: run {run_id} keeps going {ui.DOT} follow it: odoo-ci watch {run_id} "
+                  f"{ui.DOT} stop it: odoo-ci cancel {run_id}")
+        raise typer.Exit(130)
+    except OdooCiError as e:
+        _fail(str(e))
+    con.print()
+    _show_run(client, run)
+    raise typer.Exit(EXIT_BY_STATUS.get(run["status"], 2))
 
 
 def _wait_and_report(client: DaemonClient, run_id: int, timeout: int, as_json: bool) -> None:
+    if not as_json and ui.interactive():
+        _follow_and_report(client, run_id)
+
     def progress(run: dict) -> None:
         phase = f" / {run['phase']}" if run.get("phase") else ""
         typer.echo(f"run {run_id}: {run['status']}{phase}", err=True)
@@ -137,11 +109,11 @@ def _wait_and_report(client: DaemonClient, run_id: int, timeout: int, as_json: b
     try:
         run = client.wait(run_id, timeout, None if as_json else progress)
     except WaitTimeout as e:
-        _emit(e.run, as_json, _print_run)
+        _emit(e.run, as_json, lambda r: _show_run(client, r))
         raise typer.Exit(3)
     except OdooCiError as e:
         _fail(str(e))
-    _emit(run, as_json, _print_run)
+    _emit(run, as_json, lambda r: _show_run(client, r))
     raise typer.Exit(EXIT_BY_STATUS.get(run["status"], 2))
 
 
@@ -154,6 +126,7 @@ def run(
     failed: bool = typer.Option(False, "--failed", help="Rerun the failures of this repo's latest finished run."),
     repo: Path = typer.Option(Path("."), "--repo", help="Any path inside the client repo."),
     wait: bool = typer.Option(False, "--wait", help="Block until the run finishes."),
+    detach: bool = typer.Option(False, "--detach", help="Return at once instead of following the run."),
     timeout: int = typer.Option(3600, "--timeout", help="Seconds to wait with --wait."),
     as_json: bool = _json_option(),
 ):
@@ -175,8 +148,16 @@ def run(
     run_id = _call(client, "POST", "/runs", json=body)["run_id"]
     if wait:
         _wait_and_report(client, run_id, timeout, as_json)
+    if not as_json and not detach and ui.interactive():
+        _follow_and_report(client, run_id)
     _emit({"run_id": run_id}, as_json,
-          lambda d: typer.echo(f"run {run_id} queued; follow it with `odoo-ci status {run_id}`"))
+          lambda d: _console().print(f"run {run_id} queued {ui.DOT} follow it: odoo-ci watch {run_id}"))
+
+
+@app.command()
+def watch(run_id: int = typer.Argument(..., help="The run to follow.")):
+    """Follow a run live until it ends, then show its summary (Ctrl-C detaches; the run goes on)."""
+    _follow_and_report(_get_client(), run_id)
 
 
 @app.command()
@@ -189,10 +170,10 @@ def status(
     """Show one run, or the latest runs of this repo."""
     client = _get_client()
     if run_id is not None:
-        _emit(_call(client, "GET", f"/runs/{run_id}"), as_json, _print_run)
+        _emit(_call(client, "GET", f"/runs/{run_id}"), as_json, lambda r: _show_run(client, r))
         return
     _emit(_call(client, "GET", "/runs", params={"repo": str(repo.resolve()), "limit": limit}),
-          as_json, _print_runs)
+          as_json, lambda d: ui.render_runs(_console(), d["runs"], now=time.time()))
 
 
 @app.command()
@@ -203,76 +184,56 @@ def results(
 ):
     """List the results of a run."""
     params = {"status": status_filter} if status_filter else {}
-    _emit(_call(_get_client(), "GET", f"/runs/{run_id}/results", params=params), as_json, _print_results)
+    _emit(_call(_get_client(), "GET", f"/runs/{run_id}/results", params=params), as_json,
+          lambda d: ui.render_results(_console(), d["results"]))
 
 
 @app.command()
 def failures(
     run_id: int,
     label: Optional[str] = typer.Option(None, "--label", help="new, baseline or unlabelled."),
+    show_all: bool = typer.Option(False, "--all", help="Also list the baseline failures one by one."),
     as_json: bool = _json_option(),
 ):
-    """List the failed and errored results of a run (labelled new / baseline when known)."""
+    """List the failed and errored results of a run: yours first, not-yours collapsed."""
     params = {"status": "fail,error"}
     if label is not None:
         if label not in LABELS:
             _fail("--label must be new, baseline or unlabelled")
         params["label"] = label
-    _emit(_call(_get_client(), "GET", f"/runs/{run_id}/results", params=params), as_json, _print_results)
+    _emit(_call(_get_client(), "GET", f"/runs/{run_id}/results", params=params), as_json,
+          lambda d: ui.render_failures(_console(), d["results"], run_id=run_id,
+                                       show_baseline=show_all or label == "baseline"))
 
 
 @app.command()
 def failure(result_id: int, as_json: bool = _json_option()):
     """Show one result: message, traceback, log tail, screenshots."""
-    _emit(_call(_get_client(), "GET", f"/results/{result_id}"), as_json, _print_failure)
+    client = _get_client()
+
+    def human(r: dict) -> None:
+        run = _call(client, "GET", f"/runs/{r['run_id']}") or {}
+        ui.render_failure(_console(), r, root=run.get("project_root"))
+
+    _emit(_call(client, "GET", f"/results/{result_id}"), as_json, human)
 
 
 @app.command()
-def explain(run_id: int, as_json: bool = _json_option()):
-    """Why each test of a fast run was selected."""
+def explain(run_id: int,
+            show_all: bool = typer.Option(False, "--all", help="Every selected class with its reasons."),
+            as_json: bool = _json_option()):
+    """Why each test of a fast run was selected, grouped by rule."""
     run = _call(_get_client(), "GET", f"/runs/{run_id}")
     data = {"run_id": run_id, "mode": run["mode"], "tags_spec": run.get("tags_spec"),
             "selection": run.get("selection")}
-
-    def human(d: dict) -> None:
-        selection = d["selection"]
-        if not selection:
-            typer.echo(f"run {run_id} is a {d['mode']} run: no selection; it ran {d['tags_spec'] or 'nothing yet'}")
-            return
-        typer.echo(f"run {run_id}: {len(selection['specs'])} specs, {selection['selected_classes']}/"
-                   f"{selection['total_classes']} test classes ({selection['coverage']:.0%})")
-        for spec in selection["specs"]:
-            typer.echo(f"  {spec}")
-            for reason in selection["reasons"].get(spec, []):
-                typer.echo(f"      ← {reason}")
-        additive = selection.get("additive") or {}
-        if additive:
-            typer.echo("  not selected: changes no other module can reach")
-            for model, reasons in additive.items():
-                typer.echo(f"  {model}")
-                for reason in reasons:
-                    typer.echo(f"      ← {reason}")
-
-    _emit(data, as_json, human)
+    _emit(data, as_json, lambda d: ui.render_explain(_console(), d, show_all=show_all))
 
 
 @baseline_app.command("status")
 def baseline_status(repo: Path = typer.Option(Path("."), "--repo"), as_json: bool = _json_option()):
     """The baseline for the current sources and base commit, and any pending one."""
     data = _call(_get_client(), "GET", "/baseline", params={"repo": str(repo.resolve())})
-
-    def human(d: dict) -> None:
-        typer.echo(f"{d['project']}: base {d['base_ref']} @ {d['base_sha'][:12]}")
-        baseline, pending = d["baseline"], d["pending"]
-        if baseline:
-            failing = baseline["counts"].get("fail", 0) + baseline["counts"].get("error", 0)
-            typer.echo(f"  baseline: run {baseline['id']} {baseline['status']}, {failing} failing tests")
-        else:
-            typer.echo("  baseline: none for the current sources yet")
-        if pending:
-            typer.echo(f"  pending: run {pending['id']} {pending['status']}")
-
-    _emit(data, as_json, human)
+    _emit(data, as_json, lambda d: ui.render_baseline(_console(), d, now=time.time()))
 
 
 @baseline_app.command("run")
@@ -288,13 +249,15 @@ def baseline_run(
     run_id = _call(client, "POST", "/runs", json=body)["run_id"]
     if wait:
         _wait_and_report(client, run_id, timeout, as_json)
-    _emit({"run_id": run_id}, as_json, lambda d: typer.echo(f"baseline run {run_id} queued"))
+    _emit({"run_id": run_id}, as_json,
+          lambda d: _console().print(f"baseline run {run_id} queued {ui.DOT} follow it: odoo-ci watch {run_id}"))
 
 
 @app.command("rerun-failed")
 def rerun_failed(
     run_id: int,
     wait: bool = typer.Option(False, "--wait"),
+    detach: bool = typer.Option(False, "--detach", help="Return at once instead of following the run."),
     timeout: int = typer.Option(3600, "--timeout"),
     as_json: bool = _json_option(),
 ):
@@ -303,7 +266,10 @@ def rerun_failed(
     new_id = _call(client, "POST", f"/runs/{run_id}/rerun-failed")["run_id"]
     if wait:
         _wait_and_report(client, new_id, timeout, as_json)
-    _emit({"run_id": new_id}, as_json, lambda d: typer.echo(f"run {new_id} queued"))
+    if not as_json and not detach and ui.interactive():
+        _follow_and_report(client, new_id)
+    _emit({"run_id": new_id}, as_json,
+          lambda d: _console().print(f"run {new_id} queued {ui.DOT} follow it: odoo-ci watch {new_id}"))
 
 
 @app.command()
@@ -316,14 +282,8 @@ def cancel(run_id: int, as_json: bool = _json_option()):
 @sources_app.command("status")
 def sources_status(as_json: bool = _json_option()):
     """Tracked Odoo/enterprise commits per version, and the last daily fetch."""
-    def human(d: dict) -> None:
-        for version, repos in d["versions"].items():
-            for name, info in repos.items():
-                sha = (info["sha"] or "MISSING")[:12]
-                typer.echo(f"{version:<6} {name:<14} {info['branch']:<14} {sha}  {info['path']}")
-        typer.echo(f"last fetch: {d['last_fetch'] or 'never'}")
-
-    _emit(_call(_get_client(), "GET", "/sources"), as_json, human)
+    _emit(_call(_get_client(), "GET", "/sources"), as_json,
+          lambda d: ui.render_sources(_console(), d, now=time.time()))
 
 
 @sources_app.command("fetch")
