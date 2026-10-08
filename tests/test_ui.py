@@ -242,3 +242,66 @@ def test_one_failure_says_whose_it_is_and_how_to_rerun_it():
     assert "error logged outside an assertion" in log_out
     assert "not labelled yet: being checked against the base branch" in log_out
     assert "rerun just this" not in log_out
+
+
+SEL = {"specs": ["/base:TestEveryModel", "/base:TestInvisibleField", "/psae_x", "/psae_z", "/sale:TestA",
+                 "/sale:TestB", "/stock:TestP"],
+       "reasons": {
+           "/base:TestEveryModel": ["checks every model; changed: sale.order"],
+           "/base:TestInvisibleField": ["checks every view; changed: psae_x/views/v.xml: view_x"],
+           "/psae_x": ["changed in this branch"],
+           "/psae_z": ["client module depending on a changed module"],
+           "/sale:TestA": ["uses sale.order, changed in psae_x/models/sale.py: action_confirm() override in SaleOrder"],
+           "/sale:TestB": ["uses sale.order, changed in psae_x/models/sale.py: action_confirm() override in SaleOrder"],
+           "/stock:TestP": ["uses res.partner; high-impact change: psae_x/models/p.py: write() override in Partner"]},
+       "selected_classes": 6, "total_classes": 699, "coverage": 0.0086,
+       "additive": {"res.company": ["psae_x/models/c.py: own field x_flag in Company"]}}
+
+
+def test_explain_groups_the_selection_by_rule():
+    data = {"run_id": 42, "mode": "fast", "tags_spec": "…", "selection": SEL}
+    assert squash(render(ui.render_explain, data, show_all=False)) == [
+        "run 42 · fast · 6 of 699 test classes (1%)",
+        "changed modules, run whole psae_x",
+        "client modules depending on them psae_z",
+        "classes using a changed model 2",
+        "sale.order 2 ← psae_x/models/sale.py: action_confirm() override in SaleOrder",
+        "high-impact changes 1",
+        "res.partner 1 ← psae_x/models/p.py: write() override in Partner",
+        "standard checks TestEveryModel (models) · TestInvisibleField (views)",
+        "not selected: only your code uses them",
+        "res.company",
+        "← psae_x/models/c.py: own field x_flag in Company",
+        "every class with its reasons: odoo-ci explain 42 --all",
+    ]
+    every = squash(render(ui.render_explain, data, show_all=True))
+    assert "/sale:TestA" in every and "← uses res.partner; high-impact change: psae_x/models/p.py: " \
+                                      "write() override in Partner" in every
+    none = render(ui.render_explain, {"run_id": 7, "mode": "full", "tags_spec": "/a,/b", "selection": None},
+                  show_all=False)
+    assert none == "run 7 is a full run: no selection; it ran /a,/b\n"
+    assert [ui.reason_rule(r) for r in ("newly in scope: x", "browser test; assets changed: y", "?")] == [
+        "newly", "browser", "other"]
+
+
+def test_baseline_and_sources_views_use_human_units():
+    data = {"project": "psae-acme", "base_ref": "origin/staging", "base_sha": "a" * 40, "snapshot": {},
+            "baseline": run(id=3, mode="baseline", status="failed", counts={"pass": 5, "fail": 2}, labels={}),
+            "pending": run(id=9, mode="baseline", status="queued", queue={"ahead": 1, "running": 8},
+                           counts={}, labels={}, started_at=None, finished_at=None)}
+    assert squash(render(ui.render_baseline, data, now=NOW)) == [
+        "psae-acme: base origin/staging @ aaaaaaa",
+        "baseline: run 3 failed, 2 failing tests · finished 2 min ago · took 6m40s",
+        "pending: run 9 queued · 1 run ahead (run 8 running)"]
+    empty = squash(render(ui.render_baseline, {**data, "baseline": None, "pending": None}, now=NOW))
+    assert empty[1] == ("baseline: none for the current sources yet · it runs in the background after "
+                        "your next run, or now: odoo-ci baseline run")
+
+    sources = {"versions": {"18.0": {"odoo": {"path": "/o", "branch": "origin/18.0", "sha": "1a2b3c4d5e6f7"},
+                                     "enterprise": {"path": "/e", "branch": "origin/18.0", "sha": None}}},
+               "last_fetch": str(NOW - 3 * 3600),
+               "last_fetch_results": {"18.0/odoo": "ok", "18.0/enterprise": "fatal: could not read"}}
+    assert squash(render(ui.render_sources, sources, now=NOW)) == [
+        "18.0 odoo origin/18.0 1a2b3c4 /o", "18.0 enterprise origin/18.0 MISSING /e",
+        "last fetch: 3 h ago", "! 18.0/enterprise: fatal: could not read"]
+    assert "last fetch: never" in render(ui.render_sources, {**sources, "last_fetch": None}, now=NOW)

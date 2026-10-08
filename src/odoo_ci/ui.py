@@ -382,3 +382,128 @@ def render_failure(con: Console, r: dict, *, root: str | None) -> None:
     if r.get("klass") and r.get("method") and not kind_text(r):
         con.print(Text(f"rerun just this: odoo-ci run --tags /{r['module']}:{r['klass']}.{r['method']}",
                        style="bold"))
+
+
+USES = re.compile(r"^uses (\S+?)(?:, changed in |; high-impact change: )(.*)$")
+CHECK_KINDS = (("checks every settings model", "settings"), ("checks every model", "models"),
+               ("checks every view", "views"))
+ROW = 34  # width of the explain group titles
+
+
+def reason_rule(reason: str) -> str:
+    """The selector rule behind a reason text (see selector.py)."""
+    if reason.startswith("changed in this branch"):
+        return "changed"
+    if reason.startswith("client module depending"):
+        return "dependent"
+    if reason.startswith("newly in scope"):
+        return "newly"
+    if reason.startswith("checks every"):
+        return "checks"
+    if reason.startswith("browser test"):
+        return "browser"
+    if "high-impact change" in reason:
+        return "impact"
+    if reason.startswith("uses "):
+        return "model"
+    return "other"
+
+
+def _check_kind(reason: str) -> str:
+    return next((kind for prefix, kind in CHECK_KINDS if reason.startswith(prefix)), "standard")
+
+
+def _explain_groups(con: Console, sel: dict) -> None:
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for spec in sel["specs"]:
+        reason = (sel["reasons"].get(spec) or [""])[0]
+        groups.setdefault(reason_rule(reason), []).append((spec, reason))
+
+    def row(title: str, value: str) -> None:
+        con.print(f"  {title:<{ROW}}{value}")
+
+    for rule, title in (("changed", "changed modules, run whole"),
+                        ("dependent", "client modules depending on them"),
+                        ("newly", "newly in scope, run whole")):
+        if groups.get(rule):
+            row(title, ", ".join(spec.lstrip("/") for spec, _ in groups[rule]))
+    for rule, title in (("model", "classes using a changed model"), ("impact", "high-impact changes")):
+        items = groups.get(rule)
+        if not items:
+            continue
+        row(title, str(len(items)))
+        per_model: dict[str, list[str]] = {}
+        for _, reason in items:
+            match = USES.match(reason)
+            model, why = (match[1], match[2]) if match else ("?", reason)
+            per_model.setdefault(model, []).append(why)
+        for model, whys in sorted(per_model.items(), key=lambda kv: -len(kv[1])):
+            con.print(f"      {model:<28}{len(whys):>4}  ← {whys[0]}")
+    if groups.get("checks"):
+        row("standard checks", f" {DOT} ".join(f"{spec.split(':')[-1]} ({_check_kind(reason)})"
+                                               for spec, reason in groups["checks"]))
+    if groups.get("browser"):
+        row("browser tests (assets changed)", str(len(groups["browser"])))
+    if groups.get("other"):
+        row("other", str(len(groups["other"])))
+
+
+def render_explain(con: Console, data: dict, *, show_all: bool) -> None:
+    sel, rid = data["selection"], data["run_id"]
+    if not sel:
+        con.print(f"run {rid} is a {data['mode']} run: no selection; it ran {data['tags_spec'] or 'nothing yet'}")
+        return
+    con.print(Text(f"run {rid} {DOT} {data['mode']} {DOT} {sel['selected_classes']} of "
+                   f"{sel['total_classes']} test classes ({sel['coverage']:.0%})", style="bold"))
+    if show_all:
+        for spec in sel["specs"]:
+            con.print(f"  {spec}")
+            for reason in sel["reasons"].get(spec, []):
+                con.print(f"      ← {reason}")
+    else:
+        _explain_groups(con, sel)
+    additive = sel.get("additive") or {}
+    if additive:
+        con.print("  not selected: only your code uses them")
+        for model, reasons in additive.items():
+            con.print(f"      {model}")
+            for reason in reasons:
+                con.print(f"          ← {reason}")
+    if not show_all:
+        con.print(f"  every class with its reasons: odoo-ci explain {rid} --all")
+
+
+def render_baseline(con: Console, data: dict, *, now: float) -> None:
+    con.print(Text(f"{data['project']}: base {data['base_ref']} @ {short(data['base_sha'])}", style="bold"))
+    baseline, pending = data.get("baseline"), data.get("pending")
+    if baseline:
+        counts = baseline.get("counts") or {}
+        failing = counts.get("fail", 0) + counts.get("error", 0)
+        line = f"  baseline: run {baseline['id']} {baseline['status']}, {failing} failing tests"
+        if baseline.get("finished_at"):
+            line += f" {DOT} finished {ago(baseline['finished_at'], now)}"
+            took = run_seconds(baseline, now)
+            if took is not None:
+                line += f" {DOT} took {duration(took)}"
+        con.print(line)
+    else:
+        con.print(f"  baseline: none for the current sources yet {DOT} it runs in the background after "
+                  f"your next run, or now: odoo-ci baseline run")
+    if pending:
+        detail = queue_text(pending.get("queue")) if pending["status"] == "queued" else progress_text(pending)
+        line = f"  pending: run {pending['id']} {pending['status']}"
+        if detail and detail != pending["status"]:
+            line += f" {DOT} {detail}"
+        con.print(line)
+
+
+def render_sources(con: Console, data: dict, *, now: float) -> None:
+    for version, repos in data["versions"].items():
+        for name, info in repos.items():
+            sha = short(info["sha"]) if info.get("sha") else "MISSING"
+            con.print(f"{version:<6} {name:<14} {info['branch']:<14} {sha:<8} {info['path']}")
+    last = data.get("last_fetch")
+    con.print(f"last fetch: {ago(float(last), now) if last else 'never'}")
+    for key, result in (data.get("last_fetch_results") or {}).items():
+        if result != "ok":
+            con.print(Text(f"  {WARN} {key}: {first_line(str(result))}", style="yellow"))
