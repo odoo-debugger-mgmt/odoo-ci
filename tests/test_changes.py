@@ -292,3 +292,64 @@ def test_a_removed_override_and_a_class_attribute_touch(tmp_path):
     changes = classify(repo, base)
     assert changes.touched == {"sale.order": ["psae_x/models/sale.py: action_confirm() override in SaleOrder",
                                               "psae_x/models/sale.py: _order changed in SaleOrder"]}
+
+
+OVERRIDE = ('from odoo import fields, models\n\n\nclass SaleOrder(models.Model):\n    _inherit = "sale.order"\n\n'
+            '    x_disc = fields.Float(default=0.0)\n\n'
+            '    def action_confirm(self):\n        self.x_disc\n        return super().action_confirm()\n')
+
+
+def repo_with_override(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    (repo / "psae_x/models/sale.py").write_text(OVERRIDE)
+    return repo, commit_all(repo, "an override reading an own field")
+
+
+def test_a_class_moved_to_another_model_still_touches_the_one_it_left(tmp_path):
+    repo, base = repo_with_override(tmp_path)
+    edit(repo, "psae_x/models/sale.py", '_inherit = "sale.order"', '_inherit = "res.partner"')
+    changes = classify(repo, base)
+    assert "psae_x/models/sale.py: action_confirm() override in SaleOrder" in changes.touched["sale.order"]
+
+
+def test_a_class_given_its_own_name_still_touches_the_model_it_extended(tmp_path):
+    repo, base = repo_with_override(tmp_path)
+    edit(repo, "psae_x/models/sale.py", '    _inherit = "sale.order"\n',
+         '    _name = "x.order"\n    _inherit = "sale.order"\n')
+    changes = classify(repo, base)
+    assert "psae_x/models/sale.py: action_confirm() override in SaleOrder" in changes.touched["sale.order"]
+
+
+def test_an_existing_own_field_used_by_client_code_touches_when_changed_or_removed(tmp_path):
+    repo, base = repo_with_override(tmp_path)
+    used = ["psae_x/models/sale.py: field x_disc used by other client code, in SaleOrder"]
+    edit(repo, "psae_x/models/sale.py", "default=0.0", "default=10.0")
+    assert classify(repo, base).touched == {"sale.order": used}
+    edit(repo, "psae_x/models/sale.py", "    x_disc = fields.Float(default=10.0)\n", "")
+    assert classify(repo, base).touched == {"sale.order": used}
+
+
+def test_a_compute_of_a_redefined_field_is_high_impact(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    def action_x(self):",
+         '    state = fields.Selection(compute="_x_state")\n\n    def _x_state(self):\n        pass\n\n'
+         "    def action_x(self):")
+    changes = classify(repo, base)
+    assert changes.blast == {"sale.order": [("psae_x/models/sale.py: _x_state() computes redefined field state "
+                                             "in SaleOrder")]}
+    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: field state redefined in SaleOrder"]}
+
+
+def test_an_own_helper_called_from_a_qweb_template_touches(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    (repo / "psae_x/views/report.xml").write_text(
+        '<odoo>\n    <template id="report_x" inherit_id="account.report_invoice_document">\n'
+        '        <xpath expr="//div" position="inside"><span t-out="o._x_amount(2)"/></xpath>\n'
+        '    </template>\n</odoo>\n')
+    edit(repo, "psae_x/models/sale.py", "    def action_x(self):",
+         "    def _x_amount(self, digits):\n        return 1\n\n    def action_x(self):")
+    base = commit_all(repo, "a helper used by a report")
+    edit(repo, "psae_x/models/sale.py", "        return 1", "        return 2")
+    changes = classify(repo, base)
+    assert changes.touched == {"sale.order": [("psae_x/models/sale.py: _x_amount() used by other client code, "
+                                               "in SaleOrder")]}

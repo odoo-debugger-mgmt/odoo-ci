@@ -42,7 +42,8 @@ def other_version(branch: str, version: str) -> str | None:
 def rule_of(reason: str) -> str:
     if reason.startswith(("changed in this branch", "client module depending", "newly in scope")):
         return "a"
-    for prefix, rule in (("checks every view", "d"), ("checks every model", "f"), ("browser test", "e")):
+    for prefix, rule in (("checks every view", "d"), ("checks every model", "f"),
+                         ("checks every settings model", "f"), ("browser test", "e")):
         if reason.startswith(prefix):
             return rule
     return "c" if "high-impact change" in reason else "b"

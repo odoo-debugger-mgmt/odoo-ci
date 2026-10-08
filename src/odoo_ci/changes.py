@@ -16,6 +16,7 @@ from .testspec import changed_modules, module_for_path
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 JS_IMPORT = re.compile(r"""(?:from|import)\s+["']@(\w+)/""")
+IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 BLAST_METHODS = {"create", "write", "unlink"}
 ASSET_SUFFIXES = {".js", ".scss", ".css", ".xml"}
 NOT_MODEL_CODE = {"tests", "migrations", "upgrades"}
@@ -134,11 +135,23 @@ def _blast_reasons(node: ast.ClassDef, lines: set[int]) -> list[str]:
 
 
 def _client_references(repo: Path, index: dict[str, ModuleInfo]) -> frozenset[str]:
-    """Every name the client modules' Python uses: attributes, names, identifier strings."""
+    """Every name the client modules use: in Python (attributes, names, identifier strings) and in
+    QWeb expressions (`t-*` attributes), which standard reports run when a client template extends them."""
     names: set[str] = set()
     for info in index.values():
         if not info.path.is_relative_to(repo):
             continue
+        for path in info.path.rglob("*.xml"):
+            if (NOT_MODEL_CODE | {"static"}) & set(path.relative_to(info.path).parts[:-1]):
+                continue
+            try:
+                root = ET.fromstring(path.read_bytes())
+            except ET.ParseError:
+                continue
+            for el in root.iter():
+                for attr, value in el.attrib.items():
+                    if attr.startswith("t-"):
+                        names.update(IDENTIFIER.findall(value))
         for path in info.path.rglob("*.py"):
             if NOT_MODEL_CODE & set(path.relative_to(info.path).parts[:-1]):
                 continue
@@ -190,26 +203,32 @@ def _decorators(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     return out
 
 
-def _computed_fields(node: ast.ClassDef) -> dict[str, list[tuple[str, bool]]]:
-    """compute method -> [(field, stored)] for the fields this class declares."""
-    out: dict[str, list[tuple[str, bool]]] = {}
+def _computed_fields(node: ast.ClassDef) -> dict[str, list[tuple[str, bool | None]]]:
+    """compute method -> [(field, store)] for the fields this class declares; store is None when
+    the declaration does not say (a redefined field keeps the store of its first definition)."""
+    out: dict[str, list[tuple[str, bool | None]]] = {}
     for stmt in node.body:
         name, call = _target(stmt), _field_call(getattr(stmt, "value", None))
         if name and call is not None:
             compute = _kw(call, "compute")
             if isinstance(compute, ast.Constant) and isinstance(compute.value, str):
-                out.setdefault(compute.value, []).append((name, _is_true(_kw(call, "store"))))
+                store = _kw(call, "store")
+                out.setdefault(compute.value, []).append(
+                    (name, store.value if isinstance(store, ast.Constant) and isinstance(store.value, bool)
+                     else None))
     return out
 
 
 def _classify_field(name: str, call: ast.Call, cls: str, module: str, model: str,
-                    ctx: ModelContext) -> tuple[str, str]:
+                    ctx: ModelContext, existed: bool) -> tuple[str, str]:
     if _is_true(_kw(call, "required")):
         return "blast", f"required field {name} in {cls}"
     if _is_true(_kw(call, "store")) and (_kw(call, "compute") is not None or _kw(call, "related") is not None):
         return "blast", f"stored computed field {name} in {cls}"
     if ctx.members.defined_elsewhere(model, name, module):
         return "touched", f"field {name} redefined in {cls}"
+    if existed and name in ctx.references:  # changed or removed under code that reads it
+        return "touched", f"field {name} used by other client code, in {cls}"
     default = _kw(call, "default")
     if default is not None and not isinstance(default, ast.Constant):
         return "touched", f"field {name} with a computed default in {cls}"
@@ -217,14 +236,17 @@ def _classify_field(name: str, call: ast.Call, cls: str, module: str, model: str
 
 
 def _classify_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, cls: str, module: str, model: str,
-                     ctx: ModelContext, computes: dict[str, list[tuple[str, bool]]]) -> tuple[str, str]:
+                     ctx: ModelContext, computes: dict[str, list[tuple[str, bool | None]]]) -> tuple[str, str]:
     name = fn.name
     if name in BLAST_METHODS:
         return "blast", f"{name}() override in {cls}"
     computed = computes.get(name, [])
-    stored = [f for f, is_stored in computed if is_stored]
+    stored = [f for f, store in computed if store is True]
     if stored:
         return "blast", f"{name}() computes stored field {', '.join(stored)} in {cls}"
+    redefined = [f for f, store in computed if store is None and ctx.members.defined_elsewhere(model, f, module)]
+    if redefined:  # possibly stored by its first definition
+        return "blast", f"{name}() computes redefined field {', '.join(redefined)} in {cls}"
     if name.startswith("_compute") and not computed:
         return "blast", f"{name}() override in {cls}"  # computes a field declared elsewhere
     if computed:
@@ -240,8 +262,9 @@ def _classify_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, cls: str, modul
 
 
 def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
-              ctx: ModelContext) -> list[tuple[str, str]]:
-    """(kind, reason) for each changed statement of a model class; kind is touched, blast or additive."""
+              ctx: ModelContext, existed: bool) -> list[tuple[str, str]]:
+    """(kind, reason) for each changed statement of a model class; kind is touched, blast or additive.
+    `existed`: the class is the one before the change (its changed statements were changed or removed)."""
     out: list[tuple[str, str]] = []
     computes = _computed_fields(node)
     for stmt in node.body:
@@ -253,7 +276,7 @@ def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
         name = _target(stmt)
         call = _field_call(getattr(stmt, "value", None))
         if name and call is not None:
-            out.append(_classify_field(name, call, node.name, module, model, ctx))
+            out.append(_classify_field(name, call, node.name, module, model, ctx, existed))
         elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
             out.append(("additive", f"docstring in {node.name}"))
         elif name in QUIET_ATTRS:
@@ -270,14 +293,21 @@ def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
 def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str | None,
             new: str | None, module: str | None = None, ctx: ModelContext | None = None) -> None:
     old_lines, new_lines = _changed_lines(repo, base_sha, path, old, new)
+    trees: dict[str, ast.Module | None] = {}
     for text, lines, side in ((old, old_lines, "before"), (new, new_lines, "after")):
-        if not text or not lines:
+        trees[side] = None
+        if not text:
             continue
         try:
-            tree = ast.parse(text)
+            trees[side] = ast.parse(text)
         except SyntaxError as e:
-            changes.notes.append(f"cannot parse {path} ({side} the change): {e.msg} (line {e.lineno}); "
-                                 "only its module's tests are selected")
+            if lines:
+                changes.notes.append(f"cannot parse {path} ({side} the change): {e.msg} (line {e.lineno}); "
+                                     "only its module's tests are selected")
+    if ctx is not None and trees["before"] is not None and trees["after"] is not None:
+        _retargeted(trees["before"], trees["after"], old_lines, new_lines)
+    for tree, lines, side in ((trees["before"], old_lines, "before"), (trees["after"], new_lines, "after")):
+        if tree is None or not lines:
             continue
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef) or not _overlaps(node, lines):
@@ -288,8 +318,21 @@ def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str |
                     for reason in _blast_reasons(node, lines):
                         changes.add("blast", model, f"{path}: {reason} in {node.name}")
                     continue
-                for kind, reason in _classify(node, lines, module or "", model, ctx):
+                for kind, reason in _classify(node, lines, module or "", model, ctx, side == "before"):
                     changes.add(kind, model, f"{path}: {reason}")
+
+
+def _retargeted(old_tree: ast.Module, new_tree: ast.Module, old_lines: set[int], new_lines: set[int]) -> None:
+    """A class whose models change (`_name`/`_inherit` edited) leaves its old models and joins new ones
+    with every statement: count the whole class as changed, on both sides."""
+    before = {n.name: n for n in ast.walk(old_tree) if isinstance(n, ast.ClassDef)}
+    after = {n.name: n for n in ast.walk(new_tree) if isinstance(n, ast.ClassDef)}
+    for name in before.keys() & after.keys():
+        old_cls, new_cls = before[name], after[name]
+        if model_names(old_cls) != model_names(new_cls):
+            for node, lines in ((old_cls, old_lines), (new_cls, new_lines)):
+                start, end = _span(node)
+                lines.update(range(start, end + 1))
 
 
 def _depends(text: str | None) -> set[str]:

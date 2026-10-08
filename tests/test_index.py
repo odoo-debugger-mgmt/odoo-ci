@@ -205,3 +205,11 @@ def test_a_cache_entry_without_declarations_is_rebuilt(tmp_path):
     loaded = load_index({"acme": info}, cache, cacheable=lambda i: True)["acme"]
     assert loaded.models == ("acme.thing", "sale.order") and len(loaded.decls) == 2
     assert load_index({"acme": info}, cache, cacheable=lambda i: True)["acme"] == loaded  # written back
+
+
+def test_annotated_field_declarations_are_members(tmp_path):
+    info = make_module(tmp_path, {"models/p.py": 'from odoo import fields, models\n\n\nclass Partner(models.Model):\n'
+                                                 '    _inherit = "res.partner"\n\n'
+                                                 '    country_id: ResCountry = fields.Many2one("res.country")\n',
+                                  "tests/__init__.py": ""})
+    assert index_module(info).decls == (ModelDecl("res.partner", ("country_id",), (), ()),)

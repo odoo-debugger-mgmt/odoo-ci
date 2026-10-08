@@ -37,7 +37,8 @@ meaning.
 - `selection` (fast runs only, else `null`): every selected test-tags spec with its reasons, the
   share of the scope's post_install test classes selected, and `additive`: per model, the changes
   no other module can reach (own fields and methods), which select no test of their own. Any
-  model change also selects the standard tests that check every model ("checks every model").
+  model change also selects the standard tests that check every model ("checks every model"), and a
+  `res.config.settings` change the one that executes every settings model ("checks every settings model").
 
 `odoo-ci run --json` without `--wait` prints `{"run_id": 12}`. `odoo-ci status --json` without an
 id prints `{"runs": [<run>, …]}` (newest first).

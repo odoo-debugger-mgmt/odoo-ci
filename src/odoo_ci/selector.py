@@ -20,6 +20,10 @@ MODEL_WIDE_TESTS: dict[str, tuple[str, ...]] = {
     "18.0": ("/base:TestModelDeprecations", "/base:TestEveryModel"),
     "19.0": ("/base:TestModelDeprecations", "/base:TestEveryModel"),
 }
+# post_install standard tests that exercise every field of one model (rule f), every version.
+MODEL_CHECKS: dict[str, tuple[str, str]] = {
+    "res.config.settings": ("/base:TestResConfigExecute", "checks every settings model"),
+}
 JS_SUITES_MODULE = "web"  # its browser tests run every installed module's JS unit tests
 
 
@@ -99,6 +103,10 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
         for spec in MODEL_WIDE_TESTS.get(version, ()):
             if spec.split(":")[0][1:] in in_scope:
                 add(spec, f"checks every model; changed: {changed_models[0]}{more}")
+    for model, (spec, what) in MODEL_CHECKS.items():
+        why = changes.touched.get(model) or changes.blast.get(model) or changes.additive.get(model)
+        if why and spec.split(":")[0][1:] in in_scope:
+            add(spec, f"{what}; changed: {why[0]}")
 
     # (e) assets: browser tests of web (JS suites), the client modules and patched modules
     if changes.assets:

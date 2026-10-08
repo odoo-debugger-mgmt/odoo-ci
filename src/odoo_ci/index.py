@@ -96,11 +96,14 @@ def class_members(node: ast.ClassDef) -> tuple[list[str], list[str]]:
     for stmt in node.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             methods.append(stmt.name)
-        elif (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
-              and isinstance(stmt.targets[0], ast.Name) and isinstance(stmt.value, ast.Call)
-              and isinstance(stmt.value.func, ast.Attribute)
-              and isinstance(stmt.value.func.value, ast.Name) and stmt.value.func.value.id == "fields"):
-            field_names.append(stmt.targets[0].id)
+        elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):  # 19.0 annotates: `x: Model = fields.X()`
+            target = stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 else (
+                stmt.target if isinstance(stmt, ast.AnnAssign) else None)
+            value = stmt.value
+            if (isinstance(target, ast.Name) and isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Attribute)
+                    and isinstance(value.func.value, ast.Name) and value.func.value.id == "fields"):
+                field_names.append(target.id)
     return field_names, methods
 
 

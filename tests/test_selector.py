@@ -122,3 +122,10 @@ def test_model_wide_checks_follow_the_version_and_touched_models_are_not_listed_
     assert "/base:TestModelDeprecations" in sel.specs and "/base:TestEveryModel" not in sel.specs
     assert sel.reasons["/base:TestModelDeprecations"] == ["checks every model; changed: res.partner (+1 more)"]
     assert sel.additive == {"res.partner": ["psae_a/models/partner.py: own method _x() in Partner"]}
+
+
+def test_a_settings_change_selects_the_check_that_executes_every_settings_model():
+    sel = select(ChangeSet(modules=["psae_a"], additive={
+        "res.config.settings": ["psae_a/models/settings.py: own field x in ResConfigSettings"]}))
+    assert sel.reasons["/base:TestResConfigExecute"] == [
+        "checks every settings model; changed: psae_a/models/settings.py: own field x in ResConfigSettings"]

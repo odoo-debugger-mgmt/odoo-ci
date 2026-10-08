@@ -17,7 +17,9 @@ Scratch outputs: `~/Dev/odoo-ci-phase3/classify-*.{txt,tsv,log}`.
 | sharjah#116 | `/hr_appraisal:TestHrAppraisalRequestUi` | HIT | 138 → 140 /778 | 17.7% → 18.0% |
 | alan#44 | install failure | not replayed: it fails at scope resolution, before selection, which this plan does not touch | — | — |
 
-**Hit rate: 5/5**, unchanged. The `additive:` lines the script printed:
+**Hit rate: 5/5**, unchanged. After the final review's fixes (see the last section) the hit rate and
+the class counts are the same; only sharjah#115's `additive:` line goes (its changed field is read
+by client code). The `additive:` lines the script printed before those fixes:
 - aimshee#28: `account.move.line` (`_inherit` + 1 more), `res.company` (`_inherit` + 2 more).
 - sharjah#115: `hr.employee.update` (own field `certificate`).
 - sharjah#116: none.
@@ -34,23 +36,24 @@ classes come from an `@api.constrains` method (the ORM runs it on every company 
 analysis with today's selector, so it includes rule (f). Check: on every PR, before = the
 2026-10-08 run's selection + the PR's rule (f) classes.
 
-| repo | | 2026-10-08 (no rule f) | before (Phase 3 + f) | after |
-|---|---|---|---|---|
-| aimshee (20) | median coverage | 4.2% | 4.7% | 4.4% |
-| | PRs > 30% | 8 | 8 | 7 |
-| | PRs > 20% | 8 | 8 | 8 |
-| | PRs < 5% | 10 | 10 | 10 |
-| | classes selected | 2110 | 2142 | 1956 |
-| | per rule a / b / c / d / e / f | 111 / 1867 / 119 / 13 / 0 / – | | 111 / 1715 / 84 / 14 / 0 / 32 |
-| sharjah (32) | median coverage | 7.5% | 7.8% | 6.8% |
-| | PRs > 30% | 1 | 1 | 1 |
-| | PRs > 20% | 3 | 4 | 2 |
-| | PRs < 5% | 10 | 10 | 11 |
-| | classes selected | 2296 | 2358 | 1995 |
-| | per rule a / b / c / d / e / f | 78 / 1999 / 169 / 25 / 25 / – | | 78 / 1633 / 171 / 25 / 26 / 62 |
+| repo | | 2026-10-08 (no rule f) | before (Phase 3 + f) | after (plan) | after (+ review fixes) |
+|---|---|---|---|---|---|
+| aimshee (20) | median coverage | 4.2% | 4.7% | 4.4% | 4.4% |
+| | PRs > 30% | 8 | 8 | 7 | 7 |
+| | PRs > 20% | 8 | 8 | 8 | 8 |
+| | PRs < 5% | 10 | 10 | 10 | 10 |
+| | classes selected | 2110 | 2142 | 1956 | 2040 |
+| | per rule a / b / c / d / e / f | 111 / 1867 / 119 / 13 / 0 / – | | 111 / 1715 / 84 / 14 / 0 / 32 | 111 / 1805 / 79 / 13 / 0 / 32 |
+| sharjah (32) | median coverage | 7.5% | 7.8% | 6.8% | 6.8% |
+| | PRs > 30% | 1 | 1 | 1 | 1 |
+| | PRs > 20% | 3 | 4 | 2 | 2 |
+| | PRs < 5% | 10 | 10 | 11 | 11 |
+| | classes selected | 2296 | 2358 | 1995 | 2037 |
+| | per rule a / b / c / d / e / f | 78 / 1999 / 169 / 25 / 25 / – | | 78 / 1633 / 171 / 25 / 26 / 62 | 78 / 1687 / 159 / 25 / 26 / 62 |
 
-Classes are counted by each spec's first reason. Rule (b)'s share drops from 88.5% to 87.7%
-(aimshee) and from 87.1% to 81.9% (sharjah). Biggest drops: sharjah #77 156 → 63, aimshee #6
+Classes are counted by each spec's first reason. With the plan's rules, rule (b)'s share drops from
+88.5% to 87.7% (aimshee) and from 87.1% to 81.9% (sharjah); with the review fixes, to 88.5% and
+82.8%. Net, against "before": aimshee −5% of selected classes, sharjah −14%. Biggest drops: sharjah #77 156 → 63, aimshee #6
 265 → 181, sharjah #86 154 → 84, #64 73 → 19, #73 132 → 80, #52 92 → 42. One PR grows:
 sharjah #66 83 → 96, because new stored computed fields on `hr.employee`, `hr.attendance` and
 `planning.slot` are now high-impact (rule c).
@@ -79,7 +82,7 @@ Diffs read for the five biggest drops (plus aimshee #1 and #21):
   **Looks wrong for one standard test:** `base:TestReports.test_reports` renders every generic
   QWeb report, client reports included, for up to 10 records, so it runs these helpers. Phase 3
   did not select it either (`base` does not extend `account.move`), so this is a gap, not a
-  regression.
+  regression. (After the review both helpers count as used: QWeb expressions are references.)
 - **sharjah #77** (−93): own fields on standard models, own helpers of `hr.effective.attendance`
   that the PR removes (`_get_calendar_work_hours()`, …; nothing at the head references them), and
   `hr.attendance._cron_auto_check_out_planning_employees()`, called only from an `ir.cron` record
@@ -99,6 +102,23 @@ Diffs read for the five biggest drops (plus aimshee #1 and #21):
 No `_inherits` delegation, server action or `t-call` of a model method other than the reports
 above showed up in these diffs.
 
+## After the final review (2026-10-08)
+The whole-branch review found false-negative paths the plan's classification opened; the fixes
+(each with a failing test first):
+- a class whose `_name`/`_inherit` changes counts as changed in full, for its old and new models;
+- an existing own field that is changed or removed while client code reads it touches its model;
+- names in client QWeb `t-*` expressions count as "used by other client code" (a helper called from
+  an inherited standard report template runs in standard report tests);
+- a compute of a redefined field whose declaration does not say `store` is high-impact (the field
+  may be stored by its first definition);
+- Odoo 19's annotated field declarations (`x: Model = fields.X(...)`) are indexed;
+- any `res.config.settings` change selects `base:TestResConfigExecute` (Finding 2).
+
+Their cost on the 52 PRs: two PRs grow. aimshee #6 goes back to 265 classes: its two helpers are
+called from the client's own QWeb reports, which the QWeb rule cannot tell from inherited standard
+ones. sharjah #77 goes from 63 to 105: `hr.employee.effective_planning_slot_ids` and three other
+existing own fields change while client code reads them.
+
 ## Findings
 1. **Classification shrinks rule (b) by 8% (aimshee) and 18% (sharjah), not by most of it.** The
    premise, that rule (b) is mostly additive changes, holds for sharjah's biggest PRs but not
@@ -106,15 +126,16 @@ above showed up in these diffs.
    "touches" its model, and `account.move` alone has ~170 classes. The next lever is the view
    rule. A view extension can break standard tests that open the model's form (`Form(...)`), so
    narrow it to those classes rather than every class mentioning the model.
-2. **Own fields on `res.config.settings` are not reachable only by the client.**
+2. **(Fixed after the review.) Own fields on `res.config.settings` are not reachable only by the client.**
    `base:TestResConfigExecute` creates and `execute()`s every settings model, which processes every
    field generically (`config_parameter`, `group_*`, `module_*`, related). Phase 3's rule (b)
    selected it (it mentions `res.config.settings`, which `base` defines). In all 52 PRs the same
    PR also changed a settings view, so it stayed selected; a PR adding only a settings field would
    now lose it.
-3. **Helpers called only from QWeb reports are additive**, but `base:TestReports` renders every
-   generic report (aimshee #6). It was not selected before either; it is the natural next
-   member of a rule (f)-like list for report and template changes.
+3. **Helpers called only from QWeb reports were additive** (aimshee #6). After the review, names in
+   client QWeb expressions count as used, so they touch their model again. `base:TestReports`,
+   which renders every generic report, client reports included, is still never selected: it was
+   not in Phase 3 either, and selecting it for report changes is in the backlog.
 4. **The "class header" fallback fires on whitespace.** A changed line inside a class that
    belongs to no statement (a blank line with trailing spaces, a comment) touches the model.
    aimshee #5: three whitespace-only lines in `ProductProduct` select 36 `product.product`
