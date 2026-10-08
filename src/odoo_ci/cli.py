@@ -245,6 +245,13 @@ def explain(run_id: int, as_json: bool = _json_option()):
             typer.echo(f"  {spec}")
             for reason in selection["reasons"].get(spec, []):
                 typer.echo(f"      ← {reason}")
+        additive = selection.get("additive") or {}
+        if additive:
+            typer.echo("  not selected: changes no other module can reach")
+            for model, reasons in additive.items():
+                typer.echo(f"  {model}")
+                for reason in reasons:
+                    typer.echo(f"      ← {reason}")
 
     _emit(data, as_json, human)
 

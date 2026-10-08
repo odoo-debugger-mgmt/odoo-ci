@@ -27,8 +27,6 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - Rule (d)'s view-wide test list is hard-coded per version (`selector.VIEW_WIDE_TESTS`); derive it from the index (tests that iterate `ir.ui.view`).
 - Cross-module test base classes: tags and model mentions inherited from a base class in another module are not followed.
 - Inherited views given only by `inherit_id` (no `model` field) count as view changes (rule d) but touch no model; resolve the parent view's model from the index.
-- Rule (b) is 87–88% of every selection (phase3.md, "Wider replay"): any changed line in a model class "touches" the model. Classify the change instead: new fields without required/stored-compute/callable default and new methods that override nothing are additive (no rule b); overrides of existing methods/fields keep rule b; `_compute*` is high-impact only for stored fields. Needs method/field names per model in the index.
-- Model-wide standard checks, like rule (d) for views: `/base:TestModelDeprecations` (`name_get`, `_sql`, …) and `/base:TestEveryModel` scan every installed model; select them for any Python model change.
 - A `basecheck` run's summary prints `failures: N unlabelled`; basecheck results are never labelled, so hide the line for that mode.
 - venv check beyond the three runbot packages: `venv-18.0` lacks `rl-renderPM` (one extra `base` barcode failure).
 - Preemption races (executor): an interactive run queued between `next_queued()` and setting `_current` does not preempt; a background run that finishes just as it is preempted is requeued anyway and its labels wait for the duplicate; `ensure_baseline` from the executor and fetcher threads can queue two baselines (check-then-insert).

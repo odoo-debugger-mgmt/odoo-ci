@@ -43,3 +43,8 @@ def test_contract_says_labels_lists_only_nonzero_counts():
     contract = (ROOT / "docs" / "cli-json.md").read_text()
     assert '"unlabelled": 0' not in contract
     assert "only the labels that have failures" in contract
+
+
+def test_contract_documents_additive_changes():
+    contract = (ROOT / "docs" / "cli-json.md").read_text()
+    assert '"additive"' in contract and "checks every model" in contract

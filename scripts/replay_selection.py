@@ -13,7 +13,7 @@ from pathlib import Path
 from odoo_ci.changes import analyse_changes
 from odoo_ci.errors import OdooCiError
 from odoo_ci.gitutil import changed_paths, merge_base
-from odoo_ci.index import load_index
+from odoo_ci.index import load_index, model_members, orm_members
 from odoo_ci.manifest import scan_addons
 from odoo_ci.scope import client_modules, compute_scope
 from odoo_ci.selector import select_tests
@@ -41,13 +41,16 @@ def main() -> int:
     seconds = time.time() - started
     known = {model for entry in tests.values() for model in entry.models}
     base = merge_base(args.repo, "HEAD", args.base)
-    changes = analyse_changes(args.repo, base, changed_paths(args.repo, base), index, known)
+    members = model_members(tests, orm_members(args.odoo))
+    changes = analyse_changes(args.repo, base, changed_paths(args.repo, base), index, known, members=members)
     selection = select_tests(changes, tests, scope, roots, index, args.version)
 
     print(f"scope {len(scope)} modules, indexed in {seconds:.1f} s; selected {len(selection.specs)} specs, "
           f"{selection.selected_classes}/{selection.total_classes} classes ({selection.coverage:.1%})")
     for note in changes.notes:
         print(f"note: {note}")
+    for model, why in selection.additive.items():
+        print(f"additive: {model} <- {why[0]}{f' (+{len(why) - 1} more)' if len(why) > 1 else ''}")
     for spec in selection.specs:
         print(f"  {spec}  <- {selection.reasons[spec][0]}")
     for wanted in args.expect:

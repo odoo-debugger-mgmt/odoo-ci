@@ -109,6 +109,7 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
      view → `base`'s all-view tests; a changed JS/SCSS/asset file → the `web` JS suites
      (the last two from the Step 0 replay: they took the hit rate from 3/5 to 5/5).
    - As built (Phase 3): rule (b) selects the test classes that mention the model, within modules defining/extending it, not whole modules (Step 0: whole modules explode on common models such as res.company).
+   - As built (2026-10): a changed statement of a model class counts for rule (b) only when another module, a mixin or the ORM declares the same name, or when the ORM runs it (`@api.constrains/onchange/ondelete`, computes, computed defaults); create/write/unlink, stored computes and required fields are high-impact (c). Own fields and methods no other client code calls are *additive*: listed in `explain`, no class selected. A compute counts as high-impact only for a stored field. Rule (f): any model change selects `base`'s every-model checks (`TestModelDeprecations`, `TestEveryModel`). Measured in `docs/measurements/selection-classify.md`.
    - *Traced map (when available):* tests whose recorded trace hit a changed function,
      touched model or rendered view; new code with no history falls back to static rules.
      Union of both.

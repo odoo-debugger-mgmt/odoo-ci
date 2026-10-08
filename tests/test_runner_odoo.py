@@ -276,3 +276,21 @@ def test_basecheck_reruns_failures_on_the_base_branch(stack):
 
     assert outcomes(stack, run["id"]) == {("TestFixtureOutcomes", "test_fail"): "fail",
                                           ("TestFixtureOutcomes", "test_pass"): "pass"}
+
+
+def test_fast_run_treats_own_additions_as_additive_and_runs_the_model_wide_checks(stack):
+    extra = stack.repo / "odooci_fixture_two" / "partner_x.py"  # not imported: seen by static analysis only
+    extra.write_text('from odoo import fields, models\n\n\nclass Partner(models.Model):\n'
+                     '    _inherit = "res.partner"\n\n    x_note = fields.Char()\n\n'
+                     '    def _x_label(self):\n        return self.x_note\n')
+    try:
+        run = start(stack, "fast")
+    finally:
+        extra.unlink()
+
+    assert run["status"] == "passed", run["error"]
+    additive = run["selection"]["additive"]["res.partner"]
+    assert "odooci_fixture_two/partner_x.py: own field x_note in Partner" in additive
+    assert "odooci_fixture_two/partner_x.py: own method _x_label() in Partner" in additive
+    assert "/base:TestModelDeprecations" in run["tags_spec"]
+    assert not any(r.startswith("uses ") for rs in run["selection"]["reasons"].values() for r in rs)

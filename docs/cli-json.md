@@ -17,7 +17,8 @@ meaning.
   "counts": {"pass": 40, "fail": 1, "error": 1, "skip": 2},
   "labels": {"new": 1, "baseline": 88},
   "selection": {"specs": ["/psae_x", "/sale:TestSale"], "reasons": {"/sale:TestSale": ["uses sale.order, changed in psae_x/models/sale.py: class SaleOrder"]},
-                "selected_classes": 14, "total_classes": 1830, "coverage": 0.008},
+                "selected_classes": 14, "total_classes": 1830, "coverage": 0.008,
+                "additive": {"res.partner": ["psae_x/models/partner.py: own method _x_label() in Partner"]}},
   "warnings": ["submodule psae-internal is not initialized …"],
   "error": null, "created_at": 1790000000.0, "started_at": 1790000001.0, "finished_at": 1790000100.0
 }
@@ -33,8 +34,10 @@ meaning.
   (`{}` when nothing failed). `new`: does not fail on the base branch —
   yours. `baseline`: also fails on the base branch with the same sources — not yours.
   `unlabelled`: no baseline yet; a `basecheck` run is labelling them.
-- `selection` (fast runs only, else `null`): every selected test-tags spec with its reasons, and
-  the share of the scope's post_install test classes selected.
+- `selection` (fast runs only, else `null`): every selected test-tags spec with its reasons, the
+  share of the scope's post_install test classes selected, and `additive`: per model, the changes
+  no other module can reach (own fields and methods), which select no test of their own. Any
+  model change also selects the standard tests that check every model ("checks every model").
 
 `odoo-ci run --json` without `--wait` prints `{"run_id": 12}`. `odoo-ci status --json` without an
 id prints `{"runs": [<run>, …]}` (newest first).

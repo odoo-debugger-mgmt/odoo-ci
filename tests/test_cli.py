@@ -202,3 +202,12 @@ def test_run_failed_takes_the_latest_run_of_the_working_tree_not_a_base_branch_r
     result = runner.invoke(cli.app, ["run", "--failed", "--repo", str(tmp_path), "--json"])
     assert result.exit_code == 0, result.output
     assert fake.calls[-1][2]["json"]["from_run"] == 7
+
+
+def test_explain_lists_changes_that_select_nothing(monkeypatch):
+    selection = {**SELECTION, "additive": {"res.partner": ["psae_a/models/p.py: own field x in Partner"]}}
+    run = run_obj(mode="fast", selection=selection, tags_spec="/psae_a")
+    monkeypatch.setattr(cli, "_client", lambda: FakeClient({("GET", "/runs/7"): run}))
+    result = runner.invoke(cli.app, ["explain", "7"])
+    assert result.exit_code == 0, result.output
+    assert "not selected" in result.output and "own field x in Partner" in result.output

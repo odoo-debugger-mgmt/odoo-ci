@@ -13,7 +13,7 @@ from .changes import analyse_changes
 from .config import Config
 from .errors import OdooCiError, RunCancelled, RunError, ScopeError
 from .gitutil import changed_paths, content_key, is_dirty, merge_base, rev_parse
-from .index import index_cache_dir, load_index
+from .index import index_cache_dir, load_index, model_members, orm_members
 from .manifest import ModuleInfo, scan_addons
 from .odoo_cmd import OdooEnv, build_odoo_env, odoo_args
 from .pgdb import PgAdmin
@@ -229,7 +229,8 @@ class Runner:
         tests = load_index(modules, index_cache_dir(self.cfg.data_dir, project.version, snapshot.shas()),
                            cacheable=lambda info: not info.path.is_relative_to(tree))
         known = {model for entry in tests.values() for model in entry.models}
-        changes = analyse_changes(tree, base, changed_paths(tree, base), index, known)
+        members = model_members(tests, orm_members(snapshot.odoo_src))
+        changes = analyse_changes(tree, base, changed_paths(tree, base), index, known, members=members)
         selection = select_tests(changes, tests, scope, roots, index, project.version,
                                  base_scope=base_scope)
         self.store.update_run(run_id, selection=selection.to_json())
