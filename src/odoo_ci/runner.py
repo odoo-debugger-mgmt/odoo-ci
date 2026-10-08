@@ -156,7 +156,8 @@ class Runner:
         available = installed | set(to_install)
 
         if mode == "fast":
-            specs = self._select(run_id, project, snapshot, root, base, scope, roots, index, available)
+            specs = self._select(run_id, project, snapshot, root, base, scope, roots, index, available,
+                                 base_scope)
         else:
             specs = self._specs(run_id, mode, args, available=available, roots=roots,
                                 changed=changed, index=index)
@@ -222,14 +223,15 @@ class Runner:
 
     def _select(self, run_id: int, project: Project, snapshot: Snapshot, tree: Path, base: str,
                 scope: list[str], roots: list[str], index: dict[str, ModuleInfo],
-                available: set[str]) -> list[str]:
+                available: set[str], base_scope: list[str]) -> list[str]:
         """Fast mode: the tests the change can affect (spec §5), each with its reasons."""
         modules = {m: index[m] for m in scope if m in index}
         tests = load_index(modules, index_cache_dir(self.cfg.data_dir, project.version, snapshot.shas()),
                            cacheable=lambda info: not info.path.is_relative_to(tree))
         known = {model for entry in tests.values() for model in entry.models}
         changes = analyse_changes(tree, base, changed_paths(tree, base), index, known)
-        selection = select_tests(changes, tests, scope, roots, index, project.version)
+        selection = select_tests(changes, tests, scope, roots, index, project.version,
+                                 base_scope=base_scope)
         self.store.update_run(run_id, selection=selection.to_json())
         for note in changes.notes:
             self.store.add_warning(run_id, note)

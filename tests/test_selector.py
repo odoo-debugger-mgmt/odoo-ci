@@ -87,3 +87,15 @@ def test_new_dependency_runs_whole_and_absorbs_class_specs_with_coverage():
 def test_nothing_changed_selects_nothing():
     sel = select(ChangeSet())
     assert sel.specs == [] and sel.coverage == 0.0
+
+
+def test_an_added_dependency_already_in_scope_before_the_change_is_not_run_whole():
+    changes = ChangeSet(modules=["psae_a"],
+                        added_deps={"sale": ["psae_a/__manifest__.py now depends on sale"],
+                                    "stock": ["psae_a/__manifest__.py now depends on stock"]})
+    base_scope = [m for m in SCOPE if m != "stock"]  # sale was already there, stock is new
+
+    sel = select_tests(changes, TESTS, SCOPE, ROOTS, INDEX, "18.0", base_scope=base_scope)
+
+    assert "/sale" not in sel.specs
+    assert sel.reasons["/stock"] == ["newly in scope: psae_a/__manifest__.py now depends on stock"]

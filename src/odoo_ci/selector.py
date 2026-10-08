@@ -33,8 +33,11 @@ class Selection:
 
 
 def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[str],
-                 roots: list[str], index: dict[str, ModuleInfo], version: str) -> Selection:
+                 roots: list[str], index: dict[str, ModuleInfo], version: str,
+                 base_scope: list[str] | None = None) -> Selection:
+    """`base_scope`: the scope before the change; without it every added dependency counts as new."""
     in_scope = set(scope)
+    before = set(base_scope) if base_scope is not None else set()
     reasons: dict[str, list[str]] = {}
 
     def add(spec: str, reason: str) -> None:
@@ -53,7 +56,7 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
     for module in sorted((dependents(changed, roots, index) & in_scope) - changed):
         add(f"/{module}", "client module depending on a changed module")
     for module, why in sorted(changes.added_deps.items()):
-        if module in in_scope:
+        if module in in_scope and module not in before:
             add(f"/{module}", f"newly in scope: {why[0]}")
     whole = {spec[1:] for spec in reasons}
     others = sorted(in_scope - whole)
