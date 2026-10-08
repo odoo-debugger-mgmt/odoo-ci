@@ -190,3 +190,55 @@ def test_a_minimal_run_renders():
     assert squash(render(ui.render_run, minimal, [], now=NOW))[0] == "✓ run 7 passed · changed"
     assert render(ui.render_runs, [minimal], now=NOW)
     assert ui.progress_text({"id": 7, "status": "running", "mode": "fast"}) == "running"
+
+
+def test_failures_are_grouped_yours_first_and_baseline_collapsed():
+    unlabelled = {**FAIL_NEW, "id": 347, "klass": "TestNew2", "label": None}
+    lines = squash(render(ui.render_failures, [FAIL_BASE, unlabelled, FAIL_NEW], run_id=42,
+                          show_baseline=False))
+    assert lines == [
+        "yours (new) 1",
+        "✗ 345 psae_x:TestFoo.test_bar 1.0s AssertionError: 1 != 2",
+        "not labelled yet 1",
+        "✗ 347 psae_x:TestNew2.test_bar 1.0s AssertionError: 1 != 2",
+        "not yours (baseline: also failing on the base branch) 1 · odoo-ci failures 42 --label baseline",
+        "next: odoo-ci failure 345",
+    ]
+    shown = squash(render(ui.render_failures, [FAIL_BASE], run_id=42, show_baseline=True))
+    assert "✗ 346 psae_x:TestOld.test_bar 1.0s old" in shown
+    assert render(ui.render_failures, [], run_id=42, show_baseline=False) == "no failures in run 42\n"
+
+
+def test_results_table_has_one_line_per_result():
+    passed = {**FAIL_NEW, "id": 344, "status": "pass", "message": None, "label": None}
+    lines = render(ui.render_results, [passed, FAIL_NEW]).splitlines()
+    assert lines[0].split() == ["344", "pass", "-", "psae_x:TestFoo.test_bar", "1.0s"]
+    assert lines[1].split() == ["345", "fail", "new", "psae_x:TestFoo.test_bar", "1.0s",
+                                "AssertionError:", "1", "!=", "2"]
+    assert render(ui.render_results, []) == "no results\n"
+
+
+def test_one_failure_says_whose_it_is_and_how_to_rerun_it():
+    detail = {**FAIL_NEW, "worker": 0, "logfile": "/w.log", "log_tail": "LOG LINE",
+              "screenshots": ["/s.png"],
+              "traceback": 'Traceback (most recent call last):\n'
+                           '  File "/repo/psae_x/tests/t.py", line 3, in test_bar\n'
+                           '  File "/odoo/odoo/tests/common.py", line 9, in x\n'
+                           'AssertionError: 1 != 2'}
+    out = render(ui.render_failure, detail, root="/repo")
+    lines = out.splitlines()
+    assert lines[0] == "✗ fail  psae_x:TestFoo.test_bar  (result 345, run 42, worker 0, 1.0s)"
+    assert lines[1] == "  yours: does not fail on the base branch"
+    for text in ('  File "/repo/psae_x/tests/t.py", line 3, in test_bar', "--- log tail (/w.log) ---",
+                 "LOG LINE", "screenshot: /s.png"):
+        assert text in out
+    assert lines[-1] == "rerun just this: odoo-ci run --tags /psae_x:TestFoo.test_bar"
+    assert ui.frame_style('  File "/repo/psae_x/t.py", line 1', "/repo") == "bold"
+    assert ui.frame_style('  File "/odoo/odoo/x.py", line 1', "/repo") == "dim"
+    assert ui.frame_style("AssertionError", "/repo") == ""
+
+    log = {**detail, "test_id": "log:odoo.addons.psae_x", "label": None, "traceback": None}
+    log_out = render(ui.render_failure, log, root=None)
+    assert "error logged outside an assertion" in log_out
+    assert "not labelled yet: being checked against the base branch" in log_out
+    assert "rerun just this" not in log_out

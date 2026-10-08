@@ -7,6 +7,7 @@ messages that contain [brackets] print as they are.
 from __future__ import annotations
 
 import os
+import re
 import sys
 
 from rich.console import Console
@@ -302,3 +303,82 @@ def render_runs(con: Console, runs: list[dict], *, now: float) -> None:
             f"  {run['id']:>5}  {ago(run.get('created_at'), now):<11}  {run['mode']:<9}  ",
             (f"{status:<9}", STYLE.get(status, "")),
             f"  {duration(took) if took is not None else '-':<7}  {run_result(run)}"))
+
+
+LABEL_GROUPS = (("new", "yours (new)"), (None, "not labelled yet"),
+                ("baseline", "not yours (baseline: also failing on the base branch)"))
+LABEL_MEANING = {"new": "yours: does not fail on the base branch",
+                 "baseline": "not yours: also fails on the base branch with the same sources",
+                 None: "not labelled yet: being checked against the base branch"}
+FRAME = re.compile(r'^\s*File "([^"]+)"')
+
+
+def render_failures(con: Console, results: list[dict], *, run_id: int, show_baseline: bool) -> None:
+    """Failures grouped yours / not labelled yet / not yours; baseline collapsed unless asked."""
+    if not results:
+        con.print(f"no failures in run {run_id}")
+        return
+    shown: list[dict] = []
+    for label, title in LABEL_GROUPS:
+        group = sorted((r for r in results if r.get("label") == label), key=test_name)
+        if not group:
+            continue
+        if label == "baseline" and not show_baseline:
+            con.print(f"{title} {len(group)} {DOT} odoo-ci failures {run_id} --label baseline")
+            continue
+        con.print(Text(f"{title} {len(group)}", style="bold red" if label == "new" else "bold"))
+        for r in group:
+            con.print(failure_line(r, indent=2, with_duration=True))
+        shown += group
+    if shown:
+        con.print(Text(f"next: odoo-ci failure {shown[0]['id']}", style="bold"))
+
+
+def render_results(con: Console, results: list[dict]) -> None:
+    if not results:
+        con.print("no results")
+        return
+    for r in results:
+        took = duration(r["duration"]) if r.get("duration") is not None else "-"
+        con.print(Text.assemble(f"{r['id']:>7}  ", (f"{r['status']:<5}", RESULT_STYLE.get(r["status"], "")),
+                                f"  {r.get('label') or '-':<9}  ", test_name(r),
+                                f"  {took}  {first_line(r.get('message'))}"))
+
+
+def frame_style(line: str, root: str | None) -> str:
+    """Traceback frames in the client repo stand out; Odoo and library frames are dimmed."""
+    match = FRAME.match(line)
+    if not match:
+        return ""
+    if root and match[1].startswith(root.rstrip("/") + "/"):
+        return "bold"
+    return "dim"
+
+
+def render_failure(con: Console, r: dict, *, root: str | None) -> None:
+    failed = r["status"] in ("fail", "error")
+    extra = "".join(f", {part}" for part in (
+        f"worker {r['worker']}" if r.get("worker") is not None else "",
+        duration(r["duration"]) if r.get("duration") is not None else "") if part)
+    con.print(Text.assemble((f"{FAIL if failed else DOT} {r['status']}", RESULT_STYLE.get(r["status"], "")),
+                            "  ", (test_name(r), "bold"), f"  (result {r['id']}, run {r['run_id']}{extra})"))
+    if failed:
+        con.print(f"  {LABEL_MEANING.get(r.get('label'), LABEL_MEANING[None])}")
+    if kind_text(r):
+        con.print(f"  {kind_text(r)}")
+    if r.get("message"):
+        con.print()
+        con.print(Text(r["message"]))
+    if r.get("traceback"):
+        con.print()
+        for line in r["traceback"].splitlines():
+            con.print(Text(line, style=frame_style(line, root)))
+    if r.get("log_tail"):
+        con.print()
+        con.print(Text(f"--- log tail ({r.get('logfile')}) ---", style="dim"))
+        con.print(Text(r["log_tail"]))
+    for shot in r.get("screenshots") or []:
+        con.print(f"screenshot: {shot}")
+    if r.get("klass") and r.get("method") and not kind_text(r):
+        con.print(Text(f"rerun just this: odoo-ci run --tags /{r['module']}:{r['klass']}.{r['method']}",
+                       style="bold"))
