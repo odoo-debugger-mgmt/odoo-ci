@@ -31,6 +31,9 @@ class FakeClient:
     def healthy(self):
         return True
 
+    def stale_daemon(self):
+        return False
+
     def wait(self, run_id, timeout, on_change=None):
         if self.wait_error:
             raise self.wait_error
@@ -293,3 +296,25 @@ def test_failures_all_lists_baseline_failures_one_by_one(fake):
     collapsed = runner.invoke(cli.app, ["failures", "8"])
     assert "m:C.test_x" not in collapsed.output and "--label baseline" in collapsed.output
     assert "m:C.test_x" in runner.invoke(cli.app, ["failures", "8", "--all"]).output
+
+
+def test_errors_say_what_to_do(fake):
+    fake.responses[("POST", "/runs")] = DaemonError("Odoo 15.0 is not configured",
+                                                    hint='add [versions."15.0"] to your config')
+    result = runner.invoke(cli.app, ["run"])
+    assert result.exit_code == 2
+    assert "odoo-ci: Odoo 15.0 is not configured" in result.output
+    assert '  fix: add [versions."15.0"] to your config' in result.output
+
+
+def test_failed_without_history_says_how_to_start(fake, tmp_path):
+    fake.responses[("GET", "/runs")] = {"runs": []}
+    result = runner.invoke(cli.app, ["run", "--failed", "--repo", str(tmp_path)])
+    assert result.exit_code == 2 and "fix: start one with `odoo-ci run`" in result.output
+
+
+def test_a_daemon_older_than_the_code_is_reported(fake, monkeypatch, tmp_path):
+    monkeypatch.setattr(fake, "stale_daemon", lambda: True, raising=False)
+    result = runner.invoke(cli.app, ["run", "--repo", str(tmp_path), "--json"])
+    assert result.exit_code == 0
+    assert "the daemon runs older odoo-ci code" in result.output and "odoo-ci daemon stop" in result.output

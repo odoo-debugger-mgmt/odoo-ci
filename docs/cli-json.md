@@ -1,7 +1,7 @@
 # odoo-ci JSON contract
 
 Every command accepts `--json` and prints one JSON object on stdout. Errors print
-`odoo-ci: <message>` on stderr and exit 2. Fields may be added; existing fields keep their
+`odoo-ci: <message>` on stderr, followed by `  fix: <what to do>` when odoo-ci knows, and exit 2. Fields may be added; existing fields keep their
 meaning.
 
 ## Run (`odoo-ci status N --json`, `odoo-ci run --wait --json`)

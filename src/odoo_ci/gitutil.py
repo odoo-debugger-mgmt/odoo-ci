@@ -24,7 +24,8 @@ def repo_root(path: Path) -> Path:
     try:
         return Path(git(path, "rev-parse", "--show-toplevel"))
     except GitError as e:
-        raise GitError(f"{path} is not inside a git repository") from e
+        raise GitError(f"{path} is not inside a git repository",
+                       hint="run odoo-ci inside a client repo, or pass --repo PATH") from e
 
 
 def rev_parse(repo: Path, ref: str) -> str | None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import httpx
 
@@ -20,6 +21,11 @@ class WaitTimeout(Exception):
     def __init__(self, run: dict):
         super().__init__(f"run {run['id']} still {run['status']}")
         self.run = run
+
+
+def code_mtime() -> float:
+    """When odoo-ci's own code last changed (installed or edited)."""
+    return max(p.stat().st_mtime for p in Path(__file__).parent.rglob("*.py"))
 
 
 class DaemonClient:
@@ -47,21 +53,32 @@ class DaemonClient:
             if self.healthy():
                 return
             time.sleep(0.3)
-        raise DaemonError(f"the odoo-ci daemon did not start; see {log}")
+        raise DaemonError("the odoo-ci daemon did not start", hint=f"read its log: {log}")
 
     def call(self, method: str, path: str, **kwargs) -> dict:
         self.ensure_running()
         try:
             response = self.http.request(method, path, **kwargs)
         except httpx.HTTPError as e:
-            raise DaemonError(f"cannot reach the odoo-ci daemon: {e}") from e
+            raise DaemonError(f"cannot reach the odoo-ci daemon: {e}",
+                              hint=f"check it with `odoo-ci daemon status`; its log: "
+                                   f"{self.cfg.data_dir / 'daemon.log'}") from e
         if response.status_code >= 400:
             try:
-                detail = response.json().get("detail")
+                body = response.json()
+                detail, hint = body.get("detail"), body.get("hint")
             except ValueError:
-                detail = response.text
-            raise DaemonError(str(detail))
+                detail, hint = response.text, None
+            raise DaemonError(str(detail), hint=hint)
         return response.json()
+
+    def stale_daemon(self) -> bool:
+        """Whether a running daemon started before odoo-ci's code last changed (it runs old code)."""
+        try:
+            started = self.http.get("/health").json().get("started_at")
+        except (httpx.HTTPError, ValueError):
+            return False
+        return started is not None and code_mtime() > started
 
     def wait(self, run_id: int, timeout: float, on_change=None) -> dict:
         deadline = time.monotonic() + timeout

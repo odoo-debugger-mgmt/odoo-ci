@@ -42,23 +42,29 @@ def _client() -> DaemonClient:
     return DaemonClient(load_config())
 
 
-def _fail(message: str, code: int = 2):
+def _fail(message: str, code: int = 2, hint: str | None = None):
     typer.echo(f"odoo-ci: {message}", err=True)
+    if hint:
+        typer.echo(f"  fix: {hint}", err=True)
     raise typer.Exit(code)
 
 
 def _get_client() -> DaemonClient:
     try:
-        return _client()
+        client = _client()
     except OdooCiError as e:
-        _fail(str(e))
+        _fail(str(e), hint=e.hint)
+    if client.stale_daemon():
+        typer.echo("odoo-ci: the daemon runs older odoo-ci code than this command\n"
+                   "  fix: odoo-ci daemon stop (the next command starts the new one)", err=True)
+    return client
 
 
 def _call(client: DaemonClient, method: str, path: str, **kwargs) -> dict:
     try:
         return client.call(method, path, **kwargs)
     except OdooCiError as e:
-        _fail(str(e))
+        _fail(str(e), hint=e.hint)
 
 
 def _emit(data: dict, as_json: bool, human: Callable[[dict], None]) -> None:
@@ -92,7 +98,7 @@ def _follow_and_report(client: DaemonClient, run_id: int) -> None:
                   f"{ui.DOT} stop it: odoo-ci cancel {run_id}")
         raise typer.Exit(130)
     except OdooCiError as e:
-        _fail(str(e))
+        _fail(str(e), hint=e.hint)
     con.print()
     _show_run(client, run)
     raise typer.Exit(EXIT_BY_STATUS.get(run["status"], 2))
@@ -112,7 +118,7 @@ def _wait_and_report(client: DaemonClient, run_id: int, timeout: int, as_json: b
         _emit(e.run, as_json, lambda r: _show_run(client, r))
         raise typer.Exit(3)
     except OdooCiError as e:
-        _fail(str(e))
+        _fail(str(e), hint=e.hint)
     _emit(run, as_json, lambda r: _show_run(client, r))
     raise typer.Exit(EXIT_BY_STATUS.get(run["status"], 2))
 
@@ -143,7 +149,7 @@ def run(
         runs = _call(client, "GET", "/runs", params={"repo": body["repo"], "limit": 50})["runs"]
         finished = [r for r in runs if r["status"] in FINISHED and r.get("mode") not in ON_BASE_MODES]
         if not finished:
-            _fail("no finished run to take failures from")
+            _fail("no finished run to take failures from", hint="start one with `odoo-ci run`")
         body["from_run"] = finished[0]["id"]
     run_id = _call(client, "POST", "/runs", json=body)["run_id"]
     if wait:
@@ -300,7 +306,7 @@ def daemon_start():
     try:
         client.ensure_running()
     except OdooCiError as e:
-        _fail(str(e))
+        _fail(str(e), hint=e.hint)
     typer.echo(f"daemon running (pid {_call(client, 'GET', '/health')['pid']})")
 
 

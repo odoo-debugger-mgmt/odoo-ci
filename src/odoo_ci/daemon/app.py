@@ -35,7 +35,10 @@ def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
 
     @app.exception_handler(OdooCiError)
     async def user_error(_request, exc: OdooCiError):
-        return JSONResponse(status_code=400, content={"detail": str(exc)})
+        content = {"detail": str(exc)}
+        if exc.hint:
+            content["hint"] = exc.hint
+        return JSONResponse(status_code=400, content=content)
 
     def run_or_404(run_id: int) -> dict:
         run = store.get_run(run_id)
