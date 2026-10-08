@@ -43,7 +43,7 @@ once. Ctrl-C detaches: the run keeps going; the CLI prints how to follow or canc
 blocks). `odoo-ci watch N` follows any run the same way.
 
 ```
-run 42 · fast · psae-aimshee 18.0 · base origin/staging @ 1a2b3c4 · with uncommitted changes
+run 42 · fast · psae-aimshee 18.0 · base @ 1a2b3c4 · with uncommitted changes
 selected 35 of 699 test classes (5%) · why: odoo-ci explain 42
 ⠙ queued · 1 run ahead (run 41 fast psae-sharjah, running) · last fast run here took 6m12s   0:12
 ⠙ building the template database (first run on these sources: 10–30 min)                    3:40
@@ -55,7 +55,8 @@ selected 35 of 699 test classes (5%) · why: odoo-ci explain 42
   (result id, test, first message line), so the user can open it before the run ends.
 - The selection line appears once the run has a selection (fast runs).
 - After the run, while `labels` has `unlabelled`, it keeps following:
-  `⠙ checking 2 failures on origin/staging (run 43)`. Ctrl-C skips the wait.
+  `⠙ checking 2 failures on the base branch (run 43 running)`. Ctrl-C skips the wait. (Run JSON has
+  the base commit, not the base branch name: views say "the base branch"; `baseline status` names it.)
 
 ### Run summary (end of `run`/`watch`, and `odoo-ci status N`)
 ```
@@ -63,7 +64,7 @@ selected 35 of 699 test classes (5%) · why: odoo-ci explain 42
   133 tests: 128 passed · 2 failed · 3 skipped
   yours (new) 1
     ✗ 345  psae_x:TestFoo.test_bar          AssertionError: 1 != 2
-  not yours (baseline: also failing on origin/staging) 1 · odoo-ci failures 42 --label baseline
+  not yours (baseline: also failing on the base branch) 1 · odoo-ci failures 42 --label baseline
   ! the selection covers 64% of the scope's test classes: --full takes about as long
   next: odoo-ci failure 345, fix, then odoo-ci rerun-failed 42
 ```
@@ -90,7 +91,7 @@ results say "error logged outside an assertion (during Class.method)"; `install`
 "install/update failed". Ends with `next: odoo-ci failure <first new id>`.
 
 ### `odoo-ci failure ID`
-Header: test, status, label in words ("yours: does not fail on origin/staging"), run, worker,
+Header: test, status, label in words ("yours: does not fail on the base branch"), run, worker,
 duration. Then the message, the traceback (frames inside the client repo highlighted, Odoo frames
 dimmed), the log tail, screenshot paths. Ends with `rerun just this: odoo-ci run --tags
 /module:Class.method`.
@@ -146,7 +147,8 @@ then by id) and `running` is the run in progress. Documented in `docs/cli-json.m
 ### `odoo-ci doctor [--repo PATH] [--json]`
 Runs locally (works when the daemon is broken). Each check: ✓ ok, ! warning, ✗ failure, a detail
 line, and a `fix:` line for anything not ok. Exit 1 if any check fails.
-- odoo-ci's own Python has `sqlite3`; the config file exists and parses, with its versions.
+- The config file exists and parses, with its versions. (odoo-ci's own Python lacking `sqlite3` is
+  caught earlier, by the entry point guard below: nothing of odoo-ci can import without it.)
 - PostgreSQL: can connect and create databases.
 - Per configured version: each source path exists, is a git repo and has its tracked branch; the
   venv's python runs; runbot's test packages are installed (websocket-client, phonenumbers,
