@@ -185,3 +185,14 @@ def test_a_configured_external_diff_or_color_does_not_hide_changed_lines(tmp_pat
     git(repo, "config", "color.diff", "always")
     edit(repo, "psae_x/models/sale.py", "return True", "return False")
     assert analyse(repo, base).touched == {"sale.order": ["psae_x/models/sale.py: class SaleOrder"]}
+
+
+def test_a_changed_binary_file_does_not_break_the_analysis(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    font = repo / "psae_x/static/fonts/x.ttf"
+    font.parent.mkdir(parents=True)
+    font.write_bytes(b"\x00\x01\xd6\xff font v1")
+    base = commit_all(repo, "add a font")
+    font.write_bytes(b"\x00\x01\xd6\xff font v2")
+    changes = analyse(repo, base)
+    assert changes.modules == ["psae_x"]
