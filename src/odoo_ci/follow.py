@@ -88,8 +88,11 @@ def follow(client, run_id: int, con, *, poll: float = 2.0, clock=time.time, slee
         run = client.call("GET", f"/runs/{run_id}")
         con.print(Text(ui.run_header(run), style="bold"))
         hint = _last_duration_hint(client, run)
-        selection_shown = False
+        base_shown, selection_shown = bool(ui.base_text(run)), False
         while True:
+            if not base_shown and ui.base_text(run):
+                con.print(ui.base_text(run))  # the header was printed before the run resolved it
+                base_shown = True
             if not selection_shown and run.get("selection"):
                 con.print(ui.selection_line(run))
                 selection_shown = True

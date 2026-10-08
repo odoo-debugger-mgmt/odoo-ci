@@ -94,3 +94,15 @@ def test_errored_runs_and_label_timeouts_do_not_wait():
     assert go(errored)[0]["status"] == "error" and errored.calls == 1
     late = ScriptedClient([state(status="failed", labels={"unlabelled": 1})])
     assert go(late, label_wait=0)[0]["labels"] == {"unlabelled": 1} and late.calls == 1
+
+
+def test_the_base_commit_is_shown_once_the_run_knows_it():
+    states = [state(status="queued"),
+              state(phase="template", base_sha="1a2b3c4d5e", dirty=1),
+              state(status="passed", base_sha="1a2b3c4d5e", dirty=1, counts={"pass": 1}, finished_at=NOW)]
+    _, lines = go(ScriptedClient(states))
+    assert lines.count("base @ 1a2b3c4 · with uncommitted changes") == 1
+    assert lines[0] == "run 42 · fast · psae-acme 18.0"
+    _, known = go(ScriptedClient(states[2:]))  # `watch` on a run that already knows it: in the header
+    assert known[0] == "run 42 · fast · psae-acme 18.0 · base @ 1a2b3c4 · with uncommitted changes"
+    assert len(known) == 1

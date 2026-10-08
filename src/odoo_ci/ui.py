@@ -149,13 +149,17 @@ def progress_text(run: dict, *, hint: str | None = None) -> str:
     return run["status"]
 
 
+def base_text(run: dict) -> str:
+    """`base @ 1a2b3c4 · with uncommitted changes`; empty until the run has resolved its base."""
+    if not run.get("base_sha"):
+        return ""
+    dirty = f" {DOT} with uncommitted changes" if run.get("dirty") else ""
+    return f"base @ {short(run['base_sha'])}{dirty}"
+
+
 def run_header(run: dict) -> str:
     parts = [f"run {run['id']}", run["mode"],
-             f"{run.get('project_name') or ''} {run.get('version') or ''}".strip()]
-    if run.get("base_sha"):
-        parts.append(f"base @ {short(run['base_sha'])}")
-    if run.get("dirty"):
-        parts.append("with uncommitted changes")
+             f"{run.get('project_name') or ''} {run.get('version') or ''}".strip(), base_text(run)]
     return f" {DOT} ".join(p for p in parts if p)
 
 
