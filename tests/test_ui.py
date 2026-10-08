@@ -241,7 +241,11 @@ def test_one_failure_says_whose_it_is_and_how_to_rerun_it():
     log_out = render(ui.render_failure, log, root=None)
     assert "error logged outside an assertion" in log_out
     assert "not labelled yet: being checked against the base branch" in log_out
-    assert "rerun just this" not in log_out
+    assert log_out.splitlines()[-1] == \
+        "rerun the test it happened in: odoo-ci run --tags /psae_x:TestFoo.test_bar"
+    install = {"id": 2, "run_id": 42, "test_id": "install", "module": "psae_x", "klass": None,
+               "method": None, "status": "error", "message": "boom", "label": None}
+    assert "rerun" not in render(ui.render_failure, install, root=None)
 
 
 SEL = {"specs": ["/base:TestEveryModel", "/base:TestInvisibleField", "/psae_x", "/psae_z", "/sale:TestA",

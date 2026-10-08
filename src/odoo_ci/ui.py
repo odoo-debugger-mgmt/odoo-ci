@@ -383,8 +383,9 @@ def render_failure(con: Console, r: dict, *, root: str | None) -> None:
         con.print(Text(r["log_tail"]))
     for shot in r.get("screenshots") or []:
         con.print(f"screenshot: {shot}")
-    if r.get("klass") and r.get("method") and not kind_text(r):
-        con.print(Text(f"rerun just this: odoo-ci run --tags /{r['module']}:{r['klass']}.{r['method']}",
+    if r.get("klass") and r.get("method") and r["test_id"] != "install":
+        what = "the test it happened in" if r["test_id"].startswith("log:") else "just this"
+        con.print(Text(f"rerun {what}: odoo-ci run --tags /{r['module']}:{r['klass']}.{r['method']}",
                        style="bold"))
 
 
