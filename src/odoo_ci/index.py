@@ -16,11 +16,12 @@ from pathlib import Path
 
 from .manifest import ModuleInfo
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 DEFAULT_TAGS = frozenset({"standard", "at_install"})
 DOTTED = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
 SKIP_DIRS = {"tests", "migrations", "upgrades", "static", "__pycache__"}
 BROWSER_CALLS = ("start_tour(", "browser_js(")
+ORM_CLASSES = {"BaseModel", "Model", "AbstractModel", "TransientModel"}
 
 
 @dataclass(frozen=True)
@@ -34,11 +35,21 @@ class TestClass:
 
 
 @dataclass(frozen=True)
+class ModelDecl:
+    """What one class adds to one model: its fields, its methods, the mixins it inherits."""
+    model: str
+    fields: tuple[str, ...]
+    methods: tuple[str, ...]
+    parents: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ModuleIndex:
     name: str
     models: tuple[str, ...]
     tests: tuple[TestClass, ...]
     notes: tuple[str, ...] = ()
+    decls: tuple[ModelDecl, ...] = ()
 
 
 def _strings(value) -> list[str]:
@@ -65,6 +76,93 @@ def model_names(node: ast.ClassDef) -> list[str]:
         elif stmt.targets[0].id == "_inherit":
             inherit = _strings(value)
     return [name] if name else inherit
+
+
+def inherit_names(node: ast.ClassDef) -> list[str]:
+    """The models a class lists in `_inherit`."""
+    for stmt in node.body:
+        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == "_inherit"):
+            try:
+                return _strings(ast.literal_eval(stmt.value))
+            except (ValueError, TypeError, SyntaxError):
+                return []
+    return []
+
+
+def class_members(node: ast.ClassDef) -> tuple[list[str], list[str]]:
+    """Field names (`x = fields.X(...)`) and method names a class body declares."""
+    field_names, methods = [], []
+    for stmt in node.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            methods.append(stmt.name)
+        elif (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+              and isinstance(stmt.targets[0], ast.Name) and isinstance(stmt.value, ast.Call)
+              and isinstance(stmt.value.func, ast.Attribute)
+              and isinstance(stmt.value.func.value, ast.Name) and stmt.value.func.value.id == "fields"):
+            field_names.append(stmt.targets[0].id)
+    return field_names, methods
+
+
+def _model_decls(node: ast.ClassDef) -> list[ModelDecl]:
+    field_names, methods = class_members(node)
+    inherit = inherit_names(node)
+    return [ModelDecl(model, tuple(sorted(field_names)), tuple(sorted(methods)),
+                      tuple(sorted(set(inherit) - {model})))
+            for model in model_names(node)]
+
+
+def orm_members(odoo_src: Path) -> frozenset[str]:
+    """Names every model inherits from the ORM: overriding one is never an own addition."""
+    names: set[str] = set()
+    for path in [odoo_src / "odoo" / "models.py", *sorted((odoo_src / "odoo" / "orm").glob("*.py"))]:
+        if not path.is_file():
+            continue
+        try:
+            tree = ast.parse(path.read_text(errors="replace"))
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name in ORM_CLASSES:
+                field_names, methods = class_members(node)
+                names.update(field_names, methods)
+    return frozenset(names)
+
+
+@dataclass(frozen=True)
+class Members:
+    """Who declares which field or method on which model: tells an override from an own addition."""
+    by_model: dict[str, dict[str, frozenset[str]]]  # model -> module -> field and method names
+    parents: dict[str, frozenset[str]]  # model -> mixins it inherits
+    orm: frozenset[str]
+
+    def defined_elsewhere(self, model: str, name: str, module: str) -> bool:
+        """Whether `name` exists on `model` without `module`: in another module, a mixin or the ORM."""
+        if name in self.orm:
+            return True
+        seen: set[str] = set()
+        todo = [model]
+        while todo:
+            current = todo.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            if any(name in names for mod, names in self.by_model.get(current, {}).items() if mod != module):
+                return True
+            todo.extend(self.parents.get(current, ()))
+        return False
+
+
+def model_members(tests: dict[str, ModuleIndex], orm: frozenset[str]) -> Members:
+    by_model: dict[str, dict[str, set[str]]] = {}
+    parents: dict[str, set[str]] = {}
+    for module, entry in tests.items():
+        for decl in entry.decls:
+            by_model.setdefault(decl.model, {}).setdefault(module, set()).update(decl.fields, decl.methods)
+            parents.setdefault(decl.model, set()).update(decl.parents)
+    return Members({model: {mod: frozenset(names) for mod, names in mods.items()}
+                    for model, mods in by_model.items()},
+                   {model: frozenset(p) for model, p in parents.items()}, orm)
 
 
 def _parse(path: Path, notes: list[str]) -> ast.Module | None:
@@ -170,6 +268,7 @@ def _test_classes(info: ModuleInfo, notes: list[str]) -> list[TestClass]:
 def index_module(info: ModuleInfo) -> ModuleIndex:
     notes: list[str] = []
     models: set[str] = set()
+    decls: list[ModelDecl] = []
     for path in sorted(info.path.rglob("*.py")):
         if SKIP_DIRS & set(path.relative_to(info.path).parts[:-1]):
             continue
@@ -179,7 +278,9 @@ def index_module(info: ModuleInfo) -> ModuleIndex:
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
                 models.update(model_names(node))
-    return ModuleIndex(info.name, tuple(sorted(models)), tuple(_test_classes(info, notes)), tuple(notes))
+                decls += _model_decls(node)
+    return ModuleIndex(info.name, tuple(sorted(models)), tuple(_test_classes(info, notes)), tuple(notes),
+                       tuple(decls))
 
 
 def index_cache_dir(data_dir: Path, version: str, shas: dict[str, str]) -> Path:
@@ -190,7 +291,9 @@ def index_cache_dir(data_dir: Path, version: str, shas: dict[str, str]) -> Path:
 def _from_json(data: dict) -> ModuleIndex:
     return ModuleIndex(data["name"], tuple(data["models"]),
                        tuple(TestClass(**{**t, "models": tuple(t["models"])}) for t in data["tests"]),
-                       tuple(data["notes"]))
+                       tuple(data["notes"]),
+                       tuple(ModelDecl(d["model"], tuple(d["fields"]), tuple(d["methods"]), tuple(d["parents"]))
+                             for d in data["decls"]))
 
 
 def load_index(modules: dict[str, ModuleInfo], cache_dir: Path | None,

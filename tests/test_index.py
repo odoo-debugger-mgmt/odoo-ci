@@ -1,4 +1,14 @@
-from odoo_ci.index import index_cache_dir, index_module, load_index
+import json
+
+from odoo_ci.index import (
+    ModelDecl,
+    ModuleIndex,
+    index_cache_dir,
+    index_module,
+    load_index,
+    model_members,
+    orm_members,
+)
 from odoo_ci.manifest import module_info
 from tests.helpers import manifest, write_files
 
@@ -127,3 +137,71 @@ def test_cache_dir_depends_on_version_and_shas_not_key_order(tmp_path):
     assert a != index_cache_dir(tmp_path, "18.0", {"odoo": "1", "enterprise": "3"})
     assert a != index_cache_dir(tmp_path, "17.0", {"odoo": "1", "enterprise": "2"})
     assert a.parent == tmp_path / "index"
+
+
+DECLS = '''
+from odoo import fields, models
+
+
+class Order(models.Model):
+    _inherit = "sale.order"
+
+    note = fields.Char()
+
+    def action_x(self):
+        return True
+
+
+class Thing(models.Model):
+    _name = "acme.thing"
+    _inherit = ["mail.thread"]
+
+    def message_post(self, **kwargs):
+        return super().message_post(**kwargs)
+'''
+
+
+def test_model_declarations_list_fields_methods_and_mixins(tmp_path):
+    info = make_module(tmp_path, {"models/x.py": DECLS, "tests/__init__.py": ""})
+    assert set(index_module(info).decls) == {
+        ModelDecl("sale.order", ("note",), ("action_x",), ()),
+        ModelDecl("acme.thing", (), ("message_post",), ("mail.thread",)),
+    }
+
+
+def test_orm_members_reads_basemodel_and_its_subclasses(tmp_path):
+    (tmp_path / "odoo" / "orm").mkdir(parents=True)
+    (tmp_path / "odoo" / "models.py").write_text(
+        "from . import fields\n\n\nclass BaseModel:\n    display_name = fields.Char()\n\n"
+        "    def copy(self, default=None):\n        pass\n\n\nclass Helper:\n    def not_orm(self):\n        pass\n")
+    (tmp_path / "odoo" / "orm" / "models_transient.py").write_text(
+        "class TransientModel(BaseModel):\n    def _transient_vacuum(self):\n        pass\n")
+    assert orm_members(tmp_path) == {"display_name", "copy", "_transient_vacuum"}
+
+
+def test_members_tell_overrides_from_own_names():
+    tests = {
+        "sale": ModuleIndex("sale", ("sale.order",), (), decls=(
+            ModelDecl("sale.order", ("state",), ("action_confirm",), ("mail.thread",)),)),
+        "mail": ModuleIndex("mail", ("mail.thread",), (), decls=(
+            ModelDecl("mail.thread", (), ("message_post",), ()),)),
+        "psae_x": ModuleIndex("psae_x", ("sale.order",), (), decls=(
+            ModelDecl("sale.order", ("x_note",), ("_x_helper",), ()),)),
+    }
+    members = model_members(tests, frozenset({"copy"}))
+    assert members.defined_elsewhere("sale.order", "action_confirm", "psae_x")
+    assert members.defined_elsewhere("sale.order", "state", "psae_x")
+    assert members.defined_elsewhere("sale.order", "message_post", "psae_x")  # mail.thread mixin
+    assert members.defined_elsewhere("sale.order", "copy", "psae_x")  # the ORM
+    assert not members.defined_elsewhere("sale.order", "_x_helper", "psae_x")  # its own
+    assert members.defined_elsewhere("sale.order", "_x_helper", "sale")  # psae_x defines it
+
+
+def test_a_cache_entry_without_declarations_is_rebuilt(tmp_path):
+    info = make_module(tmp_path / "src", {"models/x.py": DECLS, "tests/__init__.py": ""})
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "acme.json").write_text(json.dumps({"name": "acme", "models": [], "tests": [], "notes": []}))
+    loaded = load_index({"acme": info}, cache, cacheable=lambda i: True)["acme"]
+    assert loaded.models == ("acme.thing", "sale.order") and len(loaded.decls) == 2
+    assert load_index({"acme": info}, cache, cacheable=lambda i: True)["acme"] == loaded  # written back
