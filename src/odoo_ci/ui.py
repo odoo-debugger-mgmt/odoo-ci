@@ -498,6 +498,8 @@ def render_baseline(con: Console, data: dict, *, now: float) -> None:
             if took is not None:
                 line += f" {DOT} took {duration(took)}"
         con.print(line)
+    elif pending:
+        con.print("  baseline: none for the current sources yet")
     else:
         con.print(f"  baseline: none for the current sources yet {DOT} it runs in the background after "
                   f"your next run, or now: odoo-ci baseline run")

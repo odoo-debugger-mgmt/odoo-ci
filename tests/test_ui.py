@@ -323,3 +323,11 @@ def test_a_tiny_selection_is_not_zero_percent():
     assert ui.selection_line(run(selection=sel)).startswith("selected 1 of 544 test classes (<1%)")
     data = {"run_id": 42, "mode": "fast", "tags_spec": "x", "selection": {**SEL, **sel}}
     assert squash(render(ui.render_explain, data, show_all=False))[0] == "run 42 · fast · 1 of 544 test classes (<1%)"
+
+
+def test_baseline_status_does_not_offer_a_baseline_that_is_already_coming():
+    pending = run(id=9, mode="baseline", status="running", phase="tests", counts={}, labels={})
+    data = {"project": "psae-acme", "base_ref": "origin/staging", "base_sha": "a" * 40, "snapshot": {},
+            "baseline": None, "pending": pending}
+    assert squash(render(ui.render_baseline, data, now=NOW))[1:] == [
+        "baseline: none for the current sources yet", "pending: run 9 running · tests · no results yet"]
