@@ -69,7 +69,7 @@ def test_follow_shows_waiting_progress_failures_then_labels():
         "run 42 · fast · psae-acme 18.0",
         "· queued · 1 run ahead (run 41 running) · last fast run here took 6m12s",
         "· building the template database (first run on these sources: 10–30 min)",
-        "selected 2 of 699 test classes (0%) · why: odoo-ci explain 42",
+        "selected 2 of 699 test classes (<1%) · why: odoo-ci explain 42",
         "✗ 345 psae_x:TestFoo.test_bar AssertionError: 1 != 2",
         "· tests · 3 passed",
         "· checking 1 failure on the base branch (run 43 running) · Ctrl-C to skip",
@@ -106,3 +106,12 @@ def test_the_base_commit_is_shown_once_the_run_knows_it():
     _, known = go(ScriptedClient(states[2:]))  # `watch` on a run that already knows it: in the header
     assert known[0] == "run 42 · fast · psae-acme 18.0 · base @ 1a2b3c4 · with uncommitted changes"
     assert len(known) == 1
+
+
+def test_the_labelling_run_is_preferred_over_a_background_baseline():
+    runs = [{"id": 16, "mode": "baseline", "status": "queued", "args": {}},  # newest first
+            {"id": 15, "mode": "basecheck", "status": "running", "args": {"from_run": 42}}]
+    client = ScriptedClient([state(status="failed", labels={"unlabelled": 1}),
+                             state(status="failed", labels={"new": 1})], runs)
+    _, lines = go(client)
+    assert "· checking 1 failure on the base branch (run 15 running) · Ctrl-C to skip" in lines

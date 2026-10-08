@@ -58,13 +58,11 @@ def _last_duration_hint(client, run: dict) -> str | None:
 
 
 def _checking_run(client, run: dict) -> dict | None:
-    """The base-branch run that will label this run's failures, if one is queued or running."""
-    for other in _runs(client, run):
-        if other["status"] in ("queued", "running") and (
-                other["mode"] == "baseline"
-                or (other["mode"] == "basecheck" and (other.get("args") or {}).get("from_run") == run["id"])):
-            return other
-    return None
+    """The base-branch run that will label this run's failures, if one is queued or running: its
+    own basecheck first (minutes), else a full baseline."""
+    pending = [r for r in _runs(client, run) if r["status"] in ("queued", "running")]
+    own = [r for r in pending if r["mode"] == "basecheck" and (r.get("args") or {}).get("from_run") == run["id"]]
+    return next(iter(own + [r for r in pending if r["mode"] == "baseline"]), None)
 
 
 def _new_failures(client, run_id: int, seen: set[int]) -> list[dict]:

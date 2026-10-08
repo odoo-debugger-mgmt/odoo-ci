@@ -121,6 +121,11 @@ PHASES = {
 NEW_SHOWN = 10  # new failures listed in a run summary
 
 
+def percent(share: float) -> str:
+    """`5%`; `<1%` for a share that rounds to 0 but is not 0."""
+    return "<1%" if 0 < share < 0.005 else f"{share:.0%}"
+
+
 def run_seconds(run: dict, now: float) -> float | None:
     start = run.get("started_at")
     return None if not start else (run.get("finished_at") or now) - start
@@ -166,7 +171,7 @@ def run_header(run: dict) -> str:
 def selection_line(run: dict) -> str:
     sel = run["selection"]
     return (f"selected {sel['selected_classes']} of {sel['total_classes']} test classes "
-            f"({sel['coverage']:.0%}) {DOT} why: odoo-ci explain {run['id']}")
+            f"({percent(sel['coverage'])}) {DOT} why: odoo-ci explain {run['id']}")
 
 
 def labelling_text(run: dict, check: dict | None) -> str:
@@ -284,6 +289,8 @@ def run_result(run: dict) -> str:
         return progress_text(run)
     if status == "error":
         return first_line(run.get("error"))[:60] or "error"
+    if status in ("cancelled", "aborted"):
+        return f"stopped: {counts_text(counts)} so far" if counts else "stopped before any result"
     failing = counts.get("fail", 0) + counts.get("error", 0)
     if run["mode"] in ON_BASE:
         return f"base branch: {failing} failing" if failing else "base branch: all passed"
@@ -459,7 +466,7 @@ def render_explain(con: Console, data: dict, *, show_all: bool) -> None:
         con.print(f"run {rid} is a {data['mode']} run: no selection; it ran {data['tags_spec'] or 'nothing yet'}")
         return
     con.print(Text(f"run {rid} {DOT} {data['mode']} {DOT} {sel['selected_classes']} of "
-                   f"{sel['total_classes']} test classes ({sel['coverage']:.0%})", style="bold"))
+                   f"{sel['total_classes']} test classes ({percent(sel['coverage'])})", style="bold"))
     if show_all:
         for spec in sel["specs"]:
             con.print(f"  {spec}")

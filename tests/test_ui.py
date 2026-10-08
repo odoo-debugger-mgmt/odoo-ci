@@ -309,3 +309,17 @@ def test_baseline_and_sources_views_use_human_units():
         "18.0 odoo origin/18.0 1a2b3c4 /o", "18.0 enterprise origin/18.0 MISSING /e",
         "last fetch: 3 h ago", "! 18.0/enterprise: fatal: could not read"]
     assert "last fetch: never" in render(ui.render_sources, {**sources, "last_fetch": None}, now=NOW)
+
+
+def test_stopped_runs_never_read_as_passed():
+    cancelled = run(id=12, mode="baseline", status="cancelled", counts={}, labels={})
+    assert ui.run_result(cancelled) == "stopped before any result"
+    aborted = run(id=13, status="aborted", counts={"pass": 4}, labels={})
+    assert ui.run_result(aborted) == "stopped: 4 passed so far"
+
+
+def test_a_tiny_selection_is_not_zero_percent():
+    sel = {"selected_classes": 1, "total_classes": 544, "coverage": 1 / 544}
+    assert ui.selection_line(run(selection=sel)).startswith("selected 1 of 544 test classes (<1%)")
+    data = {"run_id": 42, "mode": "fast", "tags_spec": "x", "selection": {**SEL, **sel}}
+    assert squash(render(ui.render_explain, data, show_all=False))[0] == "run 42 · fast · 1 of 544 test classes (<1%)"
