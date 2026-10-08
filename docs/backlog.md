@@ -13,6 +13,7 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - **Split threshold.** "Heavier than its share" is knife-edge (`web` 1381 s vs a 1387 s share was not split). Also split modules above about half a share. (Task 14)
 
 ## CLI polish
+Inputs for phase 7 (CLI experience, spec "Delivery phases").
 - `sources status` prints `last fetch` as a raw epoch number. (Task 11)
 - A finished run with zero results prints "results: no results yet". (Task 11 smoke)
 

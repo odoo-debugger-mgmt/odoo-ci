@@ -277,6 +277,13 @@ Status as of 2026-10-05; deferred small items live in `docs/backlog.md`.
 4. Dashboard + pre-push hook.
 5. Invalidation when the source snapshot moves, flaky retry.
 6. Tracing in bootstrap → impact map → hybrid selection.
+7. **To be planned (added 2026-10-08): CLI experience.** Order relative to 4–6 not decided. Make
+   the CLI usable without reading the code: `-h` everywhere (today only `--help` works), help text
+   with examples per command, a user guide (install, first run, the fast/full/baseline loop,
+   reading `explain`), and better human output: progress while a run is queued or running, readable
+   times and durations, failures grouped by label with the next command to run, errors that say
+   what to do. `--json` stays the stable contract (`docs/cli-json.md`); human output may change
+   freely. Inputs: the backlog's "CLI polish" section.
 
 ## Assumptions (not yet confirmed)
 
