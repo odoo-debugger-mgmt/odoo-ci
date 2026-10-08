@@ -129,3 +129,26 @@ def test_failed_install_raises_and_leaves_no_database(odoo_cfg, client_repo, tmp
 
     assert pg.list("odooci_tmp_") == []
     assert [t["status"] for t in store.list_templates()] == ["failed"]
+
+
+def test_ensure_announces_a_build_only_when_it_builds(tmp_path, monkeypatch):
+    """The run's phase says "building the template" only when one is built, not on a cache hit."""
+    from types import SimpleNamespace
+
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    pg = SimpleNamespace(exists=lambda name: True)
+    tm = TemplateManager(make_config(tmp_path / "data"), store, pg, FakeSources())
+    monkeypatch.setattr(tm, "_build", lambda key, *args: f"built {key}")
+    kwargs = dict(project_id=pid, env=SimpleNamespace(version="18.0", demo=None),
+                  snapshot=SimpleNamespace(shas=lambda: {"odoo": "a"}), content_key="c", tree=tmp_path,
+                  roots=["m"], scope=["base", "m"], logdir=tmp_path, cancel=threading.Event())
+    announced = []
+    key = template_key("18.0", {"odoo": "a"}, "c", ["base", "m"], None)
+    assert tm.ensure(**kwargs, on_build=lambda: announced.append(1)) == f"built {key}"
+    assert announced == [1]
+
+    store.put_template(key, "odooci_tpl_x", pid, "ready", installed=["base", "m"], snapshot={}, tree="/t")
+    announced.clear()
+    assert tm.ensure(**kwargs, on_build=lambda: announced.append(1)).dbname == "odooci_tpl_x"
+    assert announced == []

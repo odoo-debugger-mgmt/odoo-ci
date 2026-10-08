@@ -135,7 +135,6 @@ class Runner:
                     f"{sub}, which runbot does not mount; set submodules = true in .odoo-ci.toml "
                     "if your runbot provides it" for dep, module, sub in found))
 
-        self.store.update_run(run_id, phase="template")
         base_env = build_odoo_env(self.cfg, project, snapshot, base_tree)
         base_roots = client_modules(base_tree, settings.modules, settings.exclude_modules)
         base_scope = compute_scope(base_roots, scan_addons(base_env.scan_dirs()))
@@ -143,7 +142,8 @@ class Runner:
             project_id=run["project_id"], env=base_env, snapshot=snapshot,
             content_key=content_key(root, base), tree=base_tree, roots=base_roots,
             scope=base_scope,
-            logdir=rdir, cancel=cancel)
+            logdir=rdir, cancel=cancel,
+            on_build=lambda: self.store.update_run(run_id, phase="template"))  # only when building
         for warning in template.warnings:
             self.store.add_warning(run_id, warning)
         self._check(cancel)

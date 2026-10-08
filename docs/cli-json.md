@@ -25,7 +25,8 @@ meaning.
 ```
 
 - `status`: `queued` → `running` → `passed` | `failed` | `error` | `cancelled` | `aborted`.
-- `phase` while running: `resolve`, `sources`, `template`, `prepare`, `tests`.
+- `phase` while running: `resolve`, `sources`, `template`, `prepare`, `tests`. `template` appears only
+  while a template database is built (the first run on these sources and modules: 10–30 min).
 - `failed`: at least one `fail` or `error` result. `error`: the run could not complete (see `error`).
 - `mode`: `fast` (default: the tests the change can affect), `full`, `changed`, `module`, `tags`,
   `failed`, `baseline` (a full run of the base branch, queued in the background), `basecheck`

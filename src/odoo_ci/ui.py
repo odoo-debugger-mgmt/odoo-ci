@@ -114,7 +114,7 @@ def failure_line(r: dict, *, indent: int = 2, with_duration: bool = False) -> Te
 
 PHASES = {
     "resolve": "resolving the project",
-    "sources": "exporting the Odoo sources",
+    "sources": "exporting the Odoo sources and reading the modules",
     "template": "building the template database (first run on these sources: 10–30 min)",
     "prepare": "preparing: installing/updating the changed modules",
 }
