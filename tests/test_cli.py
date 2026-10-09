@@ -134,18 +134,57 @@ def test_daemon_errors_are_reported_cleanly(fake):
     assert result.exit_code == 2 and "odoo-ci: Odoo 15.0 is not configured" in result.output
 
 
-def test_config_init_writes_once(monkeypatch, tmp_path):
+ODOOLS_18 = ('[[config]]\nname = "18.0"\nodoo_path = "/o"\naddons_paths = []\n'
+             'python_path = "/v/bin/python"\n')
+
+
+def test_config_init_imports_odools_once_then_only_adds(monkeypatch, tmp_path):
     target = tmp_path / "cfg" / "config.toml"
     monkeypatch.setattr(config_mod, "CONFIG_PATH", target)
     odools = tmp_path / "odools.toml"
-    odools.write_text('[[config]]\nname = "18.0"\nodoo_path = "/o"\naddons_paths = []\n'
-                      'python_path = "/v/bin/python"\n')
+    odools.write_text(ODOOLS_18)
 
     first = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
-    second = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
+    assert first.exit_code == 0, first.output
+    assert '[versions."18.0"]' in target.read_text() and "next: odoo-ci doctor" in first.output
+    written = target.read_text()
 
-    assert first.exit_code == 0 and '[versions."18.0"]' in target.read_text()
-    assert second.exit_code == 2 and "--force" in second.output
+    second = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
+    assert second.exit_code == 0 and "already has every version found" in second.output
+    assert target.read_text() == written
+
+    forced = runner.invoke(cli.app, ["config", "init", "--from", str(odools), "--force"])
+    assert forced.exit_code == 0 and "wrote" in forced.output
+
+    missing = runner.invoke(cli.app, ["config", "init", "--from", str(tmp_path / "nope.toml")])
+    assert missing.exit_code == 2 and "not found" in missing.output
+
+
+def test_config_init_detects_the_folders_without_odools(monkeypatch, tmp_path):
+    target = tmp_path / "cfg" / "config.toml"
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", target)
+    monkeypatch.setattr(cli, "ODOOLS", tmp_path / "no-odools.toml")
+    root = tmp_path / "odoo-dev"
+    for name in ("odoo-18.0", "enterprise-18.0", "odoo-17.0"):
+        (root / name / ".git").mkdir(parents=True)
+
+    def venv(version):
+        (root / f"venv-{version}" / "bin").mkdir(parents=True)
+        (root / f"venv-{version}" / "bin" / "python").write_text("")
+
+    venv("18.0")
+    result = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "no venv-17.0: skipped" in result.output
+    assert set(config_mod.load_config(target).versions) == {"18.0"}
+
+    venv("17.0")
+    again = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    assert f"{target}: added 17.0" in again.output
+    assert set(config_mod.load_config(target).versions) == {"17.0", "18.0"}
+
+    empty = runner.invoke(cli.app, ["config", "init", "--root", str(tmp_path / "empty")])
+    assert empty.exit_code == 2 and "--root" in empty.output
 
 
 SELECTION = {"specs": ["/psae_a", "/sale:TestSale"],
