@@ -7,7 +7,7 @@ import pytest
 
 from odoo_ci.config import PostgresConfig
 from odoo_ci.odoo_cmd import OdooEnv
-from odoo_ci.worker import run_odoo, tail_lines
+from odoo_ci.worker import install_command, run_odoo, tail_lines
 
 FAKE_BOOTSTRAP = r'''
 import argparse, json, sys, time
@@ -91,3 +91,13 @@ def test_missing_test_deps_lists_packages_the_venv_cannot_import():
     assert missing_test_deps(Path(sys.executable), {"json": "json-pkg", "no_such_mod_xq": "xq-pkg"}) \
         == ["xq-pkg"]
     assert RUNBOT_TEST_DEPS["websocket"] == "websocket-client"
+
+
+def test_install_command_uses_pip_only_when_the_venv_has_it(tmp_path):
+    bin_dir = tmp_path / "venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    python = bin_dir / "python"
+    assert install_command(python, ["websocket-client", "setuptools<81"]) == \
+        f"uv pip install --python {python} websocket-client 'setuptools<81'"
+    (bin_dir / "pip").write_text("")
+    assert install_command(python, ["websocket-client"]) == f"{python} -m pip install websocket-client"
