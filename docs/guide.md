@@ -1,0 +1,138 @@
+# odoo-ci user guide
+
+## What it does
+On your machine, odoo-ci runs the tests psxrunbot runs for an Odoo PS client repo: your modules
+plus every module they depend on. It installs them once into a cached template database, then each
+run clones it and runs the tests in parallel workers. By default it runs only the tests your change
+can affect, and it tells you which failures are yours and which already fail on the base branch.
+
+It behaves like runbot where it matters: runbot's known-broken tests are excluded per version
+(`exclude_tests` in the config; built in for 18.0); full runs add an at_install part on a fresh
+database, like runbot's at_install build; client submodules (e.g. `psae-internal`) are **not** on
+the addons path, because runbot does not mount them (`submodules = true` in `.odoo-ci.toml` if
+yours does). A background daemon runs everything; it starts on first use, fetches the configured
+Odoo sources once a day, and runs from exported snapshots of the tracked branches, never from your
+working checkouts of Odoo.
+
+## Install and set up
+Needs: Python ≥3.12 installed by uv, a local PostgreSQL where your user can create databases, one
+checkout and one venv per Odoo version, Chrome or Chromium for tours.
+
+```bash
+uv tool install --managed-python --python 3.12 /path/to/odoo-ci
+odoo-ci config init     # from ~/Dev/odools.toml, or from the odoo-<v>/enterprise-<v>/venv-<v> folders it finds
+odoo-ci doctor          # checks everything; each problem comes with the command that fixes it
+odoo-ci sources fetch   # fetches the tracked branch (origin/<version>) of odoo, enterprise, design-themes
+```
+
+- `config init` looks under `~/odoo-dev`, `~/Dev` and `~/src` (`--root PATH` to look elsewhere). It
+  never changes a config that exists: re-running it only adds the versions it lacks (`--force`
+  rewrites it). The config is `~/.config/odoo-ci/config.toml` (`ODOOCI_CONFIG` to use another).
+- Each venv needs the test packages runbot has: `websocket-client`, `phonenumbers`, `pdfminer.six`
+  (16.0 also `setuptools<81`). Without `websocket-client`, Odoo silently skips every tour and JS
+  suite. `odoo-ci doctor` prints the exact install command for your venv.
+- After upgrading odoo-ci, run `odoo-ci daemon stop`: the next command starts the new daemon.
+
+## The daily loop
+```bash
+cd ~/Dev/custom/psae-acme
+odoo-ci run                      # fast: the tests your change can affect, followed live
+odoo-ci failure 345              # one of yours: message, traceback, log tail, screenshots
+odoo-ci rerun-failed 42          # after fixing: only the failures
+odoo-ci run --full               # before asking for review: everything runbot runs
+```
+
+- `odoo-ci run` follows the run in your terminal: queue position, what it is doing, each failure as
+  it happens, then a summary that says what is yours and the next command. Ctrl-C detaches: the
+  run goes on, `odoo-ci watch 42` follows it again, `odoo-ci cancel 42` stops it.
+- `--detach` returns at once; piped or with `--json`, `run` always returns at once.
+- The first run of a project, or after the Odoo sources moved, builds the template database:
+  10–30 minutes. Later runs start from it in seconds.
+- `odoo-ci status` lists this repo's runs; `odoo-ci status 42` shows one run's summary again.
+- Other modes: `--module NAME` (repeatable), `--tags "/module:Class.test_method"`, `--failed`
+  (the failures of this repo's latest run).
+
+## Reading results
+- **Labels.** Each failure is `new` (yours: it does not fail on the base branch), `baseline` (not
+  yours: it also fails on the base branch with the same Odoo sources) or not labelled yet (a quick
+  check on the base branch is running; the summary says so). `odoo-ci failures 42` lists yours
+  first; `--label baseline` or `--all` lists the others. The first line of a summary already says
+  it: `✗ run 42 failed in 6m40s (1 yours, 3 not yours)`.
+- **Why these tests.** `odoo-ci explain 42` groups the selection by rule: your changed modules and
+  the client modules depending on them (whole), test classes using a model you changed, every class
+  using a model after a high-impact change (create/write/unlink overrides, stored computes, required
+  fields, access rules), the standard checks of every view and every model, browser tests after an
+  asset change. It also lists what selected nothing because only your own code uses it.
+  `--all` shows every class with its reasons.
+- **A run in `error`** did not get to run tests: usually a module failed to install. The summary
+  shows the `install` result; `odoo-ci failure <id>` has the traceback.
+- **`log:` results** are errors logged outside an assertion. Runbot fails on them too. `odoo-ci
+  failure <id>` names the test they happened in and the command to rerun it.
+- **Warnings** in the summary matter: a fast selection that covers most of the scope (run `--full`),
+  a venv missing test packages, an uninitialized submodule, Chrome missing.
+
+## Baselines
+To label failures, odoo-ci runs the full test suite of your base branch (e.g. `origin/staging`) in
+the background whenever the Odoo sources or the base commit change; your own runs always go first
+(a running baseline is paused and requeued).
+Until it exists, a quick check reruns just your failures on the base branch.
+`odoo-ci baseline status` shows it; `odoo-ci baseline run` queues one now. Turn background
+baselines off with `background_baselines = false` in `[general]`.
+
+## Per-repo settings
+Optional, in `<repo>/.odoo-ci.toml`:
+
+```toml
+base_branch = "staging"         # default: origin/staging, then origin/<version>, origin/main, origin/master
+                                # "staging" means origin/staging; "upstream/staging" is used as given
+modules = ["psae_x", "psae_y"]  # default: installable modules at the repo root
+exclude_modules = []
+demo = false                    # default: the Odoo version's own default
+submodules = false              # runbot does not mount client submodules; true if yours does
+```
+
+## Troubleshooting
+Run `odoo-ci doctor` first: each line below is one of its checks.
+- **config**: no config, or one that does not parse. `odoo-ci config init`, then `odoo-ci doctor`.
+- **postgres**: cannot connect, or your role cannot create databases. Start PostgreSQL, set
+  `[postgres]` host/port/user, or `ALTER ROLE <you> CREATEDB` as the postgres user.
+- **<version> odoo / enterprise / design-themes**: the path is not a git checkout, or lacks its
+  tracked branch. Fix the path, or `git -C <path> fetch origin`.
+- **venv**: missing, broken, or without runbot's test packages. Install them with the command
+  doctor prints (uv venvs have no pip: `uv pip install --python <venv>/bin/python …`).
+- **chrome**: without Chrome or Chromium, tours are skipped here but run on runbot.
+- **data**: the data directory (`~/.local/share/odoo-ci`, or `data_dir` in `[general]`) must be
+  writable, with room for templates and run databases.
+- **daemon**: "running older odoo-ci code" after an upgrade: `odoo-ci daemon stop`. If it does not
+  start, its log is `daemon.log` in the data directory.
+- **repo**: the Odoo version of the repo (from the branch name, `.gitmodules` or the manifests)
+  must be in the config; run odoo-ci inside the client repo or pass `--repo`.
+- **base branch**: the base branch is not in your clone: `git fetch origin`, or set `base_branch`
+  in `.odoo-ci.toml`.
+- **submodules**: only needed with `submodules = true` in `.odoo-ci.toml`:
+  `git submodule update --init`.
+
+## For AI agents
+Every command takes `--json` and prints one JSON object (contract: `docs/cli-json.md`); exit codes
+are stable. The skill in `skill/odoo-ci/SKILL.md` teaches the run, failures, fix, rerun loop; copy
+it into your agent's skills directory or ship it with psae-ai.
+
+## Command reference
+| command | what |
+|---|---|
+| `odoo-ci run` | queue a run (fast by default) and follow it |
+| `odoo-ci watch N` | follow a run |
+| `odoo-ci status [N]` | this repo's runs, or one run's summary |
+| `odoo-ci failures N` | failures, yours first |
+| `odoo-ci failure ID` | one failure in full |
+| `odoo-ci results N` | every result |
+| `odoo-ci explain N` | why these tests |
+| `odoo-ci rerun-failed N` | only the failures |
+| `odoo-ci cancel N` | stop a run |
+| `odoo-ci baseline status` / `odoo-ci baseline run` | the base-branch reference |
+| `odoo-ci sources status` / `odoo-ci sources fetch` | the Odoo sources |
+| `odoo-ci daemon status` / `start` / `stop` | the background daemon |
+| `odoo-ci config init` | write the config |
+| `odoo-ci doctor` | check the setup |
+
+`odoo-ci <command> -h` shows each command's options and examples.
