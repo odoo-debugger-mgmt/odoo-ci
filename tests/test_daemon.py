@@ -262,3 +262,23 @@ def test_results_can_be_filtered_by_label(api):
     assert [r["id"] for r in listed("baseline")["results"]] == [result["id"]]
     assert listed("new")["results"] == []
     assert api.http.get(f"/runs/{run_id}").json()["labels"] == {"baseline": 1}
+
+
+def test_health_reports_when_the_daemon_started(api):
+    health = api.http.get("/health").json()
+    assert 0 < health["started_at"] <= time.time()
+
+
+def test_daemon_errors_carry_a_hint(api):
+    with pytest.raises(DaemonError, match="not inside a git repository") as caught:
+        api.client.call("POST", "/runs", json={"repo": "/", "mode": "full"})
+    assert "--repo" in caught.value.hint
+
+
+def test_a_daemon_started_before_the_code_changed_is_stale(api, monkeypatch):
+    from odoo_ci import client as client_mod
+    started = api.http.get("/health").json()["started_at"]
+    monkeypatch.setattr(client_mod, "code_mtime", lambda: started - 1)
+    assert not api.client.stale_daemon()
+    monkeypatch.setattr(client_mod, "code_mtime", lambda: started + 1)
+    assert api.client.stale_daemon()

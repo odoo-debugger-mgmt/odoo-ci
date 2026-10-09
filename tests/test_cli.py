@@ -1,11 +1,14 @@
 import json
+from types import SimpleNamespace
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from odoo_ci import cli
 from odoo_ci import config as config_mod
 from odoo_ci.client import DaemonError, WaitTimeout
+from odoo_ci.follow import Detached
 
 runner = CliRunner()
 
@@ -22,7 +25,15 @@ class FakeClient:
         response = self.responses.get((method, path))
         if isinstance(response, Exception):
             raise response
+        if response is None and method == "GET" and path.endswith("/results"):
+            return {"results": []}
         return response
+
+    def healthy(self):
+        return True
+
+    def stale_daemon(self):
+        return False
 
     def wait(self, run_id, timeout, on_change=None):
         if self.wait_error:
@@ -35,6 +46,11 @@ def run_obj(status="passed", **extra):
            "version": "18.0", "counts": {"pass": 3}, "warnings": [], "error": None}
     run.update(extra)
     return run
+
+
+def results_call(fake) -> dict:
+    """The kwargs of the last results request (views may fetch the run after it)."""
+    return [kwargs for _, path, kwargs in fake.calls if path.endswith("/results")][-1]
 
 
 @pytest.fixture
@@ -97,7 +113,7 @@ def test_failures_lists_fail_and_error_results(fake):
     result = runner.invoke(cli.app, ["failures", "8"])
     assert result.exit_code == 0
     assert "m:C.test_x" in result.stdout and "boom" in result.stdout and "more" not in result.stdout
-    assert fake.calls[-1][2]["params"] == {"status": "fail,error"}
+    assert results_call(fake)["params"] == {"status": "fail,error"}
 
 
 def test_failure_shows_traceback_and_log(fake):
@@ -144,8 +160,10 @@ def test_explain_prints_each_spec_with_its_reasons(monkeypatch):
     result = runner.invoke(cli.app, ["explain", "7"])
 
     assert result.exit_code == 0, result.output
-    assert "2/40 test classes (5%)" in result.output
-    assert "/sale:TestSale" in result.output and "uses sale.order" in result.output
+    assert "2 of 40 test classes (5%)" in result.output
+    assert "sale.order" in result.output and "psae_a/models/sale.py: class SaleOrder" in result.output
+    every = runner.invoke(cli.app, ["explain", "7", "--all"])
+    assert "/sale:TestSale" in every.output and "uses sale.order" in every.output
     as_json = json.loads(runner.invoke(cli.app, ["explain", "7", "--json"]).stdout)
     assert as_json == {"run_id": 7, "mode": "fast", "tags_spec": "/psae_a,/sale:TestSale",
                        "selection": SELECTION}
@@ -180,18 +198,24 @@ def test_failures_can_be_filtered_by_label_and_show_it(fake):
         {"id": 1, "status": "fail", "module": "m", "klass": "C", "method": "test_x", "test_id": "x",
          "duration": 1.0, "message": "boom", "label": "new"}]}
     result = runner.invoke(cli.app, ["failures", "8", "--label", "new"])
-    assert result.exit_code == 0 and "  new  " in result.stdout
-    assert fake.calls[-1][2]["params"] == {"status": "fail,error", "label": "new"}
+    assert result.exit_code == 0 and "yours (new) 1" in result.stdout
+    assert results_call(fake)["params"] == {"status": "fail,error", "label": "new"}
     result = runner.invoke(cli.app, ["failures", "8", "--label", "mine"])
     assert result.exit_code == 2 and "new, baseline or unlabelled" in result.output
 
 
-def test_run_summary_splits_failures_by_label(fake):
+def test_status_shows_the_run_summary_with_its_failures(fake):
     fake.responses[("GET", "/runs/7")] = run_obj(status="failed", counts={"pass": 3, "fail": 3},
                                                  labels={"new": 1, "baseline": 2})
+    fake.responses[("GET", "/runs/7/results")] = {"results": [
+        {"id": 5, "run_id": 7, "test_id": "x", "module": "m", "klass": "C", "method": "test_x",
+         "status": "fail", "duration": 1.0, "message": "boom", "label": "new"}]}
     result = runner.invoke(cli.app, ["status", "7"])
-    assert "failures: 1 new, 2 baseline (not yours)" in result.output
-    assert "next: odoo-ci failures 7 --label new" in result.output
+    assert result.exit_code == 0, result.output
+    assert "yours (new) 1" in result.output and "m:C.test_x" in result.output
+    assert "not yours (baseline: also failing on the base branch) 2" in result.output
+    assert "next: odoo-ci failure 5, fix, then odoo-ci rerun-failed 7" in result.output
+    assert fake.calls[-1][2]["params"] == {"status": "fail,error"}
 
 
 def test_run_failed_takes_the_latest_run_of_the_working_tree_not_a_base_branch_run(fake, tmp_path):
@@ -211,3 +235,132 @@ def test_explain_lists_changes_that_select_nothing(monkeypatch):
     result = runner.invoke(cli.app, ["explain", "7"])
     assert result.exit_code == 0, result.output
     assert "not selected" in result.output and "own field x in Partner" in result.output
+
+
+def test_run_in_a_pipe_queues_and_returns(fake, tmp_path):
+    result = runner.invoke(cli.app, ["run", "--repo", str(tmp_path)])
+    assert result.exit_code == 0
+    assert "run 7 queued · follow it: odoo-ci watch 7" in result.output
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    """stdout is a terminal; `follow` is replaced: it records the run id and returns `final`."""
+    monkeypatch.setattr(cli.ui, "interactive", lambda: True)
+    state = SimpleNamespace(followed=[], final=run_obj(status="failed", counts={"fail": 1},
+                                                       labels={"baseline": 1}))
+
+    def fake_follow(client, run_id, con):
+        state.followed.append(run_id)
+        if isinstance(state.final, Exception):
+            raise state.final
+        return state.final
+
+    monkeypatch.setattr(cli, "follow", fake_follow)
+    return state
+
+
+@pytest.mark.parametrize("status,code", [("passed", 0), ("failed", 1), ("error", 2)])
+def test_run_follows_the_run_in_a_terminal(fake, terminal, tmp_path, status, code):
+    terminal.final = run_obj(status=status)
+    result = runner.invoke(cli.app, ["run", "--repo", str(tmp_path)])
+    assert terminal.followed == [7] and result.exit_code == code, result.output
+    assert f"run 7 {status}" in result.output
+
+
+def test_detach_returns_at_once_and_ctrl_c_says_how_to_come_back(fake, terminal, tmp_path):
+    result = runner.invoke(cli.app, ["run", "--repo", str(tmp_path), "--detach"])
+    assert terminal.followed == [] and result.exit_code == 0 and "odoo-ci watch 7" in result.output
+    terminal.final = Detached(7)
+    result = runner.invoke(cli.app, ["run", "--repo", str(tmp_path)])
+    assert result.exit_code == 130
+    assert "detached: run 7 keeps going" in result.output and "odoo-ci cancel 7" in result.output
+
+
+def test_json_never_follows(fake, terminal, tmp_path):
+    result = runner.invoke(cli.app, ["run", "--repo", str(tmp_path), "--json"])
+    assert terminal.followed == [] and json.loads(result.stdout) == {"run_id": 7}
+
+
+def test_watch_follows_any_run(fake, terminal):
+    result = runner.invoke(cli.app, ["watch", "7"])
+    assert terminal.followed == [7] and result.exit_code == 1
+    assert "nothing of yours failed" in result.output
+
+
+def test_status_lists_this_repos_runs_as_a_table(fake, tmp_path):
+    fake.responses[("GET", "/runs")] = {"runs": [run_obj(id=8, status="running", phase="tests"), run_obj()]}
+    result = runner.invoke(cli.app, ["status", "--repo", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "psae-acme (18.0)" in result.output and "tests · 3 passed" in result.output
+
+
+def test_failures_all_lists_baseline_failures_one_by_one(fake):
+    fake.responses[("GET", "/runs/8/results")] = {"results": [
+        {"id": 1, "status": "fail", "module": "m", "klass": "C", "method": "test_x", "test_id": "x",
+         "duration": 1.0, "message": "boom", "label": "baseline"}]}
+    collapsed = runner.invoke(cli.app, ["failures", "8"])
+    assert "m:C.test_x" not in collapsed.output and "--label baseline" in collapsed.output
+    assert "m:C.test_x" in runner.invoke(cli.app, ["failures", "8", "--all"]).output
+
+
+def test_errors_say_what_to_do(fake):
+    fake.responses[("POST", "/runs")] = DaemonError("Odoo 15.0 is not configured",
+                                                    hint='add [versions."15.0"] to your config')
+    result = runner.invoke(cli.app, ["run"])
+    assert result.exit_code == 2
+    assert "odoo-ci: Odoo 15.0 is not configured" in result.output
+    assert '  fix: add [versions."15.0"] to your config' in result.output
+
+
+def test_failed_without_history_says_how_to_start(fake, tmp_path):
+    fake.responses[("GET", "/runs")] = {"runs": []}
+    result = runner.invoke(cli.app, ["run", "--failed", "--repo", str(tmp_path)])
+    assert result.exit_code == 2 and "fix: start one with `odoo-ci run`" in result.output
+
+
+def test_a_daemon_older_than_the_code_is_reported(fake, monkeypatch, tmp_path):
+    monkeypatch.setattr(fake, "stale_daemon", lambda: True, raising=False)
+    result = runner.invoke(cli.app, ["run", "--repo", str(tmp_path), "--json"])
+    assert result.exit_code == 0
+    assert "the daemon runs older odoo-ci code" in result.output and "odoo-ci daemon stop" in result.output
+
+
+def command_paths():
+    root = typer.main.get_command(cli.app)
+    for name, command in root.commands.items():
+        subcommands = getattr(command, "commands", None)
+        if subcommands:
+            for sub in subcommands:
+                yield [name, sub]
+        else:
+            yield [name]
+
+
+def test_every_command_has_short_help_and_examples():
+    top = runner.invoke(cli.app, ["-h"])
+    assert top.exit_code == 0 and "daily loop" in top.output and "--install-completion" in top.output
+    for path in command_paths():
+        result = runner.invoke(cli.app, [*path, "-h"])
+        assert result.exit_code == 0, path
+        assert "Examples" in result.output and f"odoo-ci {' '.join(path)}" in result.output, path
+        assert set(cli.EXAMPLES) >= {" ".join(path)}
+
+
+def test_completion_offers_this_repos_run_ids_and_labels(monkeypatch):
+    client = FakeClient({("GET", "/runs"): {"runs": [{"id": 42}, {"id": 41}, {"id": 7}]}})
+    monkeypatch.setattr(cli, "_client", lambda: client)
+    assert cli._complete_run_ids("4") == ["42", "41"]
+    monkeypatch.setattr(client, "healthy", lambda: False)
+    assert cli._complete_run_ids("") == []
+    assert cli._complete_labels("b") == ["baseline"]
+
+
+def test_failures_of_a_baseline_run_are_failing_on_the_base_branch(fake):
+    fake.responses[("GET", "/runs/18")] = run_obj(id=18, mode="baseline", status="failed")
+    fake.responses[("GET", "/runs/18/results")] = {"results": [
+        {"id": 1, "run_id": 18, "status": "fail", "module": "m", "klass": "C", "method": "test_x",
+         "test_id": "x", "duration": 1.0, "message": "boom", "label": None}]}
+    result = runner.invoke(cli.app, ["failures", "18"])
+    assert "failing on the base branch 1" in result.output and "labelled" not in result.output
+    assert json.loads(runner.invoke(cli.app, ["failures", "18", "--json"]).stdout)["results"][0]["id"] == 1

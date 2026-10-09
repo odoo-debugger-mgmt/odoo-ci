@@ -41,12 +41,15 @@ class TemplateManager:
 
     def ensure(self, *, project_id: int, env: OdooEnv, snapshot: Snapshot, content_key: str,
                tree: Path, roots: list[str], scope: list[str], logdir: Path,
-               cancel: threading.Event) -> Template:
+               cancel: threading.Event, on_build=None) -> Template:
+        """The template for this key: reused when ready, else built (`on_build()` is called first)."""
         key = template_key(env.version, snapshot.shas(), content_key, scope, env.demo)
         row = self.store.get_template(key)
         if row and row["status"] == "ready" and self.pg.exists(row["dbname"]):
             self.store.touch_template(key)
             return Template(key, row["dbname"], row["installed"], [])
+        if on_build is not None:
+            on_build()
         return self._build(key, project_id, env, snapshot, tree, roots, logdir, cancel)
 
     def _build(self, key, project_id, env, snapshot, tree, roots, logdir, cancel) -> Template:

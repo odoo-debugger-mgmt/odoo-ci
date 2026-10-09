@@ -94,10 +94,11 @@ def resolve_project(path: Path, cfg: Config) -> Project:
     try:
         root = repo_root(path)
     except GitError as e:
-        raise ProjectError(str(e)) from e
+        raise ProjectError(str(e), hint=e.hint) from e
     settings = load_settings(root)
     version = detect_version(root)
     if version not in cfg.versions:
-        raise ProjectError(f'Odoo {version} is not configured; add [versions."{version}"] to your '
-                           "config or run `odoo-ci config init`")
+        raise ProjectError(f"Odoo {version} is not configured",
+                           hint=f'add [versions."{version}"] to your odoo-ci config, or rerun '
+                                "`odoo-ci config init`")
     return Project(root, root.name, version, resolve_base_ref(root, version, settings), settings)

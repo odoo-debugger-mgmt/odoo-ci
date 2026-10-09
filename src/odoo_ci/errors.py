@@ -2,7 +2,11 @@
 
 
 class OdooCiError(Exception):
-    """Base class for expected, user-facing errors."""
+    """Base class for expected, user-facing errors. `hint`: what the user can do about it."""
+
+    def __init__(self, message: str = "", hint: str | None = None):
+        super().__init__(message)
+        self.hint = hint
 
 
 class ConfigError(OdooCiError):

@@ -48,3 +48,8 @@ def test_contract_says_labels_lists_only_nonzero_counts():
 def test_contract_documents_additive_changes():
     contract = (ROOT / "docs" / "cli-json.md").read_text()
     assert '"additive"' in contract and "checks every model" in contract
+
+
+def test_contract_documents_the_queue():
+    contract = (ROOT / "docs" / "cli-json.md").read_text()
+    assert '"queue"' in contract and '"ahead"' in contract

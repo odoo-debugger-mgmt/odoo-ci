@@ -64,8 +64,9 @@ def test_load_config_defaults(tmp_path):
 
 
 def test_missing_config_tells_how_to_create_it(tmp_path):
-    with pytest.raises(ConfigError, match="odoo-ci config init"):
+    with pytest.raises(ConfigError, match="no config at") as caught:
         load_config(tmp_path / "missing.toml")
+    assert "odoo-ci config init" in caught.value.hint
 
 
 def test_version_without_odoo_source_is_rejected(tmp_path):
