@@ -116,3 +116,16 @@ def test_repo_check_resolves_the_project(tmp_path):
 
 def test_run_checks_stops_after_a_broken_config(tmp_path):
     assert [c.name for c in doctor.run_checks(tmp_path / "missing.toml", None)] == ["config"]
+
+
+def test_every_failing_repo_check_has_a_fix(tmp_path):
+    plain = make_repo(tmp_path / "not-odoo", {"README": "x"})  # a git repo, but no Odoo version anywhere
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    check = doctor.check_repo(plain, cfg)[0]
+    assert check.status == doctor.FAIL and "cannot tell the Odoo version" in check.detail
+    assert check.fix and "--repo" in check.fix
+    nobase = make_repo(tmp_path / "psae-nobase", {"psae_x/__manifest__.py": manifest(), "psae_x/__init__.py": ""},
+                       branch="18.0-x")
+    check = doctor.check_repo(nobase, cfg)[0]
+    assert check.status == doctor.FAIL and "no base branch" in check.detail and "base_branch" in check.fix

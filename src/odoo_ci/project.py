@@ -44,7 +44,7 @@ def load_settings(root: Path) -> RepoSettings:
     try:
         raw = tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as e:
-        raise ProjectError(f"{path}: {e}") from e
+        raise ProjectError(f"{path}: {e}", hint=f"fix the TOML syntax of {path}") from e
     modules = raw.get("modules")
     return RepoSettings(
         base_branch=raw.get("base_branch"),
@@ -73,21 +73,24 @@ def detect_version(root: Path) -> str:
     if seen:
         return seen.most_common(1)[0][0]
     raise ProjectError(f"cannot tell the Odoo version of {root}: no version in the branch name, "
-                       ".gitmodules or module manifests")
+                       ".gitmodules or module manifests",
+                       hint="run odoo-ci inside an Odoo client repo, or pass --repo PATH; a branch named "
+                            "like 18.0-… also tells the version")
 
 
 def resolve_base_ref(root: Path, version: str, settings: RepoSettings) -> str:
     if settings.base_branch:
         ref = settings.base_branch if "/" in settings.base_branch else f"origin/{settings.base_branch}"
         if rev_parse(root, ref) is None:
-            raise ProjectError(f"base branch {ref} (from {SETTINGS_FILE}) not found; run `git fetch`")
+            raise ProjectError(f"base branch {ref} (from {SETTINGS_FILE}) not found",
+                               hint=f"git -C {root} fetch, or fix base_branch in {SETTINGS_FILE}")
         return ref
     tried = [c.format(version=version) for c in BASE_CANDIDATES]
     for ref in tried:
         if rev_parse(root, ref):
             return ref
-    raise ProjectError(f"no base branch found in {root} (tried {', '.join(tried)}); "
-                       f"set base_branch in {SETTINGS_FILE}")
+    raise ProjectError(f"no base branch found in {root} (tried {', '.join(tried)})",
+                       hint=f"git -C {root} fetch origin, or set base_branch in {SETTINGS_FILE}")
 
 
 def resolve_project(path: Path, cfg: Config) -> Project:
