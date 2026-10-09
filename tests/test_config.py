@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from odoo_ci.config import DEFAULT_EXCLUDE_TESTS, config_from_odools, load_config
+from odoo_ci.config import DEFAULT_EXCLUDE_TESTS, append_versions, config_from_odools, config_text, load_config
 from odoo_ci.errors import ConfigError
 
 ODOOLS = """
@@ -124,3 +124,18 @@ def test_background_baselines_default_on_and_can_be_turned_off(tmp_path):
     assert load_config(path).background_baselines is True
     path.write_text("[general]\nbackground_baselines = false\n" + MINIMAL)
     assert load_config(path).background_baselines is False
+
+
+def test_versions_render_to_a_loadable_config_and_append_only_adds(tmp_path):
+    v18 = {"18.0": {"venv": tmp_path / "venv-18.0", "sources": {"odoo": tmp_path / "odoo-18.0"}}}
+    path = tmp_path / "config.toml"
+    path.write_text(config_text(v18, "the test"))
+    assert set(load_config(path).versions) == {"18.0"}
+    before = path.read_text()
+    v17 = {"17.0": {"venv": tmp_path / "v17", "sources": {"odoo": tmp_path / "o17",
+                                                         "design-themes": tmp_path / "t17"}}}
+    assert append_versions(path, {**v18, **v17}) == ["17.0"]
+    assert path.read_text().startswith(before)
+    cfg = load_config(path)
+    assert set(cfg.versions) == {"17.0", "18.0"} and "design-themes" in cfg.versions["17.0"].sources
+    assert append_versions(path, v18) == []
