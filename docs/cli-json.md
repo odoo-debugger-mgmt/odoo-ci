@@ -91,6 +91,17 @@ All result fields plus `traceback`, `log_tail` (last lines of the worker log), `
  "last_fetch": "1790000000.0", "last_fetch_results": {"18.0/odoo": "ok"}}
 ```
 
+## Doctor (`odoo-ci doctor --json`)
+
+```json
+{"ok": false, "checks": [{"name": "postgres", "status": "fail", "detail": "cannot connect: …",
+                          "fix": "start PostgreSQL, or set [postgres] host/port/user in the odoo-ci config"}]}
+```
+
+`status`: `ok` | `warn` | `fail`; `fix` is `null` for `ok`. Exit code 1 when a check fails, else 0.
+Checks: `config`, `postgres`, `<version> <source>` and `<version> venv` per configured version,
+`chrome`, `data`, `daemon`, and with a repo `repo`, `base branch`, `submodules`.
+
 ## Exit codes
 
 `0` ok / run passed · `1` run failed · `2` error, run error/cancelled/aborted, bad usage ·

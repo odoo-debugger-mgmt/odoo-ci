@@ -9,6 +9,7 @@ from odoo_ci import cli
 from odoo_ci import config as config_mod
 from odoo_ci.client import DaemonError, WaitTimeout
 from odoo_ci.follow import Detached
+from odoo_ci.doctor import Check
 
 runner = CliRunner()
 
@@ -364,3 +365,27 @@ def test_failures_of_a_baseline_run_are_failing_on_the_base_branch(fake):
     result = runner.invoke(cli.app, ["failures", "18"])
     assert "failing on the base branch 1" in result.output and "labelled" not in result.output
     assert json.loads(runner.invoke(cli.app, ["failures", "18", "--json"]).stdout)["results"][0]["id"] == 1
+
+
+CHECKS = [Check("config", "ok", "/c.toml (versions: 18.0)"),
+          Check("postgres", "fail", "cannot connect", "start PostgreSQL")]
+
+
+def test_doctor_prints_each_check_with_its_fix_and_exits_1_on_a_problem(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(cli, "run_checks", lambda path, repo: seen.append(repo) or CHECKS)
+    result = runner.invoke(cli.app, ["doctor", "--repo", str(tmp_path)])
+    assert result.exit_code == 1 and seen == [tmp_path]
+    assert "✗ postgres" in result.output and "fix: start PostgreSQL" in result.output
+    data = json.loads(runner.invoke(cli.app, ["doctor", "--json"]).stdout)
+    assert data == {"ok": False, "checks": [
+        {"name": "config", "status": "ok", "detail": "/c.toml (versions: 18.0)", "fix": None},
+        {"name": "postgres", "status": "fail", "detail": "cannot connect", "fix": "start PostgreSQL"}]}
+
+
+def test_doctor_skips_the_repo_outside_a_git_repo(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(cli, "run_checks", lambda path, repo: seen.append(repo) or CHECKS[:1])
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(cli.app, ["doctor"])
+    assert result.exit_code == 0 and seen == [None] and "all good" in result.output

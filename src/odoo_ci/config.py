@@ -86,7 +86,7 @@ def _default_workers() -> int:
 
 def load_config(path: Path = CONFIG_PATH) -> Config:
     if not path.exists():
-        raise ConfigError(f"no config at {path}", hint="create it with `odoo-ci config init`")
+        raise ConfigError(f"no config at {path}", hint="create it with `odoo-ci config init`, then check it with `odoo-ci doctor`")
     try:
         raw = tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as e:

@@ -53,7 +53,7 @@ class DaemonClient:
             if self.healthy():
                 return
             time.sleep(0.3)
-        raise DaemonError("the odoo-ci daemon did not start", hint=f"read its log: {log}")
+        raise DaemonError("the odoo-ci daemon did not start", hint=f"read its log: {log}; `odoo-ci doctor` checks the setup")
 
     def call(self, method: str, path: str, **kwargs) -> dict:
         self.ensure_running()

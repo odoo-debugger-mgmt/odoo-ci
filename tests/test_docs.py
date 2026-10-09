@@ -53,3 +53,8 @@ def test_contract_documents_additive_changes():
 def test_contract_documents_the_queue():
     contract = (ROOT / "docs" / "cli-json.md").read_text()
     assert '"queue"' in contract and '"ahead"' in contract
+
+
+def test_contract_documents_doctor():
+    contract = (ROOT / "docs" / "cli-json.md").read_text()
+    assert "odoo-ci doctor" in contract and '"checks"' in contract

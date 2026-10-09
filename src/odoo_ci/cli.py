@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Optional
 
@@ -12,7 +13,9 @@ import typer
 from . import config as config_mod
 from .client import DaemonClient, WaitTimeout
 from .config import config_from_odools, load_config
+from .doctor import run_checks
 from .errors import OdooCiError
+from .gitutil import repo_root
 from . import ui
 from .follow import Detached, follow
 
@@ -41,8 +44,12 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
     "daemon status": [("odoo-ci daemon status", "is it running?")],
     "config init": [("odoo-ci config init", "import the version profiles of ~/Dev/odools.toml"),
                     ("odoo-ci config init --from ~/odools.toml", "from another file")],
+    "doctor": [("odoo-ci doctor", "check the setup; every problem comes with its fix"),
+               ("odoo-ci doctor --repo ~/Dev/custom/psae-acme", "also check a client repo")],
 }
-TOP_EPILOG = ("The daily loop: odoo-ci run, then odoo-ci failures N, fix, then odoo-ci rerun-failed N; "
+TOP_EPILOG = ("New here? odoo-ci doctor checks your setup, and docs/guide.md in the odoo-ci repo explains "
+              "the daily loop.\n\n"
+              "The daily loop: odoo-ci run, then odoo-ci failures N, fix, then odoo-ci rerun-failed N; "
               "odoo-ci run --full before asking for review.\n\n"
               "Agents: add --json to any command (docs/cli-json.md in the odoo-ci repo).")
 
@@ -393,6 +400,27 @@ def daemon_status(as_json: bool = _json_option()):
         raise typer.Exit(1)
     _emit(_call(client, "GET", "/health"), as_json,
           lambda d: typer.echo(f"daemon running (pid {d['pid']}, version {d['version']})"))
+
+
+def _git_repo_or_none(path: Path) -> Path | None:
+    try:
+        return repo_root(path)
+    except OdooCiError:
+        return None
+
+
+@app.command("doctor", epilog=_examples("doctor"))
+def doctor_command(
+    repo: Optional[Path] = typer.Option(None, "--repo", help="Also check this client repo (default: the "
+                                                             "current directory, when it is a git repo)."),
+    as_json: bool = _json_option(),
+):
+    """Check the setup and say how to fix each problem: config, PostgreSQL, sources, venvs, Chrome, daemon, repo."""
+    target = repo if repo is not None else _git_repo_or_none(Path.cwd())
+    checks = [asdict(c) for c in run_checks(config_mod.CONFIG_PATH, target)]
+    ok = all(c["status"] != "fail" for c in checks)
+    _emit({"ok": ok, "checks": checks}, as_json, lambda d: ui.render_checks(_console(), d["checks"]))
+    raise typer.Exit(0 if ok else 1)
 
 
 @config_app.command("init", epilog=_examples("config init"))

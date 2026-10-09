@@ -374,3 +374,18 @@ def test_failures_of_a_base_branch_run_are_not_called_unlabelled():
     assert lines[0] == "failing on the base branch 1" and not any("labelled" in line for line in lines)
     detail = render(ui.render_failure, UNLABELLED, root=None, on_base=True)
     assert "labelled" not in detail and "fails on the base branch" in detail
+
+
+def test_checks_show_a_mark_the_detail_and_the_fix():
+    checks = [{"name": "config", "status": "ok", "detail": "/c.toml (versions: 18.0)", "fix": None},
+              {"name": "18.0 venv", "status": "warn", "detail": "lacks websocket-client",
+               "fix": "uv pip install --python /v/bin/python websocket-client"},
+              {"name": "postgres", "status": "fail", "detail": "cannot connect", "fix": "start PostgreSQL"}]
+    assert squash(render(ui.render_checks, checks)) == [
+        "✓ config /c.toml (versions: 18.0)",
+        "! 18.0 venv lacks websocket-client",
+        "fix: uv pip install --python /v/bin/python websocket-client",
+        "✗ postgres cannot connect",
+        "fix: start PostgreSQL",
+        "1 problem to fix, 1 warning"]
+    assert squash(render(ui.render_checks, checks[:1]))[-1] == "✓ all good"
