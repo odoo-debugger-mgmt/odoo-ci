@@ -331,3 +331,46 @@ def test_baseline_status_does_not_offer_a_baseline_that_is_already_coming():
             "baseline": None, "pending": pending}
     assert squash(render(ui.render_baseline, data, now=NOW))[1:] == [
         "baseline: none for the current sources yet", "pending: run 9 running · tests · no results yet"]
+
+
+UNLABELLED = {**FAIL_NEW, "id": 347, "klass": "TestNew2", "label": None}
+
+
+def test_daemon_text_that_looks_like_markup_prints_verbatim():
+    tags = render(ui.render_explain, {"run_id": 7, "mode": "tags", "tags_spec": "/web:TestUi.test_01[foo]",
+                                      "selection": None}, show_all=False)
+    assert "/web:TestUi.test_01[foo]" in tags
+    odd = {**SEL, "reasons": {**SEL["reasons"], "/psae_x": ["changed in this branch [/x]"]}}
+    data = {"run_id": 42, "mode": "fast", "tags_spec": "x", "selection": odd}
+    assert "changed in this branch [/x]" in render(ui.render_explain, data, show_all=True)
+    render(ui.render_explain, data, show_all=False)  # no MarkupError
+
+
+def test_unlabelled_failures_are_listed_and_say_whether_labels_will_come():
+    waiting = squash(render(ui.render_run, run(labels={"unlabelled": 1}), [UNLABELLED], now=NOW))
+    assert "not labelled yet 1: being checked against the base branch · odoo-ci watch 42" in waiting
+    assert "✗ 347 psae_x:TestNew2.test_bar AssertionError: 1 != 2" in waiting
+
+    running = squash(render(ui.render_run, run(status="running", phase="tests", labels={"unlabelled": 1}),
+                            [UNLABELLED], now=NOW))
+    assert "not labelled yet 1: checked against the base branch when the run ends" in running
+
+    stopped = squash(render(ui.render_run, run(status="cancelled", labels={"unlabelled": 1}), [UNLABELLED],
+                            now=NOW))
+    assert "not labelled 1: the run was stopped before they were checked" in stopped
+    assert stopped[-1] == "next: odoo-ci failure 347" and not any("watch" in line for line in stopped)
+
+    stuck = run(labels={"unlabelled": 1}, warnings=[
+        "could not check the failures on the base branch (run 43 ended in error); they stay unlabelled"])
+    stuck_lines = squash(render(ui.render_run, stuck, [UNLABELLED], now=NOW))
+    assert "not labelled 1: the base-branch check could not label them (see the warning)" in stuck_lines
+    assert stuck_lines[-1] == "next: odoo-ci failure 347"
+    assert ui.labels_pending(run(labels={"unlabelled": 1}))
+    assert not ui.labels_pending(stuck) and not ui.labels_pending(run(mode="baseline", labels={"unlabelled": 1}))
+
+
+def test_failures_of_a_base_branch_run_are_not_called_unlabelled():
+    lines = squash(render(ui.render_failures, [UNLABELLED], run_id=18, show_baseline=False, on_base=True))
+    assert lines[0] == "failing on the base branch 1" and not any("labelled" in line for line in lines)
+    detail = render(ui.render_failure, UNLABELLED, root=None, on_base=True)
+    assert "labelled" not in detail and "fails on the base branch" in detail

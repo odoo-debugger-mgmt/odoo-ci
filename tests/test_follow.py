@@ -115,3 +115,26 @@ def test_the_labelling_run_is_preferred_over_a_background_baseline():
                              state(status="failed", labels={"new": 1})], runs)
     _, lines = go(client)
     assert "· checking 1 failure on the base branch (run 15 running) · Ctrl-C to skip" in lines
+
+
+def ticking():
+    now = [NOW]
+
+    def clock():
+        now[0] += 2.0
+        return now[0]
+    return clock
+
+
+def test_base_branch_runs_are_never_waited_for_labels():
+    client = ScriptedClient([state(mode="baseline", status="failed", labels={"unlabelled": 80})])
+    go(client)
+    assert client.calls == 1
+
+
+def test_the_label_wait_stops_when_nothing_is_checking():
+    client = ScriptedClient([state(status="failed", labels={"unlabelled": 1})], runs=[])
+    buf = io.StringIO()
+    follow.follow(client, 42, ui.make_console(buf, plain=True, width=200), sleep=lambda s: None,
+                  clock=ticking())
+    assert client.calls <= 4

@@ -16,6 +16,7 @@ from . import ui
 
 TERMINAL = ("passed", "failed", "error", "cancelled", "aborted")
 LABEL_WAIT = 900.0  # seconds to keep following for labels after the run ends (Ctrl-C skips)
+IDLE_POLLS = 3  # polls without a checking run before giving up (the daemon queues it just after the run)
 
 
 class Detached(Exception):
@@ -102,10 +103,13 @@ def follow(client, run_id: int, con, *, poll: float = 2.0, clock=time.time, slee
             line.show(ui.progress_text(run, hint=hint), clock() - started)
             sleep(poll)
             run = client.call("GET", f"/runs/{run_id}")
-        deadline = clock() + label_wait
-        while (run["status"] in ("passed", "failed") and (run.get("labels") or {}).get("unlabelled")
-               and clock() < deadline):
-            line.show(ui.labelling_text(run, _checking_run(client, run)), None)
+        deadline, idle = clock() + label_wait, 0
+        while ui.labels_pending(run) and clock() < deadline:
+            check = _checking_run(client, run)
+            idle = 0 if check else idle + 1
+            if idle >= IDLE_POLLS:
+                break  # no base-branch run is queued or running: the labels will not come while we wait
+            line.show(ui.labelling_text(run, check), None)
             sleep(poll)
             run = client.call("GET", f"/runs/{run_id}")
         return run

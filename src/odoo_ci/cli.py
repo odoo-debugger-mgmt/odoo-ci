@@ -265,9 +265,14 @@ def failures(
         if label not in LABELS:
             _fail("--label must be new, baseline or unlabelled")
         params["label"] = label
-    _emit(_call(_get_client(), "GET", f"/runs/{run_id}/results", params=params), as_json,
-          lambda d: ui.render_failures(_console(), d["results"], run_id=run_id,
-                                       show_baseline=show_all or label == "baseline"))
+    client = _get_client()
+
+    def human(d: dict) -> None:
+        run = _call(client, "GET", f"/runs/{run_id}") or {}
+        ui.render_failures(_console(), d["results"], run_id=run_id, show_baseline=show_all or label == "baseline",
+                           on_base=run.get("mode") in ui.ON_BASE)
+
+    _emit(_call(client, "GET", f"/runs/{run_id}/results", params=params), as_json, human)
 
 
 @app.command(epilog=_examples("failure"))
@@ -277,7 +282,7 @@ def failure(result_id: int, as_json: bool = _json_option()):
 
     def human(r: dict) -> None:
         run = _call(client, "GET", f"/runs/{r['run_id']}") or {}
-        ui.render_failure(_console(), r, root=run.get("project_root"))
+        ui.render_failure(_console(), r, root=run.get("project_root"), on_base=run.get("mode") in ui.ON_BASE)
 
     _emit(_call(client, "GET", f"/results/{result_id}"), as_json, human)
 

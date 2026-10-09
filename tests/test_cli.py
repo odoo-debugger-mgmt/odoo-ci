@@ -48,6 +48,11 @@ def run_obj(status="passed", **extra):
     return run
 
 
+def results_call(fake) -> dict:
+    """The kwargs of the last results request (views may fetch the run after it)."""
+    return [kwargs for _, path, kwargs in fake.calls if path.endswith("/results")][-1]
+
+
 @pytest.fixture
 def fake(monkeypatch):
     client = FakeClient({("POST", "/runs"): {"run_id": 7}})
@@ -108,7 +113,7 @@ def test_failures_lists_fail_and_error_results(fake):
     result = runner.invoke(cli.app, ["failures", "8"])
     assert result.exit_code == 0
     assert "m:C.test_x" in result.stdout and "boom" in result.stdout and "more" not in result.stdout
-    assert fake.calls[-1][2]["params"] == {"status": "fail,error"}
+    assert results_call(fake)["params"] == {"status": "fail,error"}
 
 
 def test_failure_shows_traceback_and_log(fake):
@@ -194,7 +199,7 @@ def test_failures_can_be_filtered_by_label_and_show_it(fake):
          "duration": 1.0, "message": "boom", "label": "new"}]}
     result = runner.invoke(cli.app, ["failures", "8", "--label", "new"])
     assert result.exit_code == 0 and "yours (new) 1" in result.stdout
-    assert fake.calls[-1][2]["params"] == {"status": "fail,error", "label": "new"}
+    assert results_call(fake)["params"] == {"status": "fail,error", "label": "new"}
     result = runner.invoke(cli.app, ["failures", "8", "--label", "mine"])
     assert result.exit_code == 2 and "new, baseline or unlabelled" in result.output
 
@@ -349,3 +354,13 @@ def test_completion_offers_this_repos_run_ids_and_labels(monkeypatch):
     monkeypatch.setattr(client, "healthy", lambda: False)
     assert cli._complete_run_ids("") == []
     assert cli._complete_labels("b") == ["baseline"]
+
+
+def test_failures_of_a_baseline_run_are_failing_on_the_base_branch(fake):
+    fake.responses[("GET", "/runs/18")] = run_obj(id=18, mode="baseline", status="failed")
+    fake.responses[("GET", "/runs/18/results")] = {"results": [
+        {"id": 1, "run_id": 18, "status": "fail", "module": "m", "klass": "C", "method": "test_x",
+         "test_id": "x", "duration": 1.0, "message": "boom", "label": None}]}
+    result = runner.invoke(cli.app, ["failures", "18"])
+    assert "failing on the base branch 1" in result.output and "labelled" not in result.output
+    assert json.loads(runner.invoke(cli.app, ["failures", "18", "--json"]).stdout)["results"][0]["id"] == 1

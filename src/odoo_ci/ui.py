@@ -21,6 +21,7 @@ STYLE = {"passed": "green", "failed": "red", "error": "red", "cancelled": "yello
 RESULT_STYLE = {"pass": "green", "fail": "red", "error": "red", "skip": "yellow"}
 COUNT_WORDS = (("pass", "passed"), ("fail", "failed"), ("error", "error"), ("skip", "skipped"))
 ON_BASE = ("baseline", "basecheck")  # runs of the base branch: their failures are never labelled
+STAY_UNLABELLED = "stay unlabelled"  # in the daemon's warning when the base-branch check gave up
 
 
 def interactive() -> bool:
@@ -33,7 +34,7 @@ def make_console(file=None, *, plain: bool | None = None, width: int | None = No
     if plain is None:
         plain = not (file or sys.stdout).isatty() or "NO_COLOR" in os.environ
     return Console(file=file, width=width, no_color=plain, force_terminal=False if plain else None,
-                   highlight=False, emoji=False, soft_wrap=True)
+                   highlight=False, emoji=False, markup=False, soft_wrap=True)
 
 
 def ago(ts: float | None, now: float) -> str:
@@ -195,6 +196,14 @@ def yours_text(run: dict) -> str:
     return ", ".join(p for p in parts if p)
 
 
+def labels_pending(run: dict) -> bool:
+    """Whether this finished run's unlabelled failures will still be labelled (the daemon labels
+    passed/failed runs of the working tree, unless its base-branch check gave up)."""
+    return (run["mode"] not in ON_BASE and run["status"] in ("passed", "failed")
+            and bool((run.get("labels") or {}).get("unlabelled"))
+            and not any(STAY_UNLABELLED in w for w in run.get("warnings") or []))
+
+
 def next_step(run: dict, failures: list[dict]) -> str | None:
     """The command to type next, with real ids; None when there is nothing to do."""
     rid, status, labels = run["id"], run["status"], run.get("labels") or {}
@@ -210,7 +219,10 @@ def next_step(run: dict, failures: list[dict]) -> str | None:
     if new:
         return f"odoo-ci failure {new[0]['id']}, fix, then odoo-ci rerun-failed {rid}"
     if labels.get("unlabelled"):
-        return f"odoo-ci watch {rid} (labels arrive in a few minutes)"
+        if labels_pending(run):
+            return f"odoo-ci watch {rid} (labels arrive in a few minutes)"
+        first = next((r for r in failures if r.get("label") is None), None)
+        return f"odoo-ci failure {first['id']}" if first else f"odoo-ci failures {rid}"
     if status == "passed" and run["mode"] != "full":
         return "before asking for review: odoo-ci run --full"
     return None
@@ -225,8 +237,19 @@ def _label_groups(con: Console, run: dict, failures: list[dict]) -> None:
         if labels["new"] > NEW_SHOWN:
             con.print(f"    … {labels['new'] - NEW_SHOWN} more: odoo-ci failures {rid} --label new")
     if labels.get("unlabelled"):
-        con.print(f"  not labelled yet {labels['unlabelled']}: being checked against the base branch "
-                  f"{DOT} odoo-ci watch {rid}")
+        n = labels["unlabelled"]
+        if run["status"] in ("queued", "running"):
+            con.print(f"  not labelled yet {n}: checked against the base branch when the run ends")
+        elif labels_pending(run):
+            con.print(f"  not labelled yet {n}: being checked against the base branch {DOT} odoo-ci watch {rid}")
+        elif run["status"] in ("cancelled", "aborted"):
+            con.print(f"  not labelled {n}: the run was stopped before they were checked")
+        else:
+            con.print(f"  not labelled {n}: the base-branch check could not label them (see the warning)")
+        for r in [r for r in failures if r.get("label") is None][:NEW_SHOWN]:
+            con.print(failure_line(r, indent=4))
+        if n > NEW_SHOWN:
+            con.print(f"    … {n - NEW_SHOWN} more: odoo-ci failures {rid} --label unlabelled")
     if labels.get("baseline"):
         con.print(f"  not yours (baseline: also failing on the base branch) {labels['baseline']} "
                   f"{DOT} odoo-ci failures {rid} --label baseline")
@@ -324,10 +347,18 @@ LABEL_MEANING = {"new": "yours: does not fail on the base branch",
 FRAME = re.compile(r'^\s*File "([^"]+)"')
 
 
-def render_failures(con: Console, results: list[dict], *, run_id: int, show_baseline: bool) -> None:
-    """Failures grouped yours / not labelled yet / not yours; baseline collapsed unless asked."""
+def render_failures(con: Console, results: list[dict], *, run_id: int, show_baseline: bool,
+                    on_base: bool = False) -> None:
+    """Failures grouped yours / not labelled yet / not yours; baseline collapsed unless asked.
+    A run of the base branch (`on_base`) has no labels: its failures are listed as they are."""
     if not results:
         con.print(f"no failures in run {run_id}")
+        return
+    if on_base:
+        con.print(Text(f"failing on the base branch {len(results)}", style="bold"))
+        for r in sorted(results, key=test_name):
+            con.print(failure_line(r, indent=2, with_duration=True))
+        con.print(Text(f"next: odoo-ci failure {min(results, key=test_name)['id']}", style="bold"))
         return
     shown: list[dict] = []
     for label, title in LABEL_GROUPS:
@@ -366,14 +397,16 @@ def frame_style(line: str, root: str | None) -> str:
     return "dim"
 
 
-def render_failure(con: Console, r: dict, *, root: str | None) -> None:
+def render_failure(con: Console, r: dict, *, root: str | None, on_base: bool = False) -> None:
     failed = r["status"] in ("fail", "error")
     extra = "".join(f", {part}" for part in (
         f"worker {r['worker']}" if r.get("worker") is not None else "",
         duration(r["duration"]) if r.get("duration") is not None else "") if part)
     con.print(Text.assemble((f"{FAIL if failed else DOT} {r['status']}", RESULT_STYLE.get(r["status"], "")),
                             "  ", (test_name(r), "bold"), f"  (result {r['id']}, run {r['run_id']}{extra})"))
-    if failed:
+    if failed and on_base:
+        con.print("  fails on the base branch: this run tests the base branch, not your changes")
+    elif failed:
         con.print(f"  {LABEL_MEANING.get(r.get('label'), LABEL_MEANING[None])}")
     if kind_text(r):
         con.print(f"  {kind_text(r)}")

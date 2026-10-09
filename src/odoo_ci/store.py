@@ -222,7 +222,7 @@ class Store:
     def pending_baseline(self, project_id: int) -> dict | None:
         rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' "
                            "AND r.status IN ('queued', 'running') ORDER BY r.id DESC LIMIT 1", (project_id,))
-        return rows[0] if rows else None
+        return self._with_counts(rows[0]) if rows else None
 
     def failing_keys(self, run_id: int) -> set[tuple[str, str | None, str | None]]:
         rows = self._query("SELECT test_id, klass, method FROM results "

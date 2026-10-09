@@ -240,3 +240,10 @@ def test_queued_runs_know_how_many_start_before_them(store, tmp_path):
     assert store.get_run(running)["queue"] is None
     assert [r["queue"] for r in store.list_runs(root, 2)] == [{"ahead": 1, "running": running},
                                                               {"ahead": 0, "running": running}]
+
+
+def test_a_pending_baseline_has_its_counts_and_queue_position(store, tmp_path):
+    pid, baseline = new_run(store, tmp_path / "repo", mode="baseline")
+    pending = store.pending_baseline(pid)
+    assert pending["id"] == baseline and pending["counts"] == {} and pending["queue"] == {"ahead": 0,
+                                                                                          "running": None}
