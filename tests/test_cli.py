@@ -9,6 +9,8 @@ from odoo_ci import cli
 from odoo_ci import config as config_mod
 from odoo_ci.client import DaemonError, WaitTimeout
 from odoo_ci.follow import Detached
+from odoo_ci.doctor import Check
+from tests.helpers import make_repo
 
 runner = CliRunner()
 
@@ -133,18 +135,57 @@ def test_daemon_errors_are_reported_cleanly(fake):
     assert result.exit_code == 2 and "odoo-ci: Odoo 15.0 is not configured" in result.output
 
 
-def test_config_init_writes_once(monkeypatch, tmp_path):
+ODOOLS_18 = ('[[config]]\nname = "18.0"\nodoo_path = "/o"\naddons_paths = []\n'
+             'python_path = "/v/bin/python"\n')
+
+
+def test_config_init_imports_odools_once_then_only_adds(monkeypatch, tmp_path):
     target = tmp_path / "cfg" / "config.toml"
     monkeypatch.setattr(config_mod, "CONFIG_PATH", target)
     odools = tmp_path / "odools.toml"
-    odools.write_text('[[config]]\nname = "18.0"\nodoo_path = "/o"\naddons_paths = []\n'
-                      'python_path = "/v/bin/python"\n')
+    odools.write_text(ODOOLS_18)
 
     first = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
-    second = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
+    assert first.exit_code == 0, first.output
+    assert '[versions."18.0"]' in target.read_text() and "next: odoo-ci doctor" in first.output
+    written = target.read_text()
 
-    assert first.exit_code == 0 and '[versions."18.0"]' in target.read_text()
-    assert second.exit_code == 2 and "--force" in second.output
+    second = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
+    assert second.exit_code == 0 and "already has every version found" in second.output
+    assert target.read_text() == written
+
+    forced = runner.invoke(cli.app, ["config", "init", "--from", str(odools), "--force"])
+    assert forced.exit_code == 0 and "wrote" in forced.output
+
+    missing = runner.invoke(cli.app, ["config", "init", "--from", str(tmp_path / "nope.toml")])
+    assert missing.exit_code == 2 and "not found" in missing.output
+
+
+def test_config_init_detects_the_folders_without_odools(monkeypatch, tmp_path):
+    target = tmp_path / "cfg" / "config.toml"
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", target)
+    monkeypatch.setattr(cli, "ODOOLS", tmp_path / "no-odools.toml")
+    root = tmp_path / "odoo-dev"
+    for name in ("odoo-18.0", "enterprise-18.0", "odoo-17.0"):
+        (root / name / ".git").mkdir(parents=True)
+
+    def venv(version):
+        (root / f"venv-{version}" / "bin").mkdir(parents=True)
+        (root / f"venv-{version}" / "bin" / "python").write_text("")
+
+    venv("18.0")
+    result = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "no venv-17.0: skipped" in result.output
+    assert set(config_mod.load_config(target).versions) == {"18.0"}
+
+    venv("17.0")
+    again = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    assert f"{target}: added 17.0" in again.output
+    assert set(config_mod.load_config(target).versions) == {"17.0", "18.0"}
+
+    empty = runner.invoke(cli.app, ["config", "init", "--root", str(tmp_path / "empty")])
+    assert empty.exit_code == 2 and "--root" in empty.output
 
 
 SELECTION = {"specs": ["/psae_a", "/sale:TestSale"],
@@ -364,3 +405,64 @@ def test_failures_of_a_baseline_run_are_failing_on_the_base_branch(fake):
     result = runner.invoke(cli.app, ["failures", "18"])
     assert "failing on the base branch 1" in result.output and "labelled" not in result.output
     assert json.loads(runner.invoke(cli.app, ["failures", "18", "--json"]).stdout)["results"][0]["id"] == 1
+
+
+CHECKS = [Check("config", "ok", "/c.toml (versions: 18.0)"),
+          Check("postgres", "fail", "cannot connect", "start PostgreSQL")]
+
+
+def test_doctor_prints_each_check_with_its_fix_and_exits_1_on_a_problem(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(cli, "run_checks", lambda path, repo, **kw: seen.append(repo) or CHECKS)
+    result = runner.invoke(cli.app, ["doctor", "--repo", str(tmp_path)])
+    assert result.exit_code == 1 and seen == [tmp_path]
+    assert "✗ postgres" in result.output and "fix: start PostgreSQL" in result.output
+    data = json.loads(runner.invoke(cli.app, ["doctor", "--json"]).stdout)
+    assert data == {"ok": False, "checks": [
+        {"name": "config", "status": "ok", "detail": "/c.toml (versions: 18.0)", "fix": None},
+        {"name": "postgres", "status": "fail", "detail": "cannot connect", "fix": "start PostgreSQL"}]}
+
+
+def test_doctor_skips_the_repo_outside_a_git_repo(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(cli, "run_checks", lambda path, repo, **kw: seen.append(repo) or CHECKS[:1])
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(cli.app, ["doctor"])
+    assert result.exit_code == 0 and seen == [None] and "all good" in result.output
+
+
+def test_doctor_in_a_git_repo_that_is_not_a_client_repo_passes(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(cli, "run_checks", lambda path, repo, **kw: seen.append(kw) or CHECKS[:1])
+    monkeypatch.chdir(make_repo(tmp_path / "plain", {"README": "x"}))
+    assert runner.invoke(cli.app, ["doctor"]).exit_code == 0 and seen == [{"explicit": False}]
+    runner.invoke(cli.app, ["doctor", "--repo", str(tmp_path)])
+    assert seen[-1] == {"explicit": True}
+
+
+def test_config_init_over_a_broken_config_says_how_to_recover(monkeypatch, tmp_path):
+    target = tmp_path / "cfg" / "config.toml"
+    target.parent.mkdir()
+    target.write_text("[general\n")
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", target)
+    odools = tmp_path / "odools.toml"
+    odools.write_text(ODOOLS_18)
+    result = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
+    assert result.exit_code == 2 and "--force" in result.output and "Traceback" not in result.output
+
+
+def test_config_init_falls_back_to_the_folders_when_odools_has_no_version_profile(monkeypatch, tmp_path):
+    target = tmp_path / "cfg" / "config.toml"
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", target)
+    odools = tmp_path / "odools.toml"
+    odools.write_text('[[config]]\nname = "main"\nodoo_path = "/o"\npython_path = "/v/bin/python"\n')
+    monkeypatch.setattr(cli, "ODOOLS", odools)
+    root = tmp_path / "odoo-dev"
+    (root / "odoo-18.0" / ".git").mkdir(parents=True)
+    (root / "venv-18.0" / "bin").mkdir(parents=True)
+    (root / "venv-18.0" / "bin" / "python").write_text("")
+    monkeypatch.setattr(cli.layout, "DEFAULT_ROOTS", (root,))
+    result = runner.invoke(cli.app, ["config", "init"])
+    assert result.exit_code == 0, result.output
+    assert "no Odoo version profile" in result.output
+    assert set(config_mod.load_config(target).versions) == {"18.0"}

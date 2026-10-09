@@ -4,15 +4,20 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Optional
 
 import typer
+from rich.text import Text
 
 from . import config as config_mod
+from . import layout
 from .client import DaemonClient, WaitTimeout
-from .config import config_from_odools, load_config
+from .config import load_config
+from .doctor import check_config, run_checks
 from .errors import OdooCiError
+from .gitutil import repo_root
 from . import ui
 from .follow import Detached, follow
 
@@ -39,10 +44,14 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
     "daemon start": [("odoo-ci daemon start", "start it (other commands do it for you)")],
     "daemon stop": [("odoo-ci daemon stop", "stop it, e.g. after upgrading odoo-ci")],
     "daemon status": [("odoo-ci daemon status", "is it running?")],
-    "config init": [("odoo-ci config init", "import the version profiles of ~/Dev/odools.toml"),
-                    ("odoo-ci config init --from ~/odools.toml", "from another file")],
+    "config init": [("odoo-ci config init", "from ~/Dev/odools.toml, or from the Odoo folders it finds"),
+                    ("odoo-ci config init --root ~/work", "look for odoo-<v>, enterprise-<v>, venv-<v> there")],
+    "doctor": [("odoo-ci doctor", "check the setup; every problem comes with its fix"),
+               ("odoo-ci doctor --repo ~/Dev/custom/psae-acme", "also check a client repo")],
 }
-TOP_EPILOG = ("The daily loop: odoo-ci run, then odoo-ci failures N, fix, then odoo-ci rerun-failed N; "
+TOP_EPILOG = ("New here? odoo-ci doctor checks your setup, and docs/guide.md in the odoo-ci repo explains "
+              "the daily loop.\n\n"
+              "The daily loop: odoo-ci run, then odoo-ci failures N, fix, then odoo-ci rerun-failed N; "
               "odoo-ci run --full before asking for review.\n\n"
               "Agents: add --json to any command (docs/cli-json.md in the odoo-ci repo).")
 
@@ -67,6 +76,7 @@ EXIT_BY_STATUS = {"passed": 0, "failed": 1}
 FINISHED = ("passed", "failed", "error")
 ON_BASE_MODES = ("baseline", "basecheck")  # runs of the base branch, not of your working tree
 LABELS = ("new", "baseline", "unlabelled")
+ODOOLS = Path("~/Dev/odools.toml")
 
 
 def _complete_run_ids(incomplete: str) -> list[str]:
@@ -395,18 +405,75 @@ def daemon_status(as_json: bool = _json_option()):
           lambda d: typer.echo(f"daemon running (pid {d['pid']}, version {d['version']})"))
 
 
+def _git_repo_or_none(path: Path) -> Path | None:
+    try:
+        return repo_root(path)
+    except OdooCiError:
+        return None
+
+
+@app.command("doctor", epilog=_examples("doctor"))
+def doctor_command(
+    repo: Optional[Path] = typer.Option(None, "--repo", help="Also check this client repo (default: the "
+                                                             "current directory, when it is a git repo)."),
+    as_json: bool = _json_option(),
+):
+    """Check the setup and say how to fix each problem: config, PostgreSQL, sources, venvs, Chrome, daemon, repo."""
+    target = repo if repo is not None else _git_repo_or_none(Path.cwd())
+    checks = [asdict(c) for c in run_checks(config_mod.CONFIG_PATH, target, explicit=repo is not None)]
+    ok = all(c["status"] != "fail" for c in checks)
+    _emit({"ok": ok, "checks": checks}, as_json, lambda d: ui.render_checks(_console(), d["checks"]))
+    raise typer.Exit(0 if ok else 1)
+
+
 @config_app.command("init", epilog=_examples("config init"))
 def config_init(
-    from_: Path = typer.Option(Path("~/Dev/odools.toml"), "--from", help="odools.toml to import version profiles from."),
-    force: bool = typer.Option(False, "--force", help="Overwrite an existing config."),
+    from_: Optional[Path] = typer.Option(None, "--from", help="odools.toml to import version profiles "
+                                                              "from (default: ~/Dev/odools.toml when it exists)."),
+    root: Optional[list[Path]] = typer.Option(None, "--root", help="Where to look for odoo-<v>, "
+                                              "enterprise-<v>, design-themes-<v>, venv-<v> (repeatable; "
+                                              "default: ~/odoo-dev, ~/Dev, ~/src)."),
+    force: bool = typer.Option(False, "--force", help="Rewrite the config instead of adding the versions "
+                                                      "it lacks."),
 ):
-    """Write ~/.config/odoo-ci/config.toml from your odools.toml version profiles."""
+    """Write the odoo-ci config from your odools.toml, or from the Odoo folders it finds."""
     target = config_mod.CONFIG_PATH
-    source = from_.expanduser()
+    con = _console()
+    odools = (from_ or ODOOLS).expanduser()
+    if from_ is not None and not odools.exists():
+        _fail(f"{odools} not found", hint="pass the right --from PATH, or omit --from to detect your folders")
+    versions: dict = {}
+    if from_ is not None or (not root and odools.exists()):
+        versions = config_mod.odools_versions(odools)
+        origin = f"the version profiles of {odools}"
+        if not versions and from_ is None:
+            con.print(Text.assemble((ui.WARN, "yellow"), f" {odools} has no Odoo version profile (named like "
+                                                         "18.0): looking for the Odoo folders instead"))
+    if not versions and from_ is None:
+        found = layout.detect(root or layout.DEFAULT_ROOTS)
+        for version, entry in found.items():
+            names = ", ".join(entry["sources"])
+            if entry["venv"]:
+                con.print(Text.assemble((ui.OK, "green"), f" {version}  {names}, venv"))
+            else:
+                con.print(Text.assemble((ui.WARN, "yellow"), f" {version}  {names} found, but no "
+                                                             f"venv-{version}: skipped"))
+        versions = {version: entry for version, entry in found.items() if entry["venv"]}
+        origin = "the Odoo folders it found"
+        if not versions:
+            _fail("found no odoo-<version> checkout with a venv-<version> next to it",
+                  hint="pass --root PATH where they live (repeatable), or --from odools.toml")
     if target.exists() and not force:
-        _fail(f"{target} exists; use --force to overwrite")
-    if not source.exists():
-        _fail(f"{source} not found; pass --from PATH")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(config_from_odools(source))
-    typer.echo(f"wrote {target}; review it, then run `odoo-ci sources status`")
+        try:
+            added = config_mod.append_versions(target, versions)
+        except OdooCiError as e:
+            _fail(str(e), hint=e.hint)
+        con.print(f"{target}: added {', '.join(added)}" if added
+                  else f"{target} already has every version found; --force rewrites it")
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(config_mod.config_text(versions, origin))
+        con.print(f"wrote {target} from {origin}")
+    check, _ = check_config(target)
+    ui.render_checks(con, [asdict(check)])
+    con.print(Text("next: odoo-ci doctor", style="bold"))

@@ -15,7 +15,7 @@ dependencies = [
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
-odoo-ci = "odoo_ci.cli:app"
+odoo-ci = "odoo_ci.entry:main"
 
 [build-system]
 requires = ["hatchling"]

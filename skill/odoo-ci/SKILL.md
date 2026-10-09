@@ -58,3 +58,5 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 - `odoo-ci run --failed --json`: rerun the failures of this repo's latest finished run.
 - `odoo-ci cancel N`, `odoo-ci sources status --json`, `odoo-ci daemon status`.
 - `odoo-ci baseline status --json`: is there a baseline for the current sources; `odoo-ci baseline run`: queue one.
+- `odoo-ci doctor --json`: when a run fails with a setup error (no config, PostgreSQL, a venv, the
+  daemon): each failing check has a `fix`; tell the user, do not change their machine yourself.

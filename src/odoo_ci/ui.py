@@ -554,3 +554,22 @@ def render_sources(con: Console, data: dict, *, now: float) -> None:
     for key, result in (data.get("last_fetch_results") or {}).items():
         if result != "ok":
             con.print(Text(f"  {WARN} {key}: {first_line(str(result))}", style="yellow"))
+
+
+CHECK_MARK = {"ok": (OK, "green"), "warn": (WARN, "yellow"), "fail": (FAIL, "red")}
+
+
+def render_checks(con: Console, checks: list[dict]) -> None:
+    """One line per check, its fix under it, then the tally."""
+    width = max((len(c["name"]) for c in checks), default=0)
+    for c in checks:
+        mark, style = CHECK_MARK[c["status"]]
+        con.print(Text.assemble((mark, style), f" {c['name']:<{width}}  {c['detail']}"))
+        if c.get("fix"):
+            con.print(Text(f"  {'':<{width}}  fix: {c['fix']}", style="bold"))
+    failing = sum(c["status"] == "fail" for c in checks)
+    warnings = sum(c["status"] == "warn" for c in checks)
+    if failing or warnings:
+        con.print(Text(f"{plural(failing, 'problem')} to fix, {plural(warnings, 'warning')}", style="bold"))
+    else:
+        con.print(Text(f"{OK} all good", style="green"))

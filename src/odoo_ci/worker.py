@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shlex
 import signal
 import subprocess
 import threading
@@ -118,3 +119,11 @@ def missing_test_deps(python: Path, deps: dict[str, str] = RUNBOT_TEST_DEPS) -> 
         if proc.returncode != 0:
             missing.append(package)
     return missing
+
+
+def install_command(python: Path, packages: list[str]) -> str:
+    """How to install `packages` into this venv: pip when it has pip, else uv (uv venvs have none)."""
+    names = " ".join(shlex.quote(p) for p in packages)
+    if (python.parent / "pip").exists():
+        return f"{python} -m pip install {names}"
+    return f"uv pip install --python {python} {names}"

@@ -1,0 +1,179 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+import psycopg
+import pytest
+
+from odoo_ci import doctor
+from odoo_ci.config import SourceRepo, VersionConfig
+from tests.helpers import add_origin, make_config, make_repo, manifest
+
+
+def fake_python(venv: Path, missing=("websocket",)) -> Path:
+    """A venv python that answers the version probe and cannot import the `missing` modules."""
+    python = venv / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    cases = "".join(f'  "import {module}") exit 1 ;;\n' for module in missing)
+    python.write_text(f'#!/bin/sh\ncase "$2" in\n  "import sys"*) echo 3.12 ;;\n{cases}  *) exit 0 ;;\nesac\n')
+    python.chmod(0o755)
+    return python
+
+
+class FakeConn:
+    def __init__(self, row):
+        self.row = row
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql):
+        return SimpleNamespace(fetchone=lambda: self.row)
+
+
+def test_config_check_reports_a_missing_or_empty_config(tmp_path):
+    check, cfg = doctor.check_config(tmp_path / "missing.toml")
+    assert cfg is None and check.status == doctor.FAIL and "odoo-ci config init" in check.fix
+    path = tmp_path / "c.toml"
+    path.write_text("[general]\n")
+    check, cfg = doctor.check_config(path)
+    assert cfg is not None and check.status == doctor.WARN and "versions: none" in check.detail
+
+
+def test_postgres_check_needs_a_role_that_can_create_databases(tmp_path):
+    pg = make_config(tmp_path).postgres
+    ok = doctor.check_postgres(pg, connect=lambda *a, **k: FakeConn(("odoo", True)))
+    assert ok.status == doctor.OK and "odoo" in ok.detail
+    cannot = doctor.check_postgres(pg, connect=lambda *a, **k: FakeConn(("odoo", False)))
+    assert cannot.status == doctor.FAIL and "CREATEDB" in cannot.fix
+
+    def refuse(*a, **k):
+        raise psycopg.OperationalError("connection refused")
+
+    down = doctor.check_postgres(pg, connect=refuse)
+    assert down.status == doctor.FAIL and "connection refused" in down.detail and down.fix
+
+
+@pytest.mark.pg
+def test_postgres_check_against_the_local_server(tmp_path):
+    assert doctor.check_postgres(make_config(tmp_path).postgres).status == doctor.OK
+
+
+def test_version_check_finds_sources_venv_and_runbot_packages(tmp_path):
+    odoo = make_repo(tmp_path / "odoo", {"README": "x"})
+    add_origin(odoo, tmp_path / "odoo.git", ["18.0"])
+    python = fake_python(tmp_path / "venv")
+    vc = VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", odoo, "origin/18.0"),
+        "enterprise": SourceRepo("enterprise", tmp_path / "nowhere", "origin/18.0")})
+    checks = {c.name: c for c in doctor.check_version(vc)}
+    assert checks["18.0 odoo"].status == doctor.OK
+    assert checks["18.0 enterprise"].status == doctor.FAIL
+    assert "not a git checkout" in checks["18.0 enterprise"].detail
+    venv = checks["18.0 venv"]
+    assert venv.status == doctor.WARN and "websocket-client" in venv.detail
+    assert venv.fix == f"uv pip install --python {python} websocket-client"
+
+    old = VersionConfig("16.0", tmp_path / "venv16", {"odoo": SourceRepo("odoo", odoo, "origin/16.0")})
+    fake_python(tmp_path / "venv16", missing=("websocket", "pkg_resources"))
+    checks16 = {c.name: c for c in doctor.check_version(old)}
+    assert checks16["16.0 odoo"].status == doctor.FAIL and f"git -C {odoo} fetch" in checks16["16.0 odoo"].fix
+    assert "'setuptools<81'" in checks16["16.0 venv"].fix
+
+    absent = VersionConfig("17.0", tmp_path / "novenv", {"odoo": SourceRepo("odoo", odoo, "origin/18.0")})
+    assert {c.name: c for c in doctor.check_version(absent)}["17.0 venv"].status == doctor.FAIL
+
+
+def test_chrome_data_dir_and_daemon_checks(tmp_path):
+    assert doctor.check_chrome(which=lambda binary: None).status == doctor.WARN
+    assert doctor.check_chrome(which=lambda binary: f"/usr/bin/{binary}").status == doctor.OK
+    assert doctor.check_data_dir(tmp_path / "data").status in (doctor.OK, doctor.WARN)
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    assert doctor.check_data_dir(blocker / "data").status == doctor.FAIL
+    cfg = make_config(tmp_path)
+    down = SimpleNamespace(healthy=lambda: False, stale_daemon=lambda: False)
+    assert doctor.check_daemon(cfg, down).detail == "not running (the next command starts it)"
+    stale = SimpleNamespace(healthy=lambda: True, stale_daemon=lambda: True)
+    assert doctor.check_daemon(cfg, stale).status == doctor.WARN
+
+
+def test_repo_check_resolves_the_project(tmp_path):
+    repo = make_repo(tmp_path / "psae-acme", {"psae_x/__manifest__.py": manifest(), "psae_x/__init__.py": ""},
+                     branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    checks = doctor.check_repo(repo, cfg)
+    assert checks[0].status == doctor.OK
+    assert "psae-acme: Odoo 18.0, base origin/staging, 1 client module" == checks[0].detail
+    unconfigured = doctor.check_repo(repo, make_config(tmp_path / "other"))
+    assert unconfigured[0].status == doctor.FAIL and "not configured" in unconfigured[0].detail
+    assert unconfigured[0].fix
+
+
+def test_run_checks_stops_after_a_broken_config(tmp_path):
+    assert [c.name for c in doctor.run_checks(tmp_path / "missing.toml", None)] == ["config"]
+
+
+def test_every_failing_repo_check_has_a_fix(tmp_path):
+    plain = make_repo(tmp_path / "not-odoo", {"README": "x"})  # a git repo, but no Odoo version anywhere
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    check = doctor.check_repo(plain, cfg)[0]
+    assert check.status == doctor.FAIL and "cannot tell the Odoo version" in check.detail
+    assert check.fix and "--repo" in check.fix
+    nobase = make_repo(tmp_path / "psae-nobase", {"psae_x/__manifest__.py": manifest(), "psae_x/__init__.py": ""},
+                       branch="18.0-x")
+    check = doctor.check_repo(nobase, cfg)[0]
+    assert check.status == doctor.FAIL and "no base branch" in check.detail and "base_branch" in check.fix
+
+
+def test_a_16_venv_without_pkg_resources_cannot_start_odoo(tmp_path):
+    odoo = make_repo(tmp_path / "odoo", {"README": "x"})
+    add_origin(odoo, tmp_path / "odoo.git", ["16.0"])
+    fake_python(tmp_path / "venv16", missing=("pkg_resources",))
+    venv = {c.name: c for c in doctor.check_version(VersionConfig("16.0", tmp_path / "venv16", {
+        "odoo": SourceRepo("odoo", odoo, "origin/16.0")}))}["16.0 venv"]
+    assert venv.status == doctor.FAIL and "Odoo 16 cannot start" in venv.detail and "tour" not in venv.detail
+    assert "'setuptools<81'" in venv.fix
+    fake_python(tmp_path / "venv18", missing=("phonenumbers",))
+    only = {c.name: c for c in doctor.check_version(VersionConfig("18.0", tmp_path / "venv18", {
+        "odoo": SourceRepo("odoo", odoo, "origin/16.0")}))}["18.0 venv"]
+    assert only.status == doctor.WARN and "phonenumbers" in only.detail and "tour" not in only.detail
+
+
+def test_doctor_never_crashes_on_a_broken_repo_or_an_unexpected_error(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path / "psae-acme", {"psae_x/__manifest__.py": "{'name': ", "psae_x/__init__.py": ""},
+                     branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    checks = doctor.check_repo(repo, cfg)
+    assert checks[0].status == doctor.FAIL and checks[0].fix
+
+    def boom(*a, **k):
+        raise RuntimeError("chrome probe exploded")
+
+    monkeypatch.setattr(doctor, "check_chrome", boom)
+    config = tmp_path / "c.toml"
+    config.write_text("[general]\n")
+    names = {c.name: c for c in doctor.run_checks(config, None)}
+    assert names["chrome"].status == doctor.FAIL and "chrome probe exploded" in names["chrome"].detail
+
+
+def test_a_cwd_that_is_not_a_client_repo_is_skipped_not_failed(tmp_path):
+    plain = make_repo(tmp_path / "not-odoo", {"README": "x"})
+    cfg = make_config(tmp_path / "data")
+    implicit = doctor.check_repo(plain, cfg, explicit=False)
+    assert [c.status for c in implicit] == [doctor.OK] and "skipped" in implicit[0].detail
+    assert doctor.check_repo(plain, cfg)[0].status == doctor.FAIL  # --repo given: it must resolve
+
+
+def test_a_config_without_versions_points_to_the_folder_detection(tmp_path):
+    path = tmp_path / "c.toml"
+    path.write_text("[general]\n")
+    check, _ = doctor.check_config(path)
+    assert "--root" in check.fix

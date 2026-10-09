@@ -15,7 +15,7 @@ def mentioned_commands(path: Path) -> set[str]:
 
 
 def test_skill_readme_and_contract_only_mention_real_commands():
-    for doc in ("skill/odoo-ci/SKILL.md", "README.md", "docs/cli-json.md"):
+    for doc in ("skill/odoo-ci/SKILL.md", "README.md", "docs/cli-json.md", "docs/guide.md"):
         unknown = mentioned_commands(ROOT / doc) - COMMANDS
         assert not unknown, f"{doc} mentions unknown commands: {unknown}"
 
@@ -53,3 +53,28 @@ def test_contract_documents_additive_changes():
 def test_contract_documents_the_queue():
     contract = (ROOT / "docs" / "cli-json.md").read_text()
     assert '"queue"' in contract and '"ahead"' in contract
+
+
+def test_contract_documents_doctor():
+    contract = (ROOT / "docs" / "cli-json.md").read_text()
+    assert "odoo-ci doctor" in contract and '"checks"' in contract
+
+
+GUIDE_SECTIONS = ("## What it does", "## Install and set up", "## The daily loop", "## Reading results",
+                  "## Baselines", "## Per-repo settings", "## Troubleshooting", "## For AI agents",
+                  "## Command reference")
+
+
+def test_guide_has_its_sections_and_the_readme_points_to_it():
+    guide = (ROOT / "docs" / "guide.md").read_text()
+    assert [s for s in GUIDE_SECTIONS if s not in guide] == []
+    for command in ("odoo-ci doctor", "odoo-ci config init", "odoo-ci watch", "odoo-ci explain"):
+        assert command in guide
+    readme = (ROOT / "README.md").read_text()
+    assert "docs/guide.md" in readme and len(readme.splitlines()) <= 45
+
+
+def test_guide_troubleshooting_covers_every_doctor_check():
+    troubleshooting = (ROOT / "docs" / "guide.md").read_text().split("## Troubleshooting")[1].split("\n## ")[0]
+    for name in ("config", "postgres", "venv", "chrome", "data", "daemon", "repo", "base branch", "submodules"):
+        assert f"**{name}**" in troubleshooting, name
