@@ -139,3 +139,41 @@ def test_versions_render_to_a_loadable_config_and_append_only_adds(tmp_path):
     cfg = load_config(path)
     assert set(cfg.versions) == {"17.0", "18.0"} and "design-themes" in cfg.versions["17.0"].sources
     assert append_versions(path, v18) == []
+
+
+@pytest.mark.parametrize("text", [
+    '[general]\nworkers = "abc"\n',
+    '[versions]\n"18.0" = "x"\n',
+    '[versions."18.0"]\nvenv = "/v"\n[versions."18.0".sources.odoo]\nbranch = "origin/18.0"\n',
+    '[general]\ndata_dir = 5\n',
+])
+def test_a_wrongly_shaped_config_is_a_config_error_with_a_hint(tmp_path, text):
+    path = tmp_path / "config.toml"
+    path.write_text(text)
+    with pytest.raises(ConfigError) as caught:
+        load_config(path)
+    assert str(path) in str(caught.value) and caught.value.hint
+
+
+def test_paths_with_quotes_and_backslashes_round_trip(tmp_path):
+    odd = {"18.0": {"venv": Path('/home/x/venv "q"'), "sources": {"odoo": Path("/home/x\\odoo")}}}
+    path = tmp_path / "config.toml"
+    path.write_text(config_text(odd, "the test"))
+    cfg = load_config(path)
+    assert cfg.versions["18.0"].venv == Path('/home/x/venv "q"')
+    assert cfg.versions["18.0"].sources["odoo"].path == Path("/home/x\\odoo")
+
+
+def test_append_never_breaks_an_existing_config(tmp_path):
+    v17 = {"17.0": {"venv": tmp_path / "v17", "sources": {"odoo": tmp_path / "o17"}}}
+    broken = tmp_path / "broken.toml"
+    broken.write_text("[general\n")
+    with pytest.raises(ConfigError) as caught:
+        append_versions(broken, v17)
+    assert "--force" in caught.value.hint and broken.read_text() == "[general\n"
+    inline = tmp_path / "inline.toml"
+    inline.write_text('versions = { "18.0" = { venv = "/v", sources = { odoo = { path = "/o" } } } }\n')
+    before = inline.read_text()
+    with pytest.raises(ConfigError):
+        append_versions(inline, v17)
+    assert inline.read_text() == before

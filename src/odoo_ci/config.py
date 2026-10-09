@@ -1,6 +1,7 @@
 """User configuration: ~/.config/odoo-ci/config.toml."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import tomllib
@@ -90,10 +91,23 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
     try:
         raw = tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as e:
-        raise ConfigError(f"{path}: {e}") from e
+        raise ConfigError(f"{path}: {e}", hint=f"fix the TOML syntax of {path}, or rewrite it with "
+                                               "`odoo-ci config init --force`") from e
+    try:
+        return _config_from(raw, path)
+    except (AttributeError, KeyError, TypeError, ValueError) as e:  # a value of the wrong type or shape
+        raise ConfigError(f"{path}: unexpected value ({type(e).__name__}: {e})",
+                          hint="compare it with the sections `odoo-ci config init` writes, or rewrite it "
+                               "with `odoo-ci config init --force`") from e
 
+
+def _config_from(raw: dict, path: Path) -> Config:
     versions: dict[str, VersionConfig] = {}
     for version, entry in raw.get("versions", {}).items():
+        for name, src in entry.get("sources", {}).items():
+            if "path" not in src:
+                raise ConfigError(f"{path}: versions.{version}.sources.{name} needs a path",
+                                  hint=f'add path = "<checkout>" under [versions."{version}".sources.{name}]')
         sources = {
             name: SourceRepo(name, Path(src["path"]).expanduser(), src.get("branch", f"origin/{version}"))
             for name, src in entry.get("sources", {}).items()
@@ -144,12 +158,17 @@ def odools_versions(odools_path: Path) -> dict[str, dict]:
     return out
 
 
+def _toml_str(value) -> str:
+    """A TOML basic string (a JSON string is one): paths with quotes or backslashes stay valid."""
+    return json.dumps(str(value))
+
+
 def versions_text(versions: dict[str, dict]) -> str:
     lines: list[str] = []
     for version, entry in versions.items():
-        lines += [f'[versions."{version}"]', f'venv = "{entry["venv"]}"', ""]
+        lines += [f'[versions."{version}"]', f"venv = {_toml_str(entry['venv'])}", ""]
         for key, path in entry["sources"].items():
-            lines += [f'[versions."{version}".sources.{key}]', f'path = "{path}"',
+            lines += [f'[versions."{version}".sources.{key}]', f"path = {_toml_str(path)}",
                       f'branch = "origin/{version}"', ""]
     return "\n".join(lines)
 
@@ -165,10 +184,21 @@ def config_from_odools(odools_path: Path) -> str:
 
 
 def append_versions(path: Path, versions: dict[str, dict]) -> list[str]:
-    """Add the versions the config at `path` lacks; existing sections are never touched."""
-    existing = set(tomllib.loads(path.read_text()).get("versions", {}))
+    """Add the versions the config at `path` lacks; existing sections are never touched, and the
+    file is only written when the result still parses."""
+    text = path.read_text()
+    force = "rewrite it with `odoo-ci config init --force`"
+    try:
+        existing = set(tomllib.loads(text).get("versions", {}))
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path} does not parse: {e}", hint=f"fix it, or {force}") from e
     missing = {version: entry for version, entry in versions.items() if version not in existing}
     if missing:
-        with path.open("a") as out:
-            out.write("\n" + versions_text(missing))
+        new = text + ("" if text.endswith("\n") else "\n") + "\n" + versions_text(missing)
+        try:
+            tomllib.loads(new)
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f"cannot add {', '.join(missing)} to {path} as written: {e}",
+                              hint=f'add [versions."…"] sections by hand, or {force}') from e
+        path.write_text(new)
     return list(missing)

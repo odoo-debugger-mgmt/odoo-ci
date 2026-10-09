@@ -36,7 +36,8 @@ def check_config(path: Path) -> tuple[Check, Config | None]:
     versions = ", ".join(sorted(cfg.versions)) or "none"
     if not cfg.versions:
         return Check("config", WARN, f"{path} (versions: {versions})",
-                     'add a [versions."18.0"] section, or rerun `odoo-ci config init`'), cfg
+                     'add a [versions."18.0"] section, or let `odoo-ci config init --root PATH` find '
+                     'your odoo-<v>/venv-<v> folders'), cfg
     return Check("config", OK, f"{path} (versions: {versions})"), cfg
 
 
@@ -78,12 +79,16 @@ def check_version(vc: VersionConfig) -> list[Check]:
     if probe.returncode != 0:
         return [*checks, Check(label, FAIL, f"{python} does not run", f"recreate the venv {vc.venv}")]
     missing = missing_test_deps(python)
-    if vc.version == "16.0" and missing_test_deps(python, {"pkg_resources": "setuptools<81"}):
-        missing.append("setuptools<81")
+    cannot_start = vc.version == "16.0" and bool(missing_test_deps(python, {"pkg_resources": "setuptools<81"}))
     where = f"{vc.venv} (Python {probe.stdout.strip()})"
-    if missing:
-        checks.append(Check(label, WARN, f"{where} lacks {', '.join(missing)}, which runbot has: without "
-                                         "websocket-client every tour and JS suite is skipped",
+    if cannot_start:
+        others = f"; it also lacks {', '.join(missing)}, which runbot has" if missing else ""
+        checks.append(Check(label, FAIL, f"{where} lacks setuptools<81 (pkg_resources): Odoo 16 cannot start "
+                                         f"without it{others}", install_command(python, ["setuptools<81", *missing])))
+    elif missing:
+        why = (": without websocket-client every tour and JS suite is skipped"
+               if "websocket-client" in missing else "")
+        checks.append(Check(label, WARN, f"{where} lacks {', '.join(missing)}, which runbot has{why}",
                             install_command(python, missing)))
     else:
         checks.append(Check(label, OK, f"{where}, runbot's test packages installed"))
@@ -126,11 +131,23 @@ def check_daemon(cfg: Config, client=None) -> Check:
     return Check("daemon", OK, "running")
 
 
-def check_repo(path: Path, cfg: Config) -> list[Check]:
+REPO_FIX = "run odoo-ci inside the client repo, or check another with `odoo-ci doctor --repo PATH`"
+
+
+def check_repo(path: Path, cfg: Config, explicit: bool = True) -> list[Check]:
+    """The client repo at `path`. A directory that was only implied (the current one, not --repo) and
+    has no module at its root is not a client repo: skipped, not failed."""
+    if not explicit and not any(path.glob("*/__manifest__.py")):
+        return [Check("repo", OK, f"{path} is not an Odoo client repo: skipped (check one with "
+                                  "`odoo-ci doctor --repo PATH`)")]
     try:
-        project = resolve_project(path, cfg)
+        return _repo_checks(path, cfg)
     except OdooCiError as e:
-        return [Check("repo", FAIL, str(e), e.hint)]
+        return [Check("repo", FAIL, str(e), e.hint or REPO_FIX)]
+
+
+def _repo_checks(path: Path, cfg: Config) -> list[Check]:
+    project = resolve_project(path, cfg)
     settings = project.settings
     roots = client_modules(project.root, settings.modules, settings.exclude_modules)
     detail = (f"{project.name}: Odoo {project.version}, base {project.base_ref}, "
@@ -153,14 +170,27 @@ def check_repo(path: Path, cfg: Config) -> list[Check]:
     return checks
 
 
-def run_checks(config_path: Path, repo: Path | None) -> list[Check]:
+def _guarded(name: str, check, *args, **kwargs) -> list[Check]:
+    """Run one check; an unexpected error becomes a failed check, so the others still report."""
+    try:
+        result = check(*args, **kwargs)
+    except Exception as e:  # noqa: BLE001 - doctor must print its checklist, never a traceback
+        return [Check(name, FAIL, f"the check itself failed: {type(e).__name__}: {e}",
+                      "this is an odoo-ci bug: report it with this line; the other checks still ran")]
+    return result if isinstance(result, list) else [result]
+
+
+def run_checks(config_path: Path, repo: Path | None, explicit: bool = True) -> list[Check]:
+    """Every check; `explicit`: the repo was asked for (--repo), not just the current directory."""
     config_check, cfg = check_config(config_path)
     if cfg is None:
         return [config_check]
-    checks = [config_check, check_postgres(cfg.postgres)]
+    checks = [config_check, *_guarded("postgres", check_postgres, cfg.postgres)]
     for vc in cfg.versions.values():
-        checks += check_version(vc)
-    checks += [check_chrome(), check_data_dir(cfg.data_dir), check_daemon(cfg)]
+        checks += _guarded(f"{vc.version} venv", check_version, vc)
+    checks += _guarded("chrome", check_chrome)
+    checks += _guarded("data", check_data_dir, cfg.data_dir)
+    checks += _guarded("daemon", check_daemon, cfg)
     if repo is not None:
-        checks += check_repo(repo, cfg)
+        checks += _guarded("repo", check_repo, repo, cfg, explicit=explicit)
     return checks

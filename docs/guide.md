@@ -93,7 +93,9 @@ submodules = false              # runbot does not mount client submodules; true 
 
 ## Troubleshooting
 Run `odoo-ci doctor` first: each line below is one of its checks.
-- **config**: no config, or one that does not parse. `odoo-ci config init`, then `odoo-ci doctor`.
+- **config**: no config (`odoo-ci config init`, then `odoo-ci doctor`), or one that does not
+  parse or has a value of the wrong type: fix the line doctor names, or rewrite it with
+  `odoo-ci config init --force`.
 - **postgres**: cannot connect, or your role cannot create databases. Start PostgreSQL, set
   `[postgres]` host/port/user, or `ALTER ROLE <you> CREATEDB` as the postgres user.
 - **<version> odoo / enterprise / design-themes**: the path is not a git checkout, or lacks its

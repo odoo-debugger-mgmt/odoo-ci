@@ -129,3 +129,51 @@ def test_every_failing_repo_check_has_a_fix(tmp_path):
                        branch="18.0-x")
     check = doctor.check_repo(nobase, cfg)[0]
     assert check.status == doctor.FAIL and "no base branch" in check.detail and "base_branch" in check.fix
+
+
+def test_a_16_venv_without_pkg_resources_cannot_start_odoo(tmp_path):
+    odoo = make_repo(tmp_path / "odoo", {"README": "x"})
+    add_origin(odoo, tmp_path / "odoo.git", ["16.0"])
+    fake_python(tmp_path / "venv16", missing=("pkg_resources",))
+    venv = {c.name: c for c in doctor.check_version(VersionConfig("16.0", tmp_path / "venv16", {
+        "odoo": SourceRepo("odoo", odoo, "origin/16.0")}))}["16.0 venv"]
+    assert venv.status == doctor.FAIL and "Odoo 16 cannot start" in venv.detail and "tour" not in venv.detail
+    assert "'setuptools<81'" in venv.fix
+    fake_python(tmp_path / "venv18", missing=("phonenumbers",))
+    only = {c.name: c for c in doctor.check_version(VersionConfig("18.0", tmp_path / "venv18", {
+        "odoo": SourceRepo("odoo", odoo, "origin/16.0")}))}["18.0 venv"]
+    assert only.status == doctor.WARN and "phonenumbers" in only.detail and "tour" not in only.detail
+
+
+def test_doctor_never_crashes_on_a_broken_repo_or_an_unexpected_error(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path / "psae-acme", {"psae_x/__manifest__.py": "{'name': ", "psae_x/__init__.py": ""},
+                     branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    checks = doctor.check_repo(repo, cfg)
+    assert checks[0].status == doctor.FAIL and checks[0].fix
+
+    def boom(*a, **k):
+        raise RuntimeError("chrome probe exploded")
+
+    monkeypatch.setattr(doctor, "check_chrome", boom)
+    config = tmp_path / "c.toml"
+    config.write_text("[general]\n")
+    names = {c.name: c for c in doctor.run_checks(config, None)}
+    assert names["chrome"].status == doctor.FAIL and "chrome probe exploded" in names["chrome"].detail
+
+
+def test_a_cwd_that_is_not_a_client_repo_is_skipped_not_failed(tmp_path):
+    plain = make_repo(tmp_path / "not-odoo", {"README": "x"})
+    cfg = make_config(tmp_path / "data")
+    implicit = doctor.check_repo(plain, cfg, explicit=False)
+    assert [c.status for c in implicit] == [doctor.OK] and "skipped" in implicit[0].detail
+    assert doctor.check_repo(plain, cfg)[0].status == doctor.FAIL  # --repo given: it must resolve
+
+
+def test_a_config_without_versions_points_to_the_folder_detection(tmp_path):
+    path = tmp_path / "c.toml"
+    path.write_text("[general]\n")
+    check, _ = doctor.check_config(path)
+    assert "--root" in check.fix

@@ -420,7 +420,7 @@ def doctor_command(
 ):
     """Check the setup and say how to fix each problem: config, PostgreSQL, sources, venvs, Chrome, daemon, repo."""
     target = repo if repo is not None else _git_repo_or_none(Path.cwd())
-    checks = [asdict(c) for c in run_checks(config_mod.CONFIG_PATH, target)]
+    checks = [asdict(c) for c in run_checks(config_mod.CONFIG_PATH, target, explicit=repo is not None)]
     ok = all(c["status"] != "fail" for c in checks)
     _emit({"ok": ok, "checks": checks}, as_json, lambda d: ui.render_checks(_console(), d["checks"]))
     raise typer.Exit(0 if ok else 1)
@@ -442,10 +442,14 @@ def config_init(
     odools = (from_ or ODOOLS).expanduser()
     if from_ is not None and not odools.exists():
         _fail(f"{odools} not found", hint="pass the right --from PATH, or omit --from to detect your folders")
+    versions: dict = {}
     if from_ is not None or (not root and odools.exists()):
         versions = config_mod.odools_versions(odools)
         origin = f"the version profiles of {odools}"
-    else:
+        if not versions and from_ is None:
+            con.print(Text.assemble((ui.WARN, "yellow"), f" {odools} has no Odoo version profile (named like "
+                                                         "18.0): looking for the Odoo folders instead"))
+    if not versions and from_ is None:
         found = layout.detect(root or layout.DEFAULT_ROOTS)
         for version, entry in found.items():
             names = ", ".join(entry["sources"])
@@ -460,7 +464,10 @@ def config_init(
             _fail("found no odoo-<version> checkout with a venv-<version> next to it",
                   hint="pass --root PATH where they live (repeatable), or --from odools.toml")
     if target.exists() and not force:
-        added = config_mod.append_versions(target, versions)
+        try:
+            added = config_mod.append_versions(target, versions)
+        except OdooCiError as e:
+            _fail(str(e), hint=e.hint)
         con.print(f"{target}: added {', '.join(added)}" if added
                   else f"{target} already has every version found; --force rewrites it")
     else:
