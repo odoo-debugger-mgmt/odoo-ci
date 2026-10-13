@@ -56,10 +56,28 @@ def scan_addons(dirs: list[Path]) -> dict[str, ModuleInfo]:
     return index
 
 
-def module_containers(tree: Path) -> list[Path]:
-    """Sub-directories of a client repo that hold modules (typically git submodules)."""
-    return [
-        d for d in sorted(tree.iterdir())
-        if d.is_dir() and not d.name.startswith(".") and not is_module(d)
-        and any(c.is_dir() and is_module(c) for c in d.iterdir())
-    ]
+CONTAINER_DEPTH = 3  # a submodule may sit below the root: odoo-ps/psae-internal is 2 deep
+SKIP_CONTAINER_DIRS = frozenset({"node_modules", "__pycache__"})
+
+
+def module_containers(tree: Path, depth: int = CONTAINER_DEPTH) -> list[Path]:
+    """Directories under a client repo that hold modules (typically git submodules).
+
+    Searched down to `depth` levels below `tree`; module directories, hidden directories
+    and SKIP_CONTAINER_DIRS are not searched. Sorted, a directory before those inside it.
+    """
+    found: list[Path] = []
+
+    def walk(d: Path, level: int) -> None:
+        children = sorted(c for c in d.iterdir()
+                          if c.is_dir() and not c.name.startswith(".")
+                          and c.name not in SKIP_CONTAINER_DIRS)
+        if level > 0 and any(is_module(c) for c in children):
+            found.append(d)
+        if level < depth:
+            for c in children:
+                if not is_module(c):
+                    walk(c, level + 1)
+
+    walk(tree, 0)
+    return found

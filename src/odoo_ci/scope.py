@@ -86,14 +86,14 @@ def submodule_only_deps(roots: Iterable[str], tree: Path,
                         index: dict[str, ModuleInfo]) -> list[tuple[str, str, str]]:
     """Dependencies of the scope that only a submodule of `tree` provides.
 
-    Returns (missing module, needed by, submodule dir name). Runbot does not mount client
+    Returns (missing module, needed by, submodule path relative to tree). Runbot does not mount client
     submodules, so its install fails on these.
     """
     provided: dict[str, tuple[str, ModuleInfo]] = {}
     for container in module_containers(tree):
         for child in sorted(container.iterdir()):
             if child.is_dir() and is_module(child) and child.name not in provided:
-                provided[child.name] = (container.name, module_info(child))
+                provided[child.name] = (container.relative_to(tree).as_posix(), module_info(child))
     found: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     todo = list(roots)

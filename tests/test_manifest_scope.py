@@ -99,6 +99,30 @@ def test_module_containers_finds_dirs_holding_modules(tmp_path):
     assert module_containers(client) == [client / "psae-internal"]
 
 
+def test_module_containers_finds_nested_dirs_holding_modules(tmp_path):
+    client = tmp_path / "client"
+    mod(client, "a")
+    mod(client / "psae-internal", "inner")
+    mod(client / "odoo-ps" / "psae-internal", "deep")
+    mod(client / "vendor" / "x" / "y", "deepest")          # depth 3: still found
+    mod(client / "too" / "deep" / "for" / "us", "lost")    # depth 4: not searched
+    (client / "odoo-ps" / "empty").mkdir()                 # uninitialized nested submodule
+    assert module_containers(client) == [
+        client / "odoo-ps" / "psae-internal",
+        client / "psae-internal",
+        client / "vendor" / "x" / "y",
+    ]
+
+
+def test_module_containers_skips_modules_hidden_dirs_and_node_modules(tmp_path):
+    client = tmp_path / "client"
+    mod(client, "a")
+    mod(client / "a" / "tests", "fixture")      # inside a module: not a container
+    mod(client / ".cache" / "sub", "hidden")
+    mod(client / "node_modules" / "pkg", "js")
+    assert module_containers(client) == []
+
+
 def test_dependents_include_changed_and_transitive_users(tmp_path, std):
     client = tmp_path / "client"
     mod(client, "a", depends=["stock"])
@@ -137,3 +161,11 @@ def test_submodule_only_deps_names_the_missing_module_and_its_submodule(tmp_path
 
     assert submodule_only_deps(["a"], client, without) == [("inner", "a", "psae-internal")]
     assert submodule_only_deps(["a"], client, with_containers) == []
+
+
+def test_submodule_only_deps_names_a_nested_submodule_by_its_path(tmp_path, std):
+    client = tmp_path / "client"
+    mod(client, "a", depends=["deep", "product"])
+    mod(client / "odoo-ps" / "psae-internal", "deep", depends=["base"])
+    without = scan_addons([client, std])
+    assert submodule_only_deps(["a"], client, without) == [("deep", "a", "odoo-ps/psae-internal")]
