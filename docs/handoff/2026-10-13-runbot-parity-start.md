@@ -1,7 +1,7 @@
 # Handoff — 2026-10-13: runbot source read, nested submodules fixed, runbot error parity planned
 
 ## State
-- **Merged on `main` (not pushed; `main` is 7 commits ahead of `origin/main`):**
+- **Merged and pushed on `main` (`origin/main` is current):**
   - **Findings from the runbot source.** The user cloned `odoo/runbot` to `~/Dev/.other/runbot` (branch 19.0, `1fc0440c`), and it was read against odoo-ci. Every finding is in `docs/backlog.md`, sections "From the runbot source (2026-10-13)" and "Submodules"; each item says where in the runbot code its evidence is.
   - **The nested-submodule fix** (plan `docs/superpowers/plans/2026-10-13-nested-submodules.md`, executed). Module containers are now found up to 3 levels below the repo root, e.g. `odoo-ps/psae-internal`, which 12 local client repos use. This affects the "runbot will fail to install" check, `submodules = true`, and changed file → module mapping. The final review's fixes are in too: unreadable folders and symlinks are skipped, and a moved pointer covers modules in the submodule's sub-folders. Unit suite: 287 passed, 20 skipped. The real-Odoo suite was not run for it (no runner code changed).
 - **Planned, not executed:** `docs/superpowers/plans/2026-10-13-runbot-error-parity.md` (6 tasks):
