@@ -68,6 +68,9 @@ odoo-ci run --full               # before asking for review: everything runbot r
   shows the `install` result; `odoo-ci failure <id>` has the traceback.
 - **`log:` results** are errors logged outside an assertion. Runbot fails on them too. `odoo-ci
   failure <id>` names the test they happened in and the command to rerun it.
+- **`stderr` results** are tracebacks Odoo printed without logging them, e.g. a thread that died.
+  Runbot fails on them too. They name no test: `odoo-ci failure <id>` shows the traceback and the
+  worker output file.
 - **Warnings** in the summary matter: a fast selection that covers most of the scope (run `--full`),
   a venv missing test packages, an uninitialized submodule, Chrome missing.
 

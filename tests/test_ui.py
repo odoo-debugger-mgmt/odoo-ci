@@ -39,6 +39,9 @@ def test_test_names_say_what_failed():
     assert ui.test_name({**base, "test_id": "log:odoo.addons.m"}) == "log:odoo.addons.m (during C.test_x)"
     assert ui.test_name({"id": 2, "test_id": "install", "module": "psae_x", "klass": None,
                          "method": None}) == "install of psae_x"
+    stray = {"id": 3, "test_id": "stderr", "module": None, "klass": None, "method": None}
+    assert ui.test_name(stray) == "stderr"
+    assert ui.kind_text(stray) == "traceback printed outside logging: runbot fails on it"
 
 
 def test_failure_lines_show_id_name_and_first_message_line():

@@ -12,7 +12,7 @@ from .bootstrap import parse_test_id
 from .changes import analyse_changes
 from .config import Config
 from .errors import OdooCiError, RunCancelled, RunError, ScopeError
-from .fingerprint import fingerprint
+from .fingerprint import fingerprint, last_line
 from .gitutil import changed_paths, content_key, is_dirty, merge_base, rev_parse
 from .index import index_cache_dir, load_index, model_members, orm_members
 from .manifest import ModuleInfo, scan_addons
@@ -28,7 +28,7 @@ from .store import Store
 from .templates import TemplateManager
 from .testspec import (at_install_tags, changed_modules, specs_for_failures, specs_for_modules,
                        worker_tags)
-from .worker import install_command, missing_test_deps, run_odoo, tail_lines
+from .worker import install_command, missing_test_deps, run_odoo, stray_tracebacks, tail_lines
 
 _logger = logging.getLogger(__name__)
 
@@ -60,6 +60,25 @@ def log_error_result(event: dict, worker: int | None, logfile: Path) -> dict:
             "message": event["message"], "traceback": event.get("traceback"),
             "log_tail": tail_lines(logfile, 40), "worker": worker, "logfile": str(logfile),
             "fingerprint": fingerprint(event["message"], event.get("traceback"))}
+
+
+def stray_traceback_results(out: Path, worker: int | None) -> list[dict]:
+    """Tracebacks Odoo printed without logging them (see worker.stray_tracebacks): one `stderr`
+    error per distinct fingerprint, saying how many times it was printed."""
+    found: dict[str, dict] = {}
+    counts: dict[str, int] = {}
+    for block in stray_tracebacks(out):
+        exception = last_line(block)
+        fp = fingerprint(exception, block)
+        counts[fp] = counts.get(fp, 0) + 1
+        found.setdefault(fp, {"test_id": "stderr", "module": None, "klass": None, "method": None,
+                              "status": "error", "duration": None, "message": exception,
+                              "traceback": block, "log_tail": None, "worker": worker,
+                              "logfile": str(out), "fingerprint": fp})
+    for fp, result in found.items():
+        if counts[fp] > 1:
+            result["message"] += f" (printed {counts[fp]} times)"
+    return list(found.values())
 
 
 def screenshots_for(cfg: Config, result: dict) -> list[str]:
@@ -275,6 +294,8 @@ class Runner:
             raise RunCancelled()
         for event in errors:
             self.store.add_result(run_id, log_error_result(event, None, log))
+        for stray in stray_traceback_results(rdir / "prepare.out", None):
+            self.store.add_result(run_id, stray)
         if result.timed_out or result.returncode not in (0, 1):  # 1: installed, some test failed
             modules = ", ".join(to_install + to_update)
             self.store.add_result(run_id, {
@@ -319,6 +340,8 @@ class Runner:
                               timeout=self.cfg.run_timeout, stdout=rdir / f"worker-{i}.out")
             if result.cancelled:
                 return
+            for stray in stray_traceback_results(rdir / f"worker-{i}.out", i):
+                self.store.add_result(run_id, stray)
             reason = "the worker timed out" if result.timed_out else "the worker stopped during this test"
             for test_id in result.unfinished:
                 self.store.add_result(run_id, {"test_id": test_id, **parse_test_id(test_id),
@@ -377,6 +400,8 @@ class Runner:
                           timeout=self.cfg.run_timeout, stdout=rdir / "at_install.out")
         if result.cancelled:
             return
+        for stray in stray_traceback_results(rdir / "at_install.out", worker):
+            self.store.add_result(run_id, stray)
         for test_id in result.unfinished:
             self.store.add_result(run_id, {"test_id": test_id, **parse_test_id(test_id),
                                            "status": "error", "message": "the at_install part stopped "

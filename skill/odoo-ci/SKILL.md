@@ -35,6 +35,8 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
   `error` on the run and the result whose `test_id` is `install`. No test ran; fix this first.
 - A `test_id` starting with `log:` is an ERROR log line outside an assertion. Runbot fails on
   these too. `klass` and `method` name the test that was running, if any.
+- A `test_id` `stderr` is a traceback Odoo printed without logging it (a dying thread). Runbot
+  fails on these too. It names no test; read its `traceback`.
 - Read the run's `warnings`: uninitialized submodules, errors logged by the base install,
   nothing to run.
 - Labels: `new` = yours to fix. `baseline` = the same test fails on the base branch with the

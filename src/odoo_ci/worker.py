@@ -103,6 +103,48 @@ def tail_lines(path: Path, n: int) -> str:
     return "\n".join(data.splitlines()[-n:])
 
 
+TRACEBACK = "Traceback (most recent call last):"
+CHAINED = ("During handling of the above exception, another exception occurred:",
+           "The above exception was the direct cause of the following exception:")
+
+
+def stray_tracebacks(path: Path) -> list[str]:
+    """Traceback blocks in an Odoo process's stdout/stderr file. Odoo logs to --logfile, so these
+    were printed without logging (a dying thread, an exception in __del__); runbot fails a build
+    on any traceback in its output. A block runs from `Traceback (most recent call last):` over
+    the indented lines to the exception line; chained tracebacks stay in one block."""
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except FileNotFoundError:
+        return []
+    blocks: list[str] = []
+    i = 0
+    while i < len(lines):
+        if lines[i].strip() != TRACEBACK:
+            i += 1
+            continue
+        start = i
+        while True:
+            i += 1
+            while i < len(lines) and lines[i].startswith((" ", "\t")):
+                i += 1
+            end = min(i + 1, len(lines))  # include the exception line
+            j = end
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            if j < len(lines) and lines[j].strip() in CHAINED:
+                k = j + 1
+                while k < len(lines) and not lines[k].strip():
+                    k += 1
+                if k < len(lines) and lines[k].strip() == TRACEBACK:
+                    i = k
+                    continue
+            break
+        blocks.append("\n".join(lines[start:end]))
+        i = end
+    return blocks
+
+
 # Test-only packages runbot's image has but Odoo's requirements.txt does not list (Step 0).
 # Without websocket-client Odoo *skips* every browser test (tours and JS suites).
 RUNBOT_TEST_DEPS = {

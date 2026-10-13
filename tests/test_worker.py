@@ -7,7 +7,7 @@ import pytest
 
 from odoo_ci.config import PostgresConfig
 from odoo_ci.odoo_cmd import OdooEnv
-from odoo_ci.worker import install_command, run_odoo, tail_lines
+from odoo_ci.worker import install_command, run_odoo, stray_tracebacks, tail_lines
 
 FAKE_BOOTSTRAP = r'''
 import argparse, json, os, sys, time
@@ -107,3 +107,35 @@ def test_install_command_uses_pip_only_when_the_venv_has_it(tmp_path):
         f"uv pip install --python {python} websocket-client 'setuptools<81'"
     (bin_dir / "pip").write_text("")
     assert install_command(python, ["websocket-client"]) == f"{python} -m pip install websocket-client"
+
+
+STRAY = """Starting Odoo
+Exception in thread Thread-1 (_boom):
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+    self.run()
+    ^^^^^^^^^^
+RuntimeError: first
+some other output
+Traceback (most recent call last):
+  File "/a.py", line 1, in f
+KeyError: 'x'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/a.py", line 3, in f
+ValueError: second
+done
+"""
+
+
+def test_stray_tracebacks_are_found_with_chained_ones_kept_together(tmp_path):
+    out = tmp_path / "worker-0.out"
+    out.write_text(STRAY)
+
+    blocks = stray_tracebacks(out)
+
+    assert [b.splitlines()[-1] for b in blocks] == ["RuntimeError: first", "ValueError: second"]
+    assert blocks[1].startswith("Traceback (most recent call last):") and "KeyError: 'x'" in blocks[1]
+    assert stray_tracebacks(tmp_path / "missing.out") == []

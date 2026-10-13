@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 
 from odoo.tests import TransactionCase, tagged
@@ -44,6 +45,21 @@ class TestFixtureSlow(TransactionCase):
 
     def test_slow(self):
         time.sleep(120)
+
+
+@tagged("-standard", "odooci_stray", "post_install", "-at_install")
+class TestFixtureStrayTraceback(TransactionCase):
+    """Only runs when asked for with --test-tags odooci_stray: a thread dies with an uncaught
+    exception, which Python prints to stderr without logging it. Runbot fails on that."""
+
+    def test_thread_dies(self):
+        thread = threading.Thread(target=self._boom)
+        thread.start()
+        thread.join()
+
+    @staticmethod
+    def _boom():
+        raise RuntimeError("deliberate stray traceback")
 
 
 class TestFixtureAtInstall(TransactionCase):

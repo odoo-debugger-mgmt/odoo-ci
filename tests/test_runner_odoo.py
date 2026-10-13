@@ -132,6 +132,17 @@ def test_cancel_marks_the_run_cancelled_and_drops_its_databases(stack):
     assert leftovers.returncode == 1  # no Odoo process left for this run
 
 
+def test_a_traceback_printed_outside_logging_fails_the_run_like_runbot(stack):
+    run = start(stack, "tags", tags="odooci_stray")
+
+    stray = [r for r in stack.store.results(run["id"]) if r["test_id"] == "stderr"]
+    assert run["status"] == "failed", run["error"]
+    assert [(r["status"], r["message"]) for r in stray] == \
+        [("error", "RuntimeError: deliberate stray traceback")]
+    assert stray[0]["fingerprint"]
+    assert outcomes(stack, run["id"]) == {("TestFixtureStrayTraceback", "test_thread_dies"): "pass"}
+
+
 def at_install_results(stack, run_id):
     return [r for r in stack.store.results(run_id)
             if (r["klass"], r["method"]) == ("TestFixtureAtInstall", "test_at_install")]
