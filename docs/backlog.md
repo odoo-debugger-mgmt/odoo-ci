@@ -19,6 +19,7 @@ Inputs for phase 7 (CLI experience, spec "Delivery phases").
 
 ## Housekeeping
 - Starlette deprecation warning from `fastapi.testclient` in the test suite (third-party; revisit when upgrading). (Task 10)
+- Real-Odoo tests check cleanup with `pg.list(f"odooci_run_{id}")`, a prefix: run 1 also matches `odooci_run_14*`, so another odoo-ci on the same PostgreSQL (the user's daemon) fails `test_module_run_reports_every_outcome_and_cleans_up`. Match the run's own names (`odooci_run_<id>` and `odooci_run_<id>_*`). (2026-10-13)
 
 ## Selection and labels
 - Traced impact map (spec §5 "traced map", Phase 6): selection by recorded execution instead of static rules.
@@ -44,11 +45,16 @@ Inputs for phase 7 (CLI experience, spec "Delivery phases").
 
 ## From the runbot source (2026-10-13)
 Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at `1fc0440c`). psxrunbot's database-side settings (configs, known errors, `.odoorc`) are not in it. Paths below are in that repo.
-- **Raw tracebacks fail runbot builds.** `_check_error` (`runbot/models/build_config.py`) marks a build ko on any ERROR/CRITICAL line **and** on any `Traceback (most recent call last):` line in the whole output, e.g. from a thread that prints to stderr without logging. odoo-ci captures worker stdout/stderr but never scans it; only ERROR log records reach `bootstrap.py`'s handler.
+- **Attribute stray tracebacks to a test.** `stderr` results name no test. `bootstrap.py` could
+  wrap `threading.excepthook` and `sys.unraisablehook` to emit them as `log_error` events with the
+  running test (and stop printing them, so the `*.out` scan does not count them twice).
+- **Stray tracebacks during template builds** are not checked (`templates.py`); runbot's install
+  build would fail on them.
+- **"Baseline, different error" for test failures.** Test failures still match the base branch on
+  test identity alone: a test that fails on base with one error and in the branch with another is
+  `baseline`. Compare fingerprints of the assertion message too and add a label for it.
 - **Report WARNING lines.** `_check_warning` makes a build with any WARNING line yellow (`warn`). The real logs have client-caused ones (`unknown parameter 'stored'`, "Two fields … have the same label", a related field ignoring `selection`). Show warnings from client modules, labelled new/baseline like failures; they never fail a run.
-- **Baseline key ignores the error message.** `label_against` (`daemon/scheduler.py`) keys results on `(test_id, klass, method)`; log errors have `test_id = log:<logger>`. So a new ERROR from the same logger during the same test (or outside any test) as a baseline error is labelled `baseline`. Runbot keys errors on `sha256(cleaned message)` plus the test's canonical tag (`runbot/models/build_error.py` `_parse_logs`); cleaning regexes strip `, line \d+,`, and filter regexes drop `Module .+: \d+ failures, \d+ errors` and "At least one test failed when loading the modules." Add a cleaned-message fingerprint (also strip memory addresses, DB names, record ids) to the key for log errors; for test failures, consider a "baseline, different error" label.
 - **Excluded tests drift.** Runbot's exclusions are live data (`_disabling_tags`): every known error with `test_tags` set adds `-<tag>`, within its min/max version, and is dropped for a bundle that contains the fixing PR. `DEFAULT_EXCLUDE_TESTS` is a snapshot from 2026-10-01. Refresh it from a recent build's command line (build pages are public), maybe with a command that imports them.
-- **`ODOO_RUNBOT=1`.** Every runbot container sets it (`build.py` `_docker_run`); Odoo 19.0's `base/tests/test_ir_mail_server_smtpd.py` reads it. Set it in workers.
 - **No network in runbot test containers.** Network is off unless a step enables it (`_docker_run`, `network_enabled`). Tests that reach the internet pass locally and fail on runbot. Document it; enforcing it locally (network namespace) is awkward.
 - **Phase 6 impact map from coverage contexts.** Runbot's coverage step runs Odoo under `coverage run --source … [--branch]` with `COVERAGE_DYNAMIC_CONTEXT=test_function` (`_run_install_odoo`, `coverage_test_context`). A baseline run like that over the client tree, then `coverage json --show-contexts`, gives "line → tests" without a custom tracer. Measure the overhead first.
 - **Reuse results for identical inputs.** Runbot fingerprints a build's parameters by tree hashes and config and reuses the existing build (`runbot.build.params` `_compute_fingerprint`). Keying stored results by client tree hash + snapshot + selected specs would make a run after an amend or a no-op rebase instant.
