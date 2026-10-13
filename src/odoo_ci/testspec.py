@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .manifest import ModuleInfo
+from .manifest import CONTAINER_DEPTH, ModuleInfo
 
 
 def specs_for_modules(modules) -> list[str]:
@@ -42,15 +42,13 @@ def specs_for_failures(results: list[dict]) -> tuple[list[str], list[str]]:
 
 
 def module_for_path(path: str, tree: Path, index: dict[str, ModuleInfo]) -> str | None:
-    """The client module a repo-relative path belongs to (repo root or one container deep)."""
+    """The module a repo-relative path belongs to: at the repo root or in a container
+    up to CONTAINER_DEPTH deep (`psae-internal/x/...`, `odoo-ps/psae-internal/x/...`)."""
     parts = Path(path).parts
-    if not parts:
-        return None
-    first = parts[0]
-    if first in index and index[first].path.parent == tree:
-        return first
-    if len(parts) >= 2 and parts[1] in index and index[parts[1]].path.parent == tree / first:
-        return parts[1]
+    for i, name in enumerate(parts[:CONTAINER_DEPTH + 1]):
+        info = index.get(name)
+        if info is not None and info.path == tree.joinpath(*parts[:i + 1]):
+            return name
     return None
 
 
@@ -62,7 +60,6 @@ def changed_modules(paths: list[str], tree: Path, index: dict[str, ModuleInfo]) 
         if module is not None:
             found.add(module)
             continue
-        parts = Path(path).parts
-        if len(parts) == 1 and (tree / parts[0]).is_dir():  # a submodule pointer moved
-            found |= {name for name, info in index.items() if info.path.parent == tree / parts[0]}
+        if Path(path).parts and (tree / path).is_dir():  # a submodule pointer moved
+            found |= {name for name, info in index.items() if info.path.parent == tree / path}
     return sorted(found)

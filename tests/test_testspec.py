@@ -1,6 +1,6 @@
 from odoo_ci.manifest import scan_addons
-from odoo_ci.testspec import (at_install_tags, changed_modules, specs_for_failures,
-                              specs_for_modules, worker_tags)
+from odoo_ci.testspec import (at_install_tags, changed_modules, module_for_path,
+                              specs_for_failures, specs_for_modules, worker_tags)
 
 
 def test_specs_for_modules():
@@ -33,6 +33,34 @@ def test_changed_modules_maps_paths_to_modules(tmp_path):
     assert changed_modules(["psae-internal"], tree, index) == ["inner"]  # submodule pointer moved
     assert changed_modules(["psae-internal/inner/x.py"], tree, index) == ["inner"]
     assert changed_modules(["gone/x.py"], tree, index) == []
+
+
+def _tree_with_nested_container(tmp_path):
+    tree = tmp_path / "client"
+    for module in ("a", "dup", "psae-internal/inner", "odoo-ps/psae-internal/deep",
+                   "odoo-ps/psae-internal/dup"):
+        (tree / module).mkdir(parents=True)
+        (tree / module / "__manifest__.py").write_text("{}")
+    index = scan_addons([tree, tree / "psae-internal", tree / "odoo-ps" / "psae-internal"])
+    return tree, index
+
+
+def test_module_for_path_finds_nested_modules(tmp_path):
+    tree, index = _tree_with_nested_container(tmp_path)
+    assert module_for_path("odoo-ps/psae-internal/deep/models/x.py", tree, index) == "deep"
+    assert module_for_path("psae-internal/inner/x.py", tree, index) == "inner"
+    assert module_for_path("a/x.py", tree, index) == "a"
+    # the root `dup` wins on the addons path; the nested copy is not the indexed module
+    assert module_for_path("dup/x.py", tree, index) == "dup"
+    assert module_for_path("odoo-ps/psae-internal/dup/x.py", tree, index) is None
+    assert module_for_path("odoo-ps/README.md", tree, index) is None
+
+
+def test_changed_modules_maps_a_moved_nested_submodule_pointer(tmp_path):
+    tree, index = _tree_with_nested_container(tmp_path)
+    assert changed_modules(["odoo-ps/psae-internal"], tree, index) == ["deep"]
+    assert changed_modules(["odoo-ps/psae-internal/deep/x.py"], tree, index) == ["deep"]
+    assert changed_modules(["", "."], tree, index) == []  # never "every root module"
 
 
 def test_worker_and_at_install_tags():
