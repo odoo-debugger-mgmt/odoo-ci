@@ -2,8 +2,8 @@
 
 Like runbot's build errors (runbot/models/build_error.py `_parse_logs`): a hash of the message
 after removing what differs between two runs of the same code (line numbers, addresses, paths,
-odoo-ci database names). Record ids and other numbers are kept: merging two different errors
-would hide a regression.
+odoo-ci database names, worker HTTP ports, positions in JS bundles). Record ids and other numbers
+are kept: merging two different errors would hide a regression.
 """
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ CLEANERS = (
     (re.compile(r"\bline \d+"), "line N"),
     (re.compile(r"\b0x[0-9a-fA-F]+\b"), "0x?"),
     (re.compile(r"\bodooci_\w+"), "odooci_?"),
+    (re.compile(r"\b(127\.0\.0\.1|localhost):\d+"), r"\1:P"),  # each worker has its own HTTP port
+    (re.compile(r"(\.js):\d+(?::\d+)?"), r"\1:N"),  # positions in a JS bundle move with any JS change
 )
 
 

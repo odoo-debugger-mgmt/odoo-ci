@@ -23,3 +23,15 @@ def test_clean_and_last_line():
     assert clean(' File "/x/y/z.py", line 7 ') == 'File "z.py", line N'
     assert last_line("Traceback\n  File x\nKeyError: 'k'\n\n") == "KeyError: 'k'"
     assert last_line(None) == "" and fingerprint(None) == fingerprint("")
+
+
+def test_browser_errors_from_other_worker_ports_and_bundle_positions_have_one_fingerprint():
+    stack = ("Tour odooci_tour failed at step 3\n"
+             "    at run (http://{host}:{port}/web/assets/{bundle}/web.assets_tests.min.js:{line}:{col})")
+    a = fingerprint(stack.format(host="127.0.0.1", port=8070, bundle="1a2b", line=12, col=3456))
+    b = fingerprint(stack.format(host="127.0.0.1", port=8073, bundle="9f8e", line=40, col=17))
+    c = fingerprint(stack.format(host="localhost", port=8069, bundle="1a2b", line=12, col=3456))
+    d = fingerprint(stack.format(host="localhost", port=8072, bundle="1a2b", line=1, col=2))
+    other_step = fingerprint(stack.replace("step 3", "step 4").format(
+        host="127.0.0.1", port=8070, bundle="1a2b", line=12, col=3456))
+    assert a == b and c == d and a != other_step

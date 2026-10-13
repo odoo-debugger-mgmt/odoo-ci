@@ -45,6 +45,12 @@ Inputs for phase 7 (CLI experience, spec "Delivery phases").
 
 ## From the runbot source (2026-10-13)
 Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at `1fc0440c`). psxrunbot's database-side settings (configs, known errors, `.odoorc`) are not in it. Paths below are in that repo.
+- **Tracebacks on INFO/WARNING log records fail runbot builds.** `_check_error` matches any
+  `Traceback (most recent call last):` line in the build output, and Odoo logs there on runbot, so
+  `_logger.warning(..., exc_info=True)` (about 30 calls in Odoo 18, e.g. `mail_render_mixin`
+  "Failed to render template") fails the build. odoo-ci only scans `*.out`, and `bootstrap.py`'s
+  `ErrorLogHandler` sees ERROR and above, so these runs pass. Report records below ERROR that
+  carry `exc_info` too. (final review of runbot error parity, 2026-10-13)
 - **Attribute stray tracebacks to a test.** `stderr` results name no test. `bootstrap.py` could
   wrap `threading.excepthook` and `sys.unraisablehook` to emit them as `log_error` events with the
   running test (and stop printing them, so the `*.out` scan does not count them twice).
