@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -121,6 +122,29 @@ def test_module_containers_skips_modules_hidden_dirs_and_node_modules(tmp_path):
     mod(client / ".cache" / "sub", "hidden")
     mod(client / "node_modules" / "pkg", "js")
     assert module_containers(client) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
+def test_module_containers_skips_unreadable_dirs(tmp_path):
+    client = tmp_path / "client"
+    mod(client / "odoo-ps" / "psae-internal", "deep")
+    locked = client / "docker" / "volumes" / "pgdata"   # e.g. a postgres volume of another user
+    locked.mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        assert module_containers(client) == [client / "odoo-ps" / "psae-internal"]
+    finally:
+        locked.chmod(0o755)
+
+
+def test_module_containers_does_not_follow_symlinks(tmp_path):
+    outside = tmp_path / "odoo-18.0"
+    mod(outside / "addons", "stock")
+    client = tmp_path / "client"
+    mod(client / "psae-internal", "inner")
+    (client / "odoo").symlink_to(outside)                # a developer's convenience link
+    (client / "psae-internal" / "back").symlink_to(client)  # a loop
+    assert module_containers(client) == [client / "psae-internal"]
 
 
 def test_dependents_include_changed_and_transitive_users(tmp_path, std):

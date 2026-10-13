@@ -61,5 +61,5 @@ def changed_modules(paths: list[str], tree: Path, index: dict[str, ModuleInfo]) 
             found.add(module)
             continue
         if Path(path).parts and (tree / path).is_dir():  # a submodule pointer moved
-            found |= {name for name, info in index.items() if info.path.parent == tree / path}
+            found |= {name for name, info in index.items() if tree / path in info.path.parents}
     return sorted(found)

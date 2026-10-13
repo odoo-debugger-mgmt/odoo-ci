@@ -63,6 +63,15 @@ def test_changed_modules_maps_a_moved_nested_submodule_pointer(tmp_path):
     assert changed_modules(["", "."], tree, index) == []  # never "every root module"
 
 
+def test_changed_modules_maps_a_moved_pointer_to_modules_in_its_sub_folders(tmp_path):
+    tree = tmp_path / "client"
+    for module in ("sub/m1", "sub/addons/m2"):
+        (tree / module).mkdir(parents=True)
+        (tree / module / "__manifest__.py").write_text("{}")
+    index = scan_addons([tree, tree / "sub", tree / "sub" / "addons"])
+    assert changed_modules(["sub"], tree, index) == ["m1", "m2"]
+
+
 def test_worker_and_at_install_tags():
     assert worker_tags(["/a", "/b"], ("-/x",)) == "-at_install,/a,/b,-/x"
     assert worker_tags(["t"], (), at_install=True) == "t"
