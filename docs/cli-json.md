@@ -34,7 +34,8 @@ meaning.
 - `labels`: failing results (fail + error) by label; only the labels that have failures appear
   (`{}` when nothing failed). `new`: does not fail on the base branch —
   yours. `baseline`: also fails on the base branch with the same sources — not yours.
-  `unlabelled`: no baseline yet; a `basecheck` run is labelling them.
+  `unlabelled`: no baseline yet; a `basecheck` run is labelling them. Results a basecheck cannot
+  rerun (no `module`: `install`, `stderr`) wait for the next baseline.
 - `selection` (fast runs only, else `null`): every selected test-tags spec with its reasons, the
   share of the scope's post_install test classes selected, and `additive`: per model, the changes
   no other module can reach (own fields and methods), which select no test of their own. Any

@@ -36,7 +36,6 @@ Inputs for phase 7 (CLI experience, spec "Delivery phases").
 - venv check beyond the three runbot packages: `venv-18.0` lacks `rl-renderPM` (one extra `base` barcode failure).
 - Preemption races (executor): an interactive run queued between `next_queued()` and setting `_current` does not preempt; a background run that finishes just as it is preempted is requeued anyway and its labels wait for the duplicate; `ensure_baseline` from the executor and fetcher threads can queue two baselines (check-then-insert).
 - An errored or user-cancelled baseline is queued again after every run and fetch (`find_baseline` ignores error/cancelled; no backoff).
-- Failures a `basecheck` cannot rerun (results without a module, e.g. `install`) are labelled `new` for good; a later baseline never relabels them.
 - README says a preempted baseline is "paused"; it is cancelled and restarts from zero.
 - `GET /baseline` has side effects: it bumps the project's `last_used_at` and may export sources.
 - `explain` lists specs dropped later because their module is not installed; they differ from `tags_spec`.

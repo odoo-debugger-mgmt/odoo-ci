@@ -83,7 +83,12 @@ class Scheduler:
                                            "commit or sources; the failures stay unlabelled until a baseline "
                                            "for this run's key exists")
             return
-        label_against(self.store, source, self.store.failing_keys(check["id"]))
+        label_against(self.store, source, self.store.failing_keys(check["id"]), rerun_only=True)
+        left = len(self.store.results(source, ["fail", "error"], label="unlabelled"))
+        if left:
+            self.store.add_warning(source, f"{left} failure{'' if left == 1 else 's'} could not be rerun "
+                                           "on the base branch (no module, e.g. `install` or `stderr`); "
+                                           "the next baseline for this run's sources labels them")
 
     def _queue(self, project_id: int, mode: str, root: str, from_run: int | None = None) -> int:
         run_id = self.store.create_run(project_id, mode, {"repo": root, "mode": mode, "modules": [],

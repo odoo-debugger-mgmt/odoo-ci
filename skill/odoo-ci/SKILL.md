@@ -39,8 +39,8 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
   nothing to run.
 - Labels: `new` = yours to fix. `baseline` = the same test fails on the base branch with the
   same Odoo sources: not caused by this change; report it, do not fix it here. `unlabelled` =
-  no baseline yet; wait a few minutes (`odoo-ci status N --json` shows `labels`) or treat it as
-  yours.
+  no baseline yet (results without a module, `install` or `stderr`, wait for a full baseline);
+  wait a few minutes (`odoo-ci status N --json` shows `labels`) or treat it as yours.
 - A fast run warning that the selection covers most of the scope: run `--full` instead.
 
 ## Rules

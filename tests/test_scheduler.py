@@ -107,6 +107,22 @@ def test_basecheck_labels_its_source_run(env):
     assert labels(store, source) == {"test_a": "baseline", "test_b": "new"}
 
 
+def test_basecheck_leaves_failures_it_cannot_rerun_for_the_baseline(env):
+    store, pid, scheduler, _ = env
+    source = finished(store, pid, "fast", fails=["test_a"])
+    store.add_result(source, {"test_id": "stderr", "module": None, "klass": None, "method": None,
+                              "status": "error", "message": "RuntimeError: boom", "fingerprint": "f1"})
+    check = finished(store, pid, "basecheck", fails=["test_a"], from_run=source)
+
+    scheduler.after_run(check)
+
+    assert {r["test_id"]: r["label"] for r in store.results(source, ["fail", "error"])} == \
+        {"odoo.addons.m.tests.t.C.test_a": "baseline", "stderr": None}
+    warning = store.get_run(source)["warnings"][0]
+    assert "could not be rerun on the base branch" in warning and "stay unlabelled" not in warning
+    assert store.runs_awaiting_labels(pid, SNAP, "b1") == [source]
+
+
 def test_errored_basecheck_leaves_labels_empty_with_a_warning(env):
     store, pid, scheduler, _ = env
     source = finished(store, pid, "fast", fails=["test_a"])
