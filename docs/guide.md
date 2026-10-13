@@ -10,7 +10,7 @@ It behaves like runbot where it matters: runbot's known-broken tests are exclude
 (`exclude_tests` in the config; built in for 18.0); full runs add an at_install part on a fresh
 database, like runbot's at_install build; client submodules (e.g. `psae-internal`) are **not** on
 the addons path, because runbot does not mount them (`submodules = true` in `.odoo-ci.toml` if
-yours does). A background daemon runs everything; it starts on first use, fetches the configured
+yours does; submodules are found up to three levels below the repo root, e.g. `odoo-ps/psae-internal`). A background daemon runs everything; it starts on first use, fetches the configured
 Odoo sources once a day, and runs from exported snapshots of the tracked branches, never from your
 working checkouts of Odoo.
 
@@ -88,7 +88,7 @@ base_branch = "staging"         # default: origin/staging, then origin/<version>
 modules = ["psae_x", "psae_y"]  # default: installable modules at the repo root
 exclude_modules = []
 demo = false                    # default: the Odoo version's own default
-submodules = false              # runbot does not mount client submodules; true if yours does
+submodules = false              # runbot does not mount client submodules; true if yours does (found up to 3 levels deep, e.g. odoo-ps/psae-internal)
 ```
 
 ## Troubleshooting
