@@ -26,7 +26,7 @@ uv sync --extra dev --managed-python --python 3.12   # pyenv's 3.12.3 here lacks
 uv run --extra dev python -m pytest -q              # unit + PostgreSQL tests
 ODOOCI_TEST_ODOO=/home/odoo/odoo-dev/odoo-18.0 ODOOCI_TEST_VENV=/home/odoo/odoo-dev/venv-18.0 \
   ODOOCI_TEST_DATA=/home/odoo/Dev/.other/odoo-ci-testdata \
-  uv run --extra dev python -m pytest -q             # + real Odoo (~17 min: run in the background)
+  uv run --extra dev python -m pytest -q             # + real Odoo (~20 min: run in the background)
 ```
 Other versions: add `ODOOCI_TEST_VERSION=16.0|17.0|19.0` with that version's paths (test data:
 `~/Dev/.other/odoo-ci-testdata-<v>`). `python -m pytest` because the `.venv` was created before the

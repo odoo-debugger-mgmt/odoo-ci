@@ -19,7 +19,6 @@ Inputs for phase 7 (CLI experience, spec "Delivery phases").
 
 ## Housekeeping
 - Starlette deprecation warning from `fastapi.testclient` in the test suite (third-party; revisit when upgrading). (Task 10)
-- Real-Odoo tests check cleanup with `pg.list(f"odooci_run_{id}")`, a prefix: run 1 also matches `odooci_run_14*`, so another odoo-ci on the same PostgreSQL (the user's daemon) fails `test_module_run_reports_every_outcome_and_cleans_up`. Match the run's own names (`odooci_run_<id>` and `odooci_run_<id>_*`). (2026-10-13)
 
 ## Selection and labels
 - Traced impact map (spec §5 "traced map", Phase 6): selection by recorded execution instead of static rules.
@@ -56,6 +55,19 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
   running test (and stop printing them, so the `*.out` scan does not count them twice).
 - **Stray tracebacks during template builds** are not checked (`templates.py`); runbot's install
   build would fail on them.
+- **`stderr` result polish** (final review, 2026-10-13): `odoo-ci failure` prints no file path for
+  them (`log_tail` is None, and `render_failure` shows `logfile` only with a tail), though
+  `docs/guide.md` says it shows the worker output file; the line before `Traceback`
+  ("Exception in thread …", "Exception ignored in: …") is dropped, and it is the best clue (keep it
+  in `traceback`, out of the fingerprint); a chained traceback whose first exception message spans
+  lines (psycopg2 `DETAIL:`) is split into two results.
+- **Fingerprint path cleaner over-merges** (final review, 2026-10-13): it strips any `/a/b/` run,
+  so URL routes and relative paths go too (`GET /my/orders/5` == `GET /shop/cart/5`). Strip only
+  absolute paths that start a token. Test with realistic request-route messages.
+- **Labels after a basecheck that left `stderr`/`install` results** (final review, 2026-10-13):
+  `odoo-ci watch` waits up to 15 min for the full baseline; with background baselines off, the
+  warning's "next baseline" never comes on its own (mention `odoo-ci baseline run`). A basecheck
+  that printed the same stray traceback could label it `baseline` directly.
 - **"Baseline, different error" for test failures.** Test failures still match the base branch on
   test identity alone: a test that fails on base with one error and in the branch with another is
   `baseline`. Compare fingerprints of the assertion message too and add a label for it.

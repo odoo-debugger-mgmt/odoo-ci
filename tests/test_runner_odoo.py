@@ -46,6 +46,13 @@ def start(stack, mode, cancel_after=None, **args):
     return stack.store.get_run(run_id)
 
 
+def run_databases(stack, run_id):
+    """The run's own databases: a prefix would also match run 1x's, e.g. of another odoo-ci
+    (the developer's daemon) on the same PostgreSQL."""
+    name = f"odooci_run_{run_id}"
+    return [db for db in stack.pg.list(name) if db == name or db.startswith(f"{name}_")]
+
+
 def outcomes(stack, run_id):
     return {(r["klass"], r["method"]): r["status"] for r in stack.store.results(run_id) if r["klass"]}
 
@@ -67,7 +74,7 @@ def test_module_run_reports_every_outcome_and_cleans_up(stack):
     assert run["head_sha"] and run["base_sha"] and "odoo" in run["snapshot"]
     failure = stack.store.result(next(r["id"] for r in stack.store.results(run["id"], ["fail"])))
     assert "deliberate failure" in failure["traceback"] and failure["log_tail"]
-    assert stack.pg.list(f"odooci_run_{run['id']}") == []
+    assert run_databases(stack, run["id"]) == []
 
 
 def test_rerun_failed_runs_only_the_failures(stack):
@@ -119,7 +126,7 @@ def test_broken_new_module_ends_in_error_with_an_install_result(stack):
     [install] = [r for r in stack.store.results(run["id"]) if r["test_id"] == "install"]
     assert "odooci_broken" in install["message"]
     assert stack.store.result(install["id"])["log_tail"]
-    assert stack.pg.list(f"odooci_run_{run['id']}") == []
+    assert run_databases(stack, run["id"]) == []
 
 
 def test_cancel_marks_the_run_cancelled_and_drops_its_databases(stack):
@@ -127,7 +134,7 @@ def test_cancel_marks_the_run_cancelled_and_drops_its_databases(stack):
     run = start(stack, "tags", cancel_after=5, tags="odooci_slow")
     assert run["status"] == "cancelled"
     assert time.monotonic() - started < 60  # did not wait for the 120 s test
-    assert stack.pg.list(f"odooci_run_{run['id']}") == []
+    assert run_databases(stack, run["id"]) == []
     leftovers = subprocess.run(["pgrep", "-f", f"odooci_run_{run['id']}"], capture_output=True)
     assert leftovers.returncode == 1  # no Odoo process left for this run
 
@@ -154,7 +161,7 @@ def test_full_run_adds_an_at_install_part_and_workers_skip_at_install_tests(stac
     got = at_install_results(stack, run["id"])
     assert len(got) == 1, got
     assert got[0]["status"] == "pass" and got[0]["worker"] == run["workers"]
-    assert stack.pg.list(f"odooci_run_{run['id']}") == []
+    assert run_databases(stack, run["id"]) == []
 
 
 def test_prepare_runs_at_install_tests_of_changed_modules(stack):
@@ -219,7 +226,7 @@ def test_two_workers_split_modules_and_clean_up(stack):
     run = start(stack, "module", modules=["odooci_fixture", "odooci_fixture_two"])
     assert run["workers"] == 2
     assert {r["worker"] for r in stack.store.results(run["id"])} == {0, 1}
-    assert stack.pg.list(f"odooci_run_{run['id']}") == []  # prepared DB and both worker clones
+    assert run_databases(stack, run["id"]) == []  # prepared DB and both worker clones
 
 
 def test_a_module_heavier_than_its_share_is_split_and_runs_each_test_once(stack):
