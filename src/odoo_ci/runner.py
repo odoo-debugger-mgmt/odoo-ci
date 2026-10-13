@@ -19,7 +19,7 @@ from .manifest import ModuleInfo, scan_addons
 from .odoo_cmd import OdooEnv, build_odoo_env, odoo_args
 from .pgdb import PgAdmin
 from .project import Project, resolve_project
-from .scope import (client_modules, compute_scope, dependents, modules_to_install,
+from .scope import (client_modules, compute_scope, dependents, modules_to_install, scope_added,
                     submodule_only_deps)
 from .selector import select_tests
 from .sharding import plan_shards
@@ -27,7 +27,7 @@ from .sources import Snapshot, SourceManager
 from .store import Store
 from .templates import TemplateManager
 from .testspec import (at_install_tags, changed_modules, specs_for_failures, specs_for_modules,
-                       worker_tags)
+                       specs_without_modules, worker_tags)
 from .worker import install_command, missing_test_deps, run_odoo, stray_tracebacks, tail_lines
 
 _logger = logging.getLogger(__name__)
@@ -172,9 +172,10 @@ class Runner:
         scope = compute_scope(roots, index)
         changed = [] if on_base else changed_modules(changed_paths(root, base), root, index)
         installed = set(template.installed)
-        to_install = modules_to_install(scope, base_scope, installed)
+        may_install = scope_added(scope, base_scope, installed)  # with auto_install modules Odoo may skip
+        to_install = modules_to_install(roots, index, installed)
         to_update = sorted(m for m in changed if m in installed)
-        available = installed | set(to_install)
+        available = installed | set(may_install) | set(to_install)
 
         if mode == "fast":
             specs = self._select(run_id, project, snapshot, root, base, scope, roots, index, available,
@@ -199,9 +200,19 @@ class Runner:
         # a full/baseline run's at_install part runs every at_install test: prepare must not repeat them
         if (to_install or to_update) and not self._prepare(run_id, env, prepared, to_install,
                                                             to_update, rdir, cancel, exclude,
-                                                            at_install_tests=mode not in FULL_MODES):
+                                                            at_install_tests=mode not in FULL_MODES,
+                                                            may_install=may_install):
             return "error"
         self._check(cancel)
+        skipped = set(may_install) - set(self.pg.installed_modules(prepared)) if may_install else set()
+        if skipped:  # auto_install modules Odoo did not install (e.g. another country's l10n_*)
+            specs = specs_without_modules(specs, skipped)
+            self.store.update_run(run_id, tags_spec=",".join(specs))
+            if not specs:
+                self.store.add_warning(run_id, "Odoo did not install the selected modules (their "
+                                               "auto_install conditions are not met, as on runbot); "
+                                               "nothing to run")
+                return "passed"
 
         self.store.update_run(run_id, phase="tests")
         return self._run_tests(run_id, env, prepared, self._shards(run, specs, index), rdir, cancel, dbs,
@@ -273,8 +284,12 @@ class Runner:
 
     def _prepare(self, run_id: int, env: OdooEnv, db: str, to_install: list[str],
                  to_update: list[str], rdir: Path, cancel: threading.Event,
-                 exclude: tuple[str, ...] = (), *, at_install_tests: bool = True) -> bool:
-        """Install/update the changed modules, running their at_install tests like runbot."""
+                 exclude: tuple[str, ...] = (), *, at_install_tests: bool = True,
+                 may_install: list[str] = ()) -> bool:
+        """Install/update the changed modules, running their at_install tests like runbot.
+
+        `may_install`: auto_install modules Odoo may add while installing; their at_install
+        tests run too when it does."""
         log = rdir / "prepare.log"
         errors: list[dict] = []
 
@@ -284,7 +299,8 @@ class Runner:
             elif event["event"] == "log_error":
                 errors.append(event)
 
-        tags = at_install_tags(to_install + to_update, exclude) if at_install_tests else None
+        tested = sorted(set(to_install) | set(may_install)) + to_update
+        tags = at_install_tags(tested, exclude) if at_install_tests else None
         result = run_odoo(env, odoo_args(env, db=db, logfile=log, install=to_install, update=to_update,
                                          test_tags=tags, http_port=self.cfg.http_port_base,
                                          screenshots=rdir / "screenshots"),

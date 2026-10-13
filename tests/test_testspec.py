@@ -1,6 +1,6 @@
 from odoo_ci.manifest import scan_addons
-from odoo_ci.testspec import (at_install_tags, changed_modules, module_for_path,
-                              specs_for_failures, specs_for_modules, worker_tags)
+from odoo_ci.testspec import (at_install_tags, changed_modules, module_for_path, specs_for_failures,
+                              specs_for_modules, specs_without_modules, worker_tags)
 
 
 def test_specs_for_modules():
@@ -77,3 +77,8 @@ def test_worker_and_at_install_tags():
     assert worker_tags(["t"], (), at_install=True) == "t"
     assert at_install_tags(["a", "b"], ("-/x",)) == "/a,/b,-post_install,-/x"
     assert at_install_tags(None, ()) == "-post_install"
+
+
+def test_specs_of_modules_odoo_did_not_install_are_dropped():
+    specs = ["/sale", "/l10n_cl", "/l10n_cl:TestX.test_y", "/psae_x:TestA", "odooci_stray"]
+    assert specs_without_modules(specs, {"l10n_cl"}) == ["/sale", "/psae_x:TestA", "odooci_stray"]

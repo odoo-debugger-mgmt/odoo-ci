@@ -5,7 +5,7 @@ import pytest
 
 from odoo_ci.errors import ScopeError
 from odoo_ci.manifest import module_containers, read_manifest, scan_addons
-from odoo_ci.scope import (client_modules, compute_scope, dependents, modules_to_install,
+from odoo_ci.scope import (client_modules, compute_scope, dependents, modules_to_install, scope_added,
                            submodule_only_deps)
 
 
@@ -165,15 +165,32 @@ def test_bad_manifest_raises_scope_error(tmp_path):
         read_manifest(d / "__manifest__.py")
 
 
-def test_modules_to_install_are_only_what_the_change_added_to_the_scope():
+def test_scope_added_is_what_the_change_may_add_to_the_scope():
     # compute_scope over-approximates auto_install (e.g. Odoo 18 skips country-specific
     # l10n_* modules on a DB whose company has no country): what the template did not
-    # install at base must not be installed by prepare either.
+    # install at base is not expected after prepare either.
     base_scope = ["account", "base", "l10n_be", "psae_a"]
     head_scope = ["account", "base", "l10n_be", "psae_a", "psae_new", "sale"]
     installed = {"account", "base", "psae_a"}
 
-    assert modules_to_install(head_scope, base_scope, installed) == ["psae_new", "sale"]
+    assert scope_added(head_scope, base_scope, installed) == ["psae_new", "sale"]
+
+
+def test_modules_to_install_leave_auto_install_modules_to_odoo(tmp_path, std):
+    # Odoo 18+ auto-installs a country-specific module only for a company in its country,
+    # which compute_scope cannot know. Subtracting the base scope does not help when the base
+    # branch has no module yet: prepare installed every l10n_* module, runbot (-i <client
+    # modules>) none.
+    mod(std, "account", depends=["product"])
+    mod(std, "l10n_cl", depends=["account"], auto_install=["account"], countries=["cl"])
+    mod(std, "sale_stock", depends=["sale", "stock"], auto_install=True)
+    client = tmp_path / "client"
+    mod(client, "psae_x", depends=["account", "sale"])
+    index = scan_addons([client, std])
+
+    assert "l10n_cl" in compute_scope(["psae_x"], index)
+    assert modules_to_install(["psae_x"], index, {"base"}) == ["account", "product", "psae_x", "sale"]
+    assert modules_to_install(["psae_x"], index, {"account", "base", "product"}) == ["psae_x", "sale"]
 
 
 def test_submodule_only_deps_names_the_missing_module_and_its_submodule(tmp_path, std):

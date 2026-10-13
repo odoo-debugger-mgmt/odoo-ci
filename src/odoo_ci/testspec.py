@@ -10,6 +10,11 @@ def specs_for_modules(modules) -> list[str]:
     return [f"/{m}" for m in modules]
 
 
+def specs_without_modules(specs: list[str], modules: set[str]) -> list[str]:
+    """`specs` minus those naming one of `modules` (`/m`, `/m:Class.method`); tags are kept."""
+    return [s for s in specs if not (s.startswith("/") and s[1:].split(":")[0] in modules)]
+
+
 def worker_tags(specs: list[str], exclude: tuple[str, ...], *, at_install: bool = False) -> str:
     """--test-tags for a post_install worker, like runbot's post_install build.
 

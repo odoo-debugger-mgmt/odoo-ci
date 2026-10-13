@@ -13,7 +13,7 @@ from odoo_ci.runner import Runner
 from odoo_ci.sources import SourceManager
 from odoo_ci.store import Store
 from odoo_ci.templates import TemplateManager
-from tests.helpers import add_origin, build_client_repo, make_repo, manifest, write_files
+from tests.helpers import add_origin, build_client_repo, commit_all, make_repo, manifest, write_files
 
 pytestmark = [pytest.mark.odoo, pytest.mark.pg]
 
@@ -190,6 +190,29 @@ def test_module_needed_only_from_a_submodule_fails_like_runbot(stack, tmp_path):
     assert run["status"] == "error"
     assert "inner_tool" in run["error"] and "psae-internal" in run["error"]
     assert "runbot" in run["error"]
+
+
+def test_a_young_repo_installs_no_country_module_odoo_would_skip(stack, tmp_path):
+    """The base branch has no module yet, so there is no base scope to subtract: Odoo alone
+    decides auto_install modules, as on runbot (l10n_fr_hr_holidays needs a French company)."""
+    repo = make_repo(tmp_path / "psae-young", {"README.md": "young repo\n"}, branch=f"{stack.version}-young")
+    add_origin(repo, tmp_path / "psae-young-origin.git", ["staging"])
+    write_files(repo, {"psae_leave/__init__.py": "",
+                       "psae_leave/__manifest__.py": manifest(depends=["hr_holidays"], license="LGPL-3")})
+    commit_all(repo, "add psae_leave")
+    pid = stack.store.upsert_project(repo, repo.name, stack.version)
+    run_id = stack.store.create_run(pid, "changed", {"repo": str(repo), "mode": "changed", "modules": [],
+                                                     "tags": None, "from_run": None})
+    rdir = stack.runner.cfg.data_dir / "runs" / str(run_id)
+    shutil.rmtree(rdir, ignore_errors=True)  # run ids restart with each test session's store
+    stack.runner.execute(run_id, threading.Event())
+    run = stack.store.get_run(run_id)
+
+    log = (rdir / "prepare.log").read_text()
+    assert run["status"] in ("passed", "failed"), run["error"]
+    assert "module hr_holidays: creating or updating database tables" in log
+    assert "l10n_fr_hr_holidays" not in log and "l10n_in_hr_holidays" not in log
+    assert run["tags_spec"] == "/psae_leave"
 
 
 def test_two_workers_split_modules_and_clean_up(stack):
