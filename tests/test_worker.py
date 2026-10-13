@@ -10,7 +10,8 @@ from odoo_ci.odoo_cmd import OdooEnv
 from odoo_ci.worker import install_command, run_odoo, tail_lines
 
 FAKE_BOOTSTRAP = r'''
-import argparse, json, sys, time
+import argparse, json, os, sys, time
+print("ODOO_RUNBOT=" + os.environ.get("ODOO_RUNBOT", ""), flush=True)
 parser = argparse.ArgumentParser()
 parser.add_argument("--odoo-src")
 parser.add_argument("--events")
@@ -74,6 +75,11 @@ def test_cancel_kills_the_process(tmp_path, fake):
     threading.Timer(1.5, cancel.set).start()
     result, _ = run(tmp_path, fake, ["--hang"], cancel=cancel, timeout=60)
     assert result.cancelled and result.unfinished == ["t3"]
+
+
+def test_odoo_runs_with_runbots_environment_marker(tmp_path, fake):
+    run(tmp_path, fake, [])
+    assert "ODOO_RUNBOT=1" in (tmp_path / "out").read_text()
 
 
 def test_tail_lines(tmp_path):

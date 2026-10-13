@@ -48,7 +48,8 @@ def run_odoo(env: OdooEnv, args: list[str], events: Path, *, on_event: Callable[
     events.write_text("")
     with stdout.open("wb") as out:
         proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                cwd=env.odoo_src, start_new_session=True)
+                                cwd=env.odoo_src, start_new_session=True,
+                                env={**os.environ, "ODOO_RUNBOT": "1"})  # set in every runbot container
     started: dict[str, None] = {}
     result = WorkerResult(returncode=None)
     deadline = time.monotonic() + timeout
