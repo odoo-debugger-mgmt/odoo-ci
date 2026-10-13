@@ -52,7 +52,8 @@ id prints `{"runs": [<run>, …]}` (newest first).
 ```json
 {"results": [{"id": 345, "run_id": 12, "test_id": "odoo.addons.sale.tests.test_sale.TestSale.test_x",
               "module": "sale", "klass": "TestSale", "method": "test_x", "status": "fail",
-              "duration": 1.2, "message": "AssertionError: 1 != 2", "label": null, "worker": 0}]}
+              "duration": 1.2, "message": "AssertionError: 1 != 2", "label": null, "worker": 0,
+              "fingerprint": null}]}
 ```
 
 - `status`: `pass` | `fail` | `error` | `skip`.
@@ -60,6 +61,9 @@ id prints `{"runs": [<run>, …]}` (newest first).
   log line outside an assertion (`klass`/`method`: the test running at the time, if any).
 - `label`: `new` | `baseline` | `null` (not labelled yet). Filter with
   `odoo-ci failures N --label new|baseline|unlabelled` (`?label=` on the API).
+- `fingerprint`: for `log:` (and `stderr`) results, a hash of the cleaned error message and
+  exception; the same error on the base branch has the same fingerprint, a different error from
+  the same logger in the same test does not. `null` for test results.
 
 ## Result detail (`odoo-ci failure ID --json`)
 

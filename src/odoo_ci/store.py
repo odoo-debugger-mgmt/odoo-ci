@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS results (
     log_tail TEXT,
     label TEXT,
     worker INTEGER,
-    logfile TEXT
+    logfile TEXT,
+    fingerprint TEXT
 );
 CREATE INDEX IF NOT EXISTS results_by_run ON results(run_id, status);
 CREATE INDEX IF NOT EXISTS results_by_module ON results(module, run_id);
@@ -69,7 +70,7 @@ CREATE TABLE IF NOT EXISTS templates (
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 # Columns added after Phase 2: (table, column, declaration). Applied to existing databases.
-MIGRATIONS = [("runs", "selection_json", "TEXT")]
+MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TEXT")]
 
 TERMINAL = ("passed", "failed", "error", "cancelled", "aborted")
 BACKGROUND_MODES = ("baseline",)
@@ -80,8 +81,9 @@ KEY_TO_COLUMN = {key: column for column, key in JSON_COLUMNS.items()}
 RUN_FIELDS = {"status", "phase", "head_sha", "base_sha", "dirty", "snapshot", "tags_spec",
               "workers", "error", "started_at", "finished_at", "warnings", "selection"}
 RESULT_COLUMNS = ("test_id", "module", "klass", "method", "status", "duration", "message",
-                  "traceback", "log_tail", "label", "worker", "logfile")
-LIST_COLUMNS = "id, run_id, test_id, module, klass, method, status, duration, message, label, worker"
+                  "traceback", "log_tail", "label", "worker", "logfile", "fingerprint")
+LIST_COLUMNS = ("id, run_id, test_id, module, klass, method, status, duration, message, label, worker, "
+                "fingerprint")
 RUN_SELECT = ("SELECT r.*, p.root AS project_root, p.name AS project_name, p.version AS version "
               "FROM runs r JOIN projects p ON p.id = r.project_id")
 _IN = lambda values: ", ".join(f"'{v}'" for v in values)  # noqa: E731 - constants only, never user input
@@ -224,10 +226,12 @@ class Store:
                            "AND r.status IN ('queued', 'running') ORDER BY r.id DESC LIMIT 1", (project_id,))
         return self._with_counts(rows[0]) if rows else None
 
-    def failing_keys(self, run_id: int) -> set[tuple[str, str | None, str | None]]:
-        rows = self._query("SELECT test_id, klass, method FROM results "
+    def failing_keys(self, run_id: int) -> set[tuple[str, str | None, str | None, str | None]]:
+        """(test_id, klass, method, fingerprint) of every failing result; fingerprint is only set
+        for log errors and stray tracebacks."""
+        rows = self._query("SELECT test_id, klass, method, fingerprint FROM results "
                            "WHERE run_id = ? AND status IN ('fail', 'error')", (run_id,))
-        return {(r["test_id"], r["klass"], r["method"]) for r in rows}
+        return {(r["test_id"], r["klass"], r["method"], r["fingerprint"]) for r in rows}
 
     def set_labels(self, labels: dict[int, str]) -> None:
         with self._lock:

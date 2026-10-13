@@ -170,6 +170,29 @@ def test_old_databases_gain_the_selection_column(tmp_path):
     assert store.get_run(run_id)["selection"] == {"specs": ["/a"]}
 
 
+OLD_RESULTS = OLD_SCHEMA + """
+CREATE TABLE results (id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES runs(id),
+                      test_id TEXT NOT NULL, module TEXT, klass TEXT, method TEXT, status TEXT NOT NULL,
+                      duration REAL, message TEXT, traceback TEXT, log_tail TEXT, label TEXT,
+                      worker INTEGER, logfile TEXT);
+"""
+
+
+def test_old_databases_gain_the_fingerprint_column(tmp_path):
+    path = tmp_path / "old.sqlite"
+    db = sqlite3.connect(path)
+    db.executescript(OLD_RESULTS)
+    db.close()
+
+    store = Store(path)
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    run_id = store.create_run(pid, "fast", {})
+    store.add_result(run_id, {"test_id": "log:x", "status": "error", "fingerprint": "f1"})
+
+    assert store.results(run_id)[0]["fingerprint"] == "f1"
+    assert store.failing_keys(run_id) == {("log:x", None, None, "f1")}
+
+
 def test_interactive_runs_are_taken_before_background_baselines(store, tmp_path):
     pid, baseline = new_run(store, tmp_path / "repo", "baseline")
     fast = store.create_run(pid, "fast", {})
@@ -201,8 +224,8 @@ def test_labels_are_stored_counted_and_filterable(store, tmp_path):
     store.add_result(run_id, {"test_id": "ok", "status": "pass"})
     store.update_run(run_id, status="failed", base_sha="aaa", snapshot={"odoo": "1"})
 
-    assert store.failing_keys(run_id) == {("odoo.addons.m.tests.t.C.test_a", "C", "test_a"),
-                                          ("odoo.addons.m.tests.t.C.test_b", "C", "test_b")}
+    assert store.failing_keys(run_id) == {("odoo.addons.m.tests.t.C.test_a", "C", "test_a", None),
+                                          ("odoo.addons.m.tests.t.C.test_b", "C", "test_b", None)}
     assert store.get_run(run_id)["labels"] == {"unlabelled": 2}
     assert store.runs_awaiting_labels(pid, {"odoo": "1"}, "aaa") == [run_id]
 

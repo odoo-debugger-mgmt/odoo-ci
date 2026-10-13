@@ -12,6 +12,7 @@ from .bootstrap import parse_test_id
 from .changes import analyse_changes
 from .config import Config
 from .errors import OdooCiError, RunCancelled, RunError, ScopeError
+from .fingerprint import fingerprint
 from .gitutil import changed_paths, content_key, is_dirty, merge_base, rev_parse
 from .index import index_cache_dir, load_index, model_members, orm_members
 from .manifest import ModuleInfo, scan_addons
@@ -57,7 +58,8 @@ def log_error_result(event: dict, worker: int | None, logfile: Path) -> dict:
     return {"test_id": f"log:{event['logger']}", "module": module,
             "klass": during["klass"], "method": during["method"], "status": "error", "duration": None,
             "message": event["message"], "traceback": event.get("traceback"),
-            "log_tail": tail_lines(logfile, 40), "worker": worker, "logfile": str(logfile)}
+            "log_tail": tail_lines(logfile, 40), "worker": worker, "logfile": str(logfile),
+            "fingerprint": fingerprint(event["message"], event.get("traceback"))}
 
 
 def screenshots_for(cfg: Config, result: dict) -> list[str]:

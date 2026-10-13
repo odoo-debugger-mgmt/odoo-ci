@@ -12,10 +12,23 @@ _logger = logging.getLogger(__name__)
 FINISHED = ("passed", "failed", "error")
 
 
-def label_against(store: Store, run_id: int, base_keys: set[tuple]) -> None:
-    store.set_labels({
-        r["id"]: "baseline" if (r["test_id"], r["klass"], r["method"]) in base_keys else "new"
-        for r in store.results(run_id, ["fail", "error"], label="unlabelled")})
+def label_against(store: Store, run_id: int, base_keys: set[tuple], *, rerun_only: bool = False) -> None:
+    """Label `run_id`'s unlabelled failures: `baseline` when the same failure is in `base_keys`.
+
+    Log errors and stray tracebacks also match on their fingerprint. A key or a result without
+    one (stored before fingerprints existed) matches on test identity alone. With `rerun_only`
+    (a basecheck's keys), results it could not rerun (no module) stay unlabelled.
+    """
+    identities = {key[:3] for key in base_keys}
+    labels = {}
+    for r in store.results(run_id, ["fail", "error"], label="unlabelled"):
+        if rerun_only and r["module"] is None:
+            continue
+        identity = (r["test_id"], r["klass"], r["method"])
+        known = ((*identity, r["fingerprint"]) in base_keys or (*identity, None) in base_keys
+                 or (r["fingerprint"] is None and identity in identities))
+        labels[r["id"]] = "baseline" if known else "new"
+    store.set_labels(labels)
 
 
 class Scheduler:

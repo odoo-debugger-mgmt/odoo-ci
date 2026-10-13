@@ -48,6 +48,38 @@ def test_failures_are_labelled_against_the_matching_baseline(env):
     assert queued(store, pid) == []
 
 
+def log_error(store, run_id, message, fingerprint):
+    store.add_result(run_id, {"test_id": "log:odoo.addons.m.models", "module": "m", "klass": "C",
+                              "method": "test_a", "status": "error", "message": message,
+                              "fingerprint": fingerprint})
+
+
+def test_log_errors_match_the_baseline_only_with_the_same_fingerprint(env):
+    store, pid, scheduler, _ = env
+    baseline = finished(store, pid, "baseline")
+    log_error(store, baseline, "known", "f1")
+    run = finished(store, pid, "fast")
+    log_error(store, run, "known", "f1")
+    log_error(store, run, "other", "f2")  # same logger, same test, another error
+
+    scheduler.after_run(run)
+
+    assert {r["message"]: r["label"] for r in store.results(run, ["fail", "error"])} == \
+        {"known": "baseline", "other": "new"}
+
+
+def test_a_baseline_stored_before_fingerprints_matches_log_errors_like_before(env):
+    store, pid, scheduler, _ = env
+    baseline = finished(store, pid, "baseline")
+    log_error(store, baseline, "known", None)
+    run = finished(store, pid, "fast")
+    log_error(store, run, "anything", "f2")
+
+    scheduler.after_run(run)
+
+    assert [r["label"] for r in store.results(run, ["fail", "error"])] == ["baseline"]
+
+
 def test_without_a_baseline_a_basecheck_and_one_background_baseline_are_queued(env):
     store, pid, scheduler, woken = env
     run = finished(store, pid, "fast", fails=["test_a"])
