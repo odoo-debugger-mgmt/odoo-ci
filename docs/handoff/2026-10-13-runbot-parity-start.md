@@ -25,7 +25,7 @@
    - **Result reuse for identical inputs.**
 
 ## Lessons (new this session)
-- **The repo moved** from `~/Dev/odoo-ci` to `~/Dev/.other/odoo-ci`, and the test data to `~/Dev/.other/odoo-ci-testdata` (also `-16.0`, `-17.0`, `-19.0`). `CLAUDE.md` still shows the old paths, in the real-Odoo test command and the user's `uv tool install` command. Ask the user before changing `CLAUDE.md`.
+- **The repo moved** from `~/Dev/odoo-ci` to `~/Dev/.other/odoo-ci`, and the test data to `~/Dev/.other/odoo-ci-testdata` (also `-16.0`, `-17.0`, `-19.0`). `CLAUDE.md` was updated to the new paths.
 - **The `.venv` was created at the old path**, so its script shebangs are broken: `uv run pytest` fails with "Failed to spawn: pytest". Use `uv run --extra dev python -m pytest`. Plain `uv run` also re-syncs without the dev extra and removes pytest.
 - **Inside the sandbox, git cannot write `.git/config`.** `git branch -d` deletes the branch but prints "could not lock config file". Harmless.
 - **Ruff reports 52 problems that already exist on `main`.** Compare against `main` before calling any of them new.
@@ -49,9 +49,7 @@ error fingerprints for labelling, a basecheck leaving what it cannot rerun to th
 tracebacks printed outside logging as `stderr` failures).
 
 Read first, in this order:
-1. CLAUDE.md. Its real-Odoo test command and install path still name the old location
-   ~/Dev/odoo-ci; the repo is now ~/Dev/.other/odoo-ci and the test data is
-   ~/Dev/.other/odoo-ci-testdata.
+1. CLAUDE.md (paths and test commands are current).
 2. docs/handoff/2026-10-13-runbot-parity-start.md: state, lessons, paths.
 3. The plan, including its "Design decisions" and "Review Focus" sections.
 4. docs/backlog.md, sections "From the runbot source (2026-10-13)" and "Selection and labels":
