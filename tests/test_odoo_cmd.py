@@ -58,6 +58,8 @@ def test_build_odoo_env_orders_addons_like_odoo_dev(tmp_path):
     (client / "a" / "__manifest__.py").write_text("{}")
     (client / "psae-internal" / "inner").mkdir(parents=True)
     (client / "psae-internal" / "inner" / "__manifest__.py").write_text("{}")
+    (client / "odoo-ps" / "psae-internal" / "deep").mkdir(parents=True)
+    (client / "odoo-ps" / "psae-internal" / "deep" / "__manifest__.py").write_text("{}")
     odoo_dir, ent_dir = tmp_path / "odoo@1", tmp_path / "enterprise@2"
     snapshot = Snapshot("18.0", {"odoo": SourceRev("odoo", "1" * 40, odoo_dir),
                                  "enterprise": SourceRev("enterprise", "2" * 40, ent_dir)})
@@ -71,7 +73,8 @@ def test_build_odoo_env_orders_addons_like_odoo_dev(tmp_path):
     with_subs = Project(client, "client", "18.0", "origin/staging",
                         RepoSettings(demo=False, submodules=True))
     assert build_odoo_env(cfg, with_subs, snapshot, client).addons_path == [
-        client, client / "psae-internal", odoo_dir / "addons", ent_dir]
+        client, client / "odoo-ps" / "psae-internal", client / "psae-internal",
+        odoo_dir / "addons", ent_dir]
     assert e.scan_dirs()[-1] == odoo_dir / "odoo" / "addons"
     assert e.python == tmp_path / "venv" / "bin" / "python"
     assert e.data_dir == tmp_path / "data" / "odoo" and e.demo is False and e.major == 18

@@ -56,10 +56,39 @@ def scan_addons(dirs: list[Path]) -> dict[str, ModuleInfo]:
     return index
 
 
-def module_containers(tree: Path) -> list[Path]:
-    """Sub-directories of a client repo that hold modules (typically git submodules)."""
-    return [
-        d for d in sorted(tree.iterdir())
-        if d.is_dir() and not d.name.startswith(".") and not is_module(d)
-        and any(c.is_dir() and is_module(c) for c in d.iterdir())
-    ]
+CONTAINER_DEPTH = 3  # a submodule may sit below the root: odoo-ps/psae-internal is 2 deep
+SKIP_CONTAINER_DIRS = frozenset({"node_modules", "__pycache__"})
+
+
+def module_containers(tree: Path, depth: int = CONTAINER_DEPTH) -> list[Path]:
+    """Directories under a client repo that hold modules (typically git submodules).
+
+    Searched down to `depth` levels below `tree`; module directories, hidden directories,
+    symlinks (never a submodule; may lead to another Odoo tree) and SKIP_CONTAINER_DIRS are
+    not searched, nor are unreadable directories. Sorted, a directory before those inside it.
+    """
+    found: list[Path] = []
+
+    def readable_module(d: Path) -> bool:
+        try:
+            return is_module(d)
+        except OSError:
+            return False
+
+    def walk(d: Path, level: int) -> None:
+        try:
+            children = sorted(c for c in d.iterdir()
+                              if c.is_dir() and not c.is_symlink() and not c.name.startswith(".")
+                              and c.name not in SKIP_CONTAINER_DIRS)
+        except OSError:
+            return
+        modules = [c for c in children if readable_module(c)]
+        if level > 0 and modules:
+            found.append(d)
+        if level < depth:
+            for c in children:
+                if c not in modules:
+                    walk(c, level + 1)
+
+    walk(tree, 0)
+    return found
