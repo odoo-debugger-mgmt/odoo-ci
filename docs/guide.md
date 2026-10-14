@@ -66,8 +66,9 @@ odoo-ci run --full               # before asking for review: everything runbot r
   `--all` shows every class with its reasons.
 - **A run in `error`** did not get to run tests: usually a module failed to install. The summary
   shows the `install` result; `odoo-ci failure <id>` has the traceback.
-- **`log:` results** are errors logged outside an assertion. Runbot fails on them too. `odoo-ci
-  failure <id>` names the test they happened in and the command to rerun it.
+- **`log:` results** are errors logged outside an assertion, and tracebacks logged at INFO (mail's
+  "Failed to render template"). Runbot fails on them too. `odoo-ci failure <id>` names the test
+  they happened in and the command to rerun it.
 - **`stderr` results** are tracebacks Odoo printed without logging them, e.g. a thread that died.
   Runbot fails on them too. They name no test: `odoo-ci failure <id>` shows the traceback and the
   worker output file.

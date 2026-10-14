@@ -59,7 +59,8 @@ id prints `{"runs": [<run>, …]}` (newest first).
 
 - `status`: `pass` | `fail` | `error` | `skip`.
 - `test_id` `install`: the module install/upgrade failed before tests. `log:<logger>`: an ERROR
-  log line outside an assertion (`klass`/`method`: the test running at the time, if any).
+  log line outside an assertion, or a traceback logged below WARNING (runbot fails on any
+  `Traceback` line) (`klass`/`method`: the test running at the time, if any).
   `stderr`: a traceback Odoo printed without logging it (a dying thread, an exception in
   `__del__`); runbot fails on these. `message` is the exception line, with "(printed N times)"
   when it repeated; `logfile` is the worker's stdout/stderr file; no `module`, `klass` or `method`.
@@ -71,8 +72,9 @@ id prints `{"runs": [<run>, …]}` (newest first).
 
 ## Result detail (`odoo-ci failure ID --json`)
 
-All result fields plus `traceback`, `log_tail` (last lines of the worker log), `logfile` and
-`screenshots` (PNG paths, tours only).
+All result fields plus `traceback`, `log_tail` (last lines of the worker log), `logfile`, `level`
+(for `log:` results: the record's level, `ERROR`/`CRITICAL`, or `INFO`/`RUNBOT` for a traceback
+logged below WARNING; null otherwise) and `screenshots` (PNG paths, tours only).
 
 ## Explain (`odoo-ci explain N --json`)
 

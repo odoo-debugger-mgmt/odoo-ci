@@ -270,3 +270,17 @@ def test_a_pending_baseline_has_its_counts_and_queue_position(store, tmp_path):
     pending = store.pending_baseline(pid)
     assert pending["id"] == baseline and pending["counts"] == {} and pending["queue"] == {"ahead": 0,
                                                                                           "running": None}
+
+
+def test_old_databases_gain_the_level_column(tmp_path):
+    path = tmp_path / "old.sqlite"
+    db = sqlite3.connect(path)
+    db.executescript(OLD_RESULTS)
+    db.close()
+
+    store = Store(path)
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    run_id = store.create_run(pid, "fast", {})
+    result_id = store.add_result(run_id, {"test_id": "log:x", "status": "error", "level": "INFO"})
+
+    assert store.result(result_id)["level"] == "INFO"

@@ -161,6 +161,7 @@ def test_a_traceback_logged_at_info_fails_the_run_like_runbot(stack):
     assert "ValueError: deliberate info traceback" in stack.store.result(logged[0]["id"])["traceback"]
     assert [r["status"] for r in results if r["method"] == "test_logs_tracebacks"
             and not r["test_id"].startswith("log:")] == ["pass"]
+    assert stack.store.result(logged[0]["id"])["level"] == "INFO"
 
 
 def at_install_results(stack, run_id):

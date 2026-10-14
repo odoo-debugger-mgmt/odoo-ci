@@ -101,6 +101,9 @@ def kind_text(r: dict) -> str:
     if r["test_id"] == "install":
         return "install/update failed: no test ran"
     if r["test_id"].startswith("log:"):
+        if r.get("level") and r["level"] not in ("ERROR", "CRITICAL"):
+            return (f"traceback logged at {r['level']} outside an assertion: "
+                    "runbot fails on any traceback")
         return "error logged outside an assertion"
     if r["test_id"] == "stderr":
         return "traceback printed outside logging: runbot fails on it"

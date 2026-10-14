@@ -243,6 +243,10 @@ def test_one_failure_says_whose_it_is_and_how_to_rerun_it():
     log = {**detail, "test_id": "log:odoo.addons.psae_x", "label": None, "traceback": None}
     log_out = render(ui.render_failure, log, root=None)
     assert "error logged outside an assertion" in log_out
+    info = {**log, "level": "INFO", "message": "Failed to render template: x"}
+    assert "traceback logged at INFO outside an assertion: runbot fails on any traceback" in \
+        render(ui.render_failure, info, root=None)
+    assert ui.kind_text({**log, "level": "ERROR"}) == "error logged outside an assertion"
     assert "not labelled yet: being checked against the base branch" in log_out
     assert log_out.splitlines()[-1] == \
         "rerun the test it happened in: odoo-ci run --tags /psae_x:TestFoo.test_bar"

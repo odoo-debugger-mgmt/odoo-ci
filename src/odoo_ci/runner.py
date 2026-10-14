@@ -50,7 +50,8 @@ def result_from_event(event: dict, worker: int | None, logfile: Path) -> dict:
 
 
 def log_error_result(event: dict, worker: int | None, logfile: Path) -> dict:
-    """An ERROR log line outside an assertion; klass/method name the test running at the time."""
+    """A log record runbot fails on (ERROR, or a traceback logged below WARNING) outside an
+    assertion; klass/method name the test running at the time."""
     during = parse_test_id(event["test"]) if event.get("test") else {"module": None, "klass": None,
                                                                          "method": None}
     by_logger = LOGGER_MODULE.match(event["logger"])
@@ -59,7 +60,8 @@ def log_error_result(event: dict, worker: int | None, logfile: Path) -> dict:
             "klass": during["klass"], "method": during["method"], "status": "error", "duration": None,
             "message": event["message"], "traceback": event.get("traceback"),
             "log_tail": tail_lines(logfile, 40), "worker": worker, "logfile": str(logfile),
-            "fingerprint": fingerprint(event["message"], event.get("traceback"))}
+            "fingerprint": fingerprint(event["message"], event.get("traceback")),
+            "level": event.get("level")}
 
 
 def stray_traceback_results(out: Path, worker: int | None) -> list[dict]:

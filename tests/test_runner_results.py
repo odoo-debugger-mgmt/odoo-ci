@@ -26,3 +26,11 @@ def test_stray_tracebacks_become_one_error_per_distinct_traceback(tmp_path):
     assert got[0]["module"] is None and got[0]["logfile"] == str(out)
     assert got[0]["fingerprint"] != got[1]["fingerprint"]
     assert stray_traceback_results(tmp_path / "missing.out", 0) == []
+
+
+def test_log_errors_keep_the_level_they_were_logged_at(tmp_path):
+    event = {"event": "log_error", "logger": "odoo.addons.mail.models.mail_render_mixin",
+             "level": "INFO", "message": "Failed to render template: x",
+             "traceback": "Traceback ...\nValueError: boom", "test": None}
+
+    assert log_error_result(event, 0, tmp_path / "w.log")["level"] == "INFO"

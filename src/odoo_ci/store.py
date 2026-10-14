@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS results (
     label TEXT,
     worker INTEGER,
     logfile TEXT,
-    fingerprint TEXT
+    fingerprint TEXT,
+    level TEXT
 );
 CREATE INDEX IF NOT EXISTS results_by_run ON results(run_id, status);
 CREATE INDEX IF NOT EXISTS results_by_module ON results(module, run_id);
@@ -70,7 +71,8 @@ CREATE TABLE IF NOT EXISTS templates (
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 # Columns added after Phase 2: (table, column, declaration). Applied to existing databases.
-MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TEXT")]
+MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TEXT"),
+              ("results", "level", "TEXT")]
 
 TERMINAL = ("passed", "failed", "error", "cancelled", "aborted")
 BACKGROUND_MODES = ("baseline",)
@@ -81,7 +83,7 @@ KEY_TO_COLUMN = {key: column for column, key in JSON_COLUMNS.items()}
 RUN_FIELDS = {"status", "phase", "head_sha", "base_sha", "dirty", "snapshot", "tags_spec",
               "workers", "error", "started_at", "finished_at", "warnings", "selection"}
 RESULT_COLUMNS = ("test_id", "module", "klass", "method", "status", "duration", "message",
-                  "traceback", "log_tail", "label", "worker", "logfile", "fingerprint")
+                  "traceback", "log_tail", "label", "worker", "logfile", "fingerprint", "level")
 LIST_COLUMNS = ("id, run_id, test_id, module, klass, method, status, duration, message, label, worker, "
                 "fingerprint")
 RUN_SELECT = ("SELECT r.*, p.root AS project_root, p.name AS project_name, p.version AS version "
