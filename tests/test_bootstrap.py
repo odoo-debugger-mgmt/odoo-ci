@@ -175,7 +175,7 @@ def test_errors_fed_to_another_result_instance_are_ignored(harness):
 
 
 def test_error_log_handler_reports_tracebacks_logged_below_warning(harness):
-    result, emitter, events = harness
+    _, emitter, events = harness
     logger = logging.getLogger("odoo.addons.mail.models.mail_render_mixin")
     logger.propagate = False
     logger.setLevel(logging.DEBUG)
