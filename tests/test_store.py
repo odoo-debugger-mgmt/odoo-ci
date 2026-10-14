@@ -303,3 +303,22 @@ def test_stored_fingerprints_follow_the_current_cleaners(tmp_path):
     assert store.result(log)["fingerprint"] == fingerprint("GET /my/orders/5 failed")
     assert store.result(stray)["fingerprint"] == fingerprint("RuntimeError: boom", tb)
     assert store.result(test)["fingerprint"] is None
+
+
+def test_a_baseline_recorded_before_an_upgrade_of_the_detector_is_not_reused(tmp_path):
+    # it lacks the errors the new detector reports (tracebacks logged at INFO): reusing it would
+    # label them `new` until the base branch moves
+    path = tmp_path / "old.sqlite"
+    db = sqlite3.connect(path)
+    db.executescript(OLD_RESULTS + """
+        INSERT INTO projects VALUES (1, '/repo', 'repo', '18.0', 0);
+        INSERT INTO runs (id, project_id, mode, args_json, status, base_sha, snapshot_json, created_at)
+        VALUES (1, 1, 'baseline', '{}', 'passed', 'aaa', '{"odoo": "1"}', 0);
+    """)
+    db.close()
+
+    store = Store(path)
+    assert store.find_baseline(1, {"odoo": "1"}, "aaa") is None
+    fresh = store.create_run(1, "baseline", {})
+    store.update_run(fresh, status="passed", base_sha="aaa", snapshot={"odoo": "1"})
+    assert store.find_baseline(1, {"odoo": "1"}, "aaa")["id"] == fresh

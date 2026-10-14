@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS runs (
     warnings_json TEXT NOT NULL DEFAULT '[]',
     error TEXT,
     selection_json TEXT,
+    results_version INTEGER,
     created_at REAL NOT NULL,
     started_at REAL,
     finished_at REAL
@@ -74,7 +75,10 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 # Columns added after Phase 2: (table, column, declaration). Applied to existing databases.
 MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TEXT"),
-              ("results", "level", "TEXT")]
+              ("results", "level", "TEXT"), ("runs", "results_version", "INTEGER")]
+# What a run reports. Bump it when runs start reporting errors older runs did not (2: tracebacks
+# logged at INFO): a baseline recorded with another version is not reused for labels.
+RESULTS_VERSION = 2
 
 TERMINAL = ("passed", "failed", "error", "cancelled", "aborted")
 BACKGROUND_MODES = ("baseline",)
@@ -141,9 +145,9 @@ class Store:
 
     # runs
     def create_run(self, project_id: int, mode: str, args: dict) -> int:
-        return self._exec("INSERT INTO runs (project_id, mode, args_json, status, created_at) "
-                          "VALUES (?, ?, ?, 'queued', ?)",
-                          (project_id, mode, json.dumps(args), time.time()))
+        return self._exec("INSERT INTO runs (project_id, mode, args_json, status, created_at, "
+                          "results_version) VALUES (?, ?, ?, 'queued', ?, ?)",
+                          (project_id, mode, json.dumps(args), time.time(), RESULTS_VERSION))
 
     def update_run(self, run_id: int, **fields) -> None:
         unknown = set(fields) - RUN_FIELDS
@@ -219,11 +223,12 @@ class Store:
 
     # baselines and labels
     def find_baseline(self, project_id: int, snapshot: dict, base_sha: str) -> dict | None:
-        """Latest finished baseline for exactly this (snapshot, base commit)."""
+        """Latest finished baseline for exactly this (snapshot, base commit), recorded by this
+        RESULTS_VERSION."""
         rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' "
                            "AND r.status IN ('passed', 'failed') AND r.base_sha = ? AND r.snapshot_json = ? "
-                           "ORDER BY r.id DESC LIMIT 1",
-                           (project_id, base_sha, json.dumps(snapshot, sort_keys=True)))
+                           "AND r.results_version = ? ORDER BY r.id DESC LIMIT 1",
+                           (project_id, base_sha, json.dumps(snapshot, sort_keys=True), RESULTS_VERSION))
         return self._with_counts(rows[0]) if rows else None
 
     def pending_baseline(self, project_id: int) -> dict | None:
