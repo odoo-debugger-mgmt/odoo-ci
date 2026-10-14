@@ -20,7 +20,7 @@ def test_other_messages_exceptions_and_record_ids_have_other_fingerprints():
 
 
 def test_clean_and_last_line():
-    assert clean(' File "/x/y/z.py", line 7 ') == 'File "z.py", line N'
+    assert clean(' File "/home/y/z.py", line 7 ') == 'File "z.py", line N'
     assert last_line("Traceback\n  File x\nKeyError: 'k'\n\n") == "KeyError: 'k'"
     assert last_line(None) == "" and fingerprint(None) == fingerprint("")
 
@@ -35,3 +35,30 @@ def test_browser_errors_from_other_worker_ports_and_bundle_positions_have_one_fi
     other_step = fingerprint(stack.replace("step 3", "step 4").format(
         host="127.0.0.1", port=8070, bundle="1a2b", line=12, col=3456))
     assert a == b and c == d and a != other_step
+
+
+def test_request_routes_relative_paths_and_urls_keep_their_directories():
+    assert fingerprint("GET /my/orders/5 failed") != fingerprint("GET /shop/cart/5 failed")
+    assert fingerprint("bad request on /web/image/res.partner/3/avatar_128") != \
+        fingerprint("bad request on /web/image/res.users/3/avatar_128")
+    assert fingerprint("cannot load psae_x/data/a.xml") != fingerprint("cannot load psae_y/data/a.xml")
+    assert clean("GET /my/orders/5 failed") == "GET /my/orders/5 failed"
+    assert clean("see http://localhost:8069/odoo/sales/5") == "see http://localhost:P/odoo/sales/5"
+
+
+def test_filesystem_paths_lose_their_directories_wherever_a_token_starts():
+    for text, expected in [
+        ("No such file or directory: '/tmp/odooci-1/a.pdf'", "No such file or directory: 'a.pdf'"),
+        ('File "/home/u/src/abc/odoo/models.py"', 'File "models.py"'),
+        ("PosixPath('/opt/odoo/addons/web/x.js')", "PosixPath('x.js')"),
+        ("path=/srv/data/filestore/odooci_run_1/ab/abcd", "path=abcd"),
+        ("loading /Users/me/odoo/a.xml", "loading a.xml"),
+        ("[/var/lib/odoo/sessions/x]", "[x]"),
+    ]:
+        assert clean(text) == expected, text
+
+
+def test_asset_bundle_ids_in_urls_are_cleaned():
+    for unique in ("1a2b3c4", "12-1a2b3c4", "debug"):  # 17+, 16, debug assets
+        assert clean(f"GET /web/assets/{unique}/web.assets_tests.min.js") == \
+            "GET /web/assets/?/web.assets_tests.min.js"

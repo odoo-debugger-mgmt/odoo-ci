@@ -1,17 +1,32 @@
 """Fingerprints of error messages: the same error on the base branch has the same fingerprint.
 
 Like runbot's build errors (runbot/models/build_error.py `_parse_logs`): a hash of the message
-after removing what differs between two runs of the same code (line numbers, addresses, paths,
-odoo-ci database names, worker HTTP ports, positions in JS bundles). Record ids and other numbers
-are kept: merging two different errors would hide a regression.
+after removing what differs between two runs of the same code (line numbers, addresses, the
+directories of filesystem paths, odoo-ci database names, worker HTTP ports, asset bundle ids and
+positions in JS bundles). Record ids, URL routes and relative paths are kept: merging two
+different errors would hide a regression.
 """
 from __future__ import annotations
 
 import hashlib
 import re
 
+FILESYSTEM_ROOTS = {"home", "tmp", "usr", "opt", "srv", "var", "data", "mnt", "root", "run", "nix",
+                    "Users", "private"}
+SEGMENT = r"[^/\s\"':,()\[\]<>]+"
+# a path that starts a token: at the start, or after whitespace, a quote, a bracket or `=`
+TOKEN_PATH = re.compile(rf"(?<![^\s\"'(\[<=])((?:/{SEGMENT})+)/({SEGMENT})")
+
+
+def _strip_directories(match: re.Match) -> str:
+    """`/home/u/x.py` -> `x.py`; routes (`/my/orders/5`) are not under a filesystem root."""
+    directories, name = match.groups()
+    return name if directories.split("/")[1] in FILESYSTEM_ROOTS else match.group(0)
+
+
 CLEANERS = (
-    (re.compile(r"(?:/[^/\s\"':,()]+)+/(?=[^/\s\"':,()]+)"), ""),  # directories of absolute paths
+    (TOKEN_PATH, _strip_directories),
+    (re.compile(r"(/web/assets/)[^/\s\"']+/"), r"\1?/"),  # bundle ids change with any JS change
     (re.compile(r"\bline \d+"), "line N"),
     (re.compile(r"\b0x[0-9a-fA-F]+\b"), "0x?"),
     (re.compile(r"\bodooci_\w+"), "odooci_?"),
