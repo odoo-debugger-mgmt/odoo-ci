@@ -44,26 +44,20 @@ Inputs for phase 7 (CLI experience, spec "Delivery phases").
 
 ## From the runbot source (2026-10-13)
 Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at `1fc0440c`). psxrunbot's database-side settings (configs, known errors, `.odoorc`) are not in it. Paths below are in that repo.
-- **Tracebacks on INFO/WARNING log records fail runbot builds.** `_check_error` matches any
-  `Traceback (most recent call last):` line in the build output, and Odoo logs there on runbot, so
-  `_logger.warning(..., exc_info=True)` (about 30 calls in Odoo 18, e.g. `mail_render_mixin`
-  "Failed to render template") fails the build. odoo-ci only scans `*.out`, and `bootstrap.py`'s
-  `ErrorLogHandler` sees ERROR and above, so these runs pass. Report records below ERROR that
-  carry `exc_info` too. (final review of runbot error parity, 2026-10-13)
+- **at_install tests run on an installed database (bug, next plan).** Outside full/baseline mode,
+  prepare passes at_install tags with `-u`/`-i` on a clone of the fully installed template, and tags
+  mode (tags, failed, basecheck) leaves out `-at_install`, so Odoo runs at_install tests while
+  loading an installed database. Columns of modules loaded later already exist there: `stock_reserve`
+  fails on `sale_stock`'s NOT NULL `res_config_settings.default_picking_policy` (psae-thg-ingredients
+  runs 37–41; the basechecks failed the same way, so the errors were labelled `baseline`). Runbot
+  runs at_install tests only while installing into a fresh database. Fix: prepare never runs tests;
+  a run that selects at_install tests adds a fresh `-i <their modules>` part beside the workers, and
+  tags mode splits at_install/post_install the same way. (2026-10-14)
 - **Attribute stray tracebacks to a test.** `stderr` results name no test. `bootstrap.py` could
   wrap `threading.excepthook` and `sys.unraisablehook` to emit them as `log_error` events with the
   running test (and stop printing them, so the `*.out` scan does not count them twice).
 - **Stray tracebacks during template builds** are not checked (`templates.py`); runbot's install
   build would fail on them.
-- **`stderr` result polish** (final review, 2026-10-13): `odoo-ci failure` prints no file path for
-  them (`log_tail` is None, and `render_failure` shows `logfile` only with a tail), though
-  `docs/guide.md` says it shows the worker output file; the line before `Traceback`
-  ("Exception in thread …", "Exception ignored in: …") is dropped, and it is the best clue (keep it
-  in `traceback`, out of the fingerprint); a chained traceback whose first exception message spans
-  lines (psycopg2 `DETAIL:`) is split into two results.
-- **Fingerprint path cleaner over-merges** (final review, 2026-10-13): it strips any `/a/b/` run,
-  so URL routes and relative paths go too (`GET /my/orders/5` == `GET /shop/cart/5`). Strip only
-  absolute paths that start a token. Test with realistic request-route messages.
 - **Labels after a basecheck that left `stderr`/`install` results** (final review, 2026-10-13):
   `odoo-ci watch` waits up to 15 min for the full baseline; with background baselines off, the
   warning's "next baseline" never comes on its own (mention `odoo-ci baseline run`). A basecheck
@@ -71,7 +65,8 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 - **"Baseline, different error" for test failures.** Test failures still match the base branch on
   test identity alone: a test that fails on base with one error and in the branch with another is
   `baseline`. Compare fingerprints of the assertion message too and add a label for it.
-- **Report WARNING lines.** `_check_warning` makes a build with any WARNING line yellow (`warn`). The real logs have client-caused ones (`unknown parameter 'stored'`, "Two fields … have the same label", a related field ignoring `selection`). Show warnings from client modules, labelled new/baseline like failures; they never fail a run.
+- **Report WARNING lines.** `_check_warning` makes a build with any WARNING line yellow (`warn`). The real logs have client-caused ones (`unknown parameter 'stored'`, "Two fields … have the same label", a related field ignoring `selection`). Show warnings from client modules, labelled new/baseline like failures; they never fail a run. A WARNING row in runbot's log database (`--log-db-level 25`) turns the build `warn` (`ir_logging.create`). `_check_error` then skips its traceback check, so tracebacks logged at WARNING never fail a build, and INFO or printed tracebacks in a yellow build stay yellow (runbot `916c1724`, Dec 2025). Labelling warnings should say that.
+- **Log level parity.** Runbot runs Odoo with `--log-level=test` (`build_config.py`); odoo-ci uses `info`. Check what `test` adds in 16–19 and whether a traceback logged at DEBUG under `odoo.tests` can then fail a runbot build. (2026-10-14)
 - **Excluded tests drift.** Runbot's exclusions are live data (`_disabling_tags`): every known error with `test_tags` set adds `-<tag>`, within its min/max version, and is dropped for a bundle that contains the fixing PR. `DEFAULT_EXCLUDE_TESTS` is a snapshot from 2026-10-01. Refresh it from a recent build's command line (build pages are public), maybe with a command that imports them.
 - **No network in runbot test containers.** Network is off unless a step enables it (`_docker_run`, `network_enabled`). Tests that reach the internet pass locally and fail on runbot. Document it; enforcing it locally (network namespace) is awkward.
 - **Phase 6 impact map from coverage contexts.** Runbot's coverage step runs Odoo under `coverage run --source … [--branch]` with `COVERAGE_DYNAMIC_CONTEXT=test_function` (`_run_install_odoo`, `coverage_test_context`). A baseline run like that over the client tree, then `coverage json --show-contexts`, gives "line → tests" without a custom tracer. Measure the overhead first.
