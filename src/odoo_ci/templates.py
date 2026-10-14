@@ -34,6 +34,12 @@ def install_error(events: list[dict]) -> str:
     return "no error was logged"
 
 
+def install_warnings(events: list[dict]) -> list[str]:
+    """What a successful base install logged that runbot's install build would fail on."""
+    firsts = [(e["logger"], e["message"].partition("\n")[0]) for e in events]
+    return [f"the base install logged an error ({logger}): {first}" for logger, first in firsts]
+
+
 def template_key(version: str, shas: dict[str, str], content_key: str, scope: list[str],
                  demo: bool | None) -> str:
     payload = json.dumps({"format": 1, "version": version, "sources": shas, "client": content_key,
@@ -88,8 +94,7 @@ class TemplateManager:
                                 snapshot={name: str(rev.path) for name, rev in snapshot.revs.items()},
                                 tree=str(tree), build_seconds=time.monotonic() - started)
         self.gc()
-        warnings = [f"the base install logged an error ({e['logger']}): {e['message'].splitlines()[0]}"
-                    for e in errors]
+        warnings = install_warnings(errors)
         return Template(key, final, installed, warnings)
 
     def gc(self) -> list[str]:

@@ -15,7 +15,7 @@ from odoo_ci.project import resolve_project
 from odoo_ci.scope import client_modules, compute_scope
 from odoo_ci.sources import SourceManager
 from odoo_ci.store import Store
-from odoo_ci.templates import TemplateManager, install_error, template_key
+from odoo_ci.templates import TemplateManager, install_error, install_warnings, template_key
 from tests.helpers import make_config
 
 
@@ -162,3 +162,11 @@ def test_a_failed_install_names_its_first_error_not_an_info_traceback():
     assert install_error(events) == "inconsistent states"
     assert install_error(events[:1]) == "no error was logged"
     assert install_error([]) == "no error was logged"
+
+
+def test_install_warnings_survive_a_traceback_logged_with_an_empty_message():
+    events = [{"event": "log_error", "logger": "odoo.addons.x", "level": "INFO", "message": ""},
+              {"event": "log_error", "logger": "odoo.sql_db", "level": "ERROR", "message": "bad\nquery"}]
+
+    assert install_warnings(events) == ["the base install logged an error (odoo.addons.x): ",
+                                        "the base install logged an error (odoo.sql_db): bad"]
