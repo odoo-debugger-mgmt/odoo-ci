@@ -25,6 +25,15 @@ class Template:
     warnings: list[str]
 
 
+def install_error(events: list[dict]) -> str:
+    """First line of the first ERROR/CRITICAL `log_error` event: what made an install fail.
+    Tracebacks logged at INFO are reported too (bootstrap.ErrorLogHandler) but rarely say why."""
+    for ev in events:
+        if ev["level"] in ("ERROR", "CRITICAL"):
+            return ev["message"].partition("\n")[0]
+    return "no error was logged"
+
+
 def template_key(version: str, shas: dict[str, str], content_key: str, scope: list[str],
                  demo: bool | None) -> str:
     payload = json.dumps({"format": 1, "version": version, "sources": shas, "client": content_key,
@@ -68,7 +77,7 @@ class TemplateManager:
             raise RunCancelled()
         if result.timed_out or result.returncode != 0:
             self.pg.drop(tmp)
-            first = errors[0]["message"].splitlines()[0] if errors else "no error was logged"
+            first = install_error(errors)
             self.store.put_template(key, final, project_id, "failed", error=first)
             reason = "timed out" if result.timed_out else f"exit {result.returncode}"
             raise TemplateError(f"installing {', '.join(roots)} at the base revision failed ({reason}): "

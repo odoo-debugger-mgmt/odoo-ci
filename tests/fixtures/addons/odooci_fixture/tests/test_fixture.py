@@ -67,3 +67,16 @@ class TestFixtureAtInstall(TransactionCase):
 
     def test_at_install(self):
         self.assertTrue(self.env["res.partner"].search([], limit=1))
+
+
+@tagged("-standard", "odooci_logged_tb", "post_install", "-at_install")
+class TestFixtureLoggedTraceback(TransactionCase):
+    """Only runs when asked for with --test-tags odooci_logged_tb: tracebacks logged below ERROR.
+    Runbot fails on the INFO one (any `Traceback` line); the WARNING one makes the build yellow."""
+
+    def test_logs_tracebacks(self):
+        for log in (_logger.info, _logger.warning):
+            try:
+                raise ValueError(f"deliberate {log.__name__} traceback")
+            except ValueError:
+                log("deliberate traceback logged with %s", log.__name__, exc_info=True)

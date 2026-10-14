@@ -10,7 +10,7 @@ Writes one JSON object per line to FILE:
    "status": "pass"|"fail"|"error"|"skip", "duration": float, "message": str|null,
    "traceback": str|null}
   {"event": "log_error", "logger": str, "level": str, "message": str, "traceback": str|null,
-   "test": id|null}
+   "test": id|null}   (ERROR/CRITICAL records, and records below WARNING with a traceback)
   {"event": "exit", "code": int}
 
 Standard library only: this file must not import odoo_ci or any third-party package at
@@ -140,13 +140,21 @@ def install_hooks(result_cls, emitter: Emitter) -> None:
 
 
 class ErrorLogHandler(logging.Handler):
-    """Reports ERROR/CRITICAL records that are not test results: runbot fails builds on them."""
+    """Reports the log records runbot fails a build on, except test results: ERROR and CRITICAL
+    ones, and records below WARNING that carry a traceback (runbot fails on any `Traceback` line;
+    a WARNING makes the build yellow and skips that check). Records Odoo lowered while retrying a
+    test (`_ERROR`, see odoo.tools.misc.lower_logging) are ignored, as runbot does."""
 
     def __init__(self, emitter: Emitter):
-        super().__init__(logging.ERROR)
+        super().__init__(logging.INFO)
         self.emitter = emitter
 
     def emit(self, record: logging.LogRecord) -> None:
+        if record.levelname.startswith("_"):
+            return
+        has_traceback = bool(record.exc_info and record.exc_info[0] is not None)
+        if record.levelno < logging.ERROR and (record.levelno >= logging.WARNING or not has_traceback):
+            return
         if record.msg in IGNORED_LOG_FORMATS:
             return
         if record.msg == TEST_REPORT_FORMAT and record.args and record.args[0] in ("FAIL", "ERROR"):
@@ -155,9 +163,7 @@ class ErrorLogHandler(logging.Handler):
             message = record.getMessage()
         except Exception:  # a broken log call must not break the run
             message = str(record.msg)
-        tb = None
-        if record.exc_info and record.exc_info[0] is not None:
-            tb = "".join(traceback.format_exception(*record.exc_info))
+        tb = "".join(traceback.format_exception(*record.exc_info)) if has_traceback else None
         self.emitter.emit(event="log_error", logger=record.name, level=record.levelname,
                           message=message[:4000], traceback=tb, test=CURRENT[0])
 

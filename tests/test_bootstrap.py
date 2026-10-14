@@ -172,3 +172,34 @@ def test_errors_fed_to_another_result_instance_are_ignored(harness):
 
     evs = [e for e in events() if e["event"] == "result"]
     assert [(e["method"], e["status"]) for e in evs] == [("test_a", "pass")]
+
+
+def test_error_log_handler_reports_tracebacks_logged_below_warning(harness):
+    result, emitter, events = harness
+    logger = logging.getLogger("odoo.addons.mail.models.mail_render_mixin")
+    logger.propagate = False
+    logger.setLevel(logging.DEBUG)
+    handler = bootstrap.ErrorLogHandler(emitter)
+    logger.addHandler(handler)
+    try:
+        logger.info("no traceback")
+        logger.info("no exception to show", exc_info=(None, None, None))
+        for level in (logging.INFO, 25, logging.WARNING):  # 25: Odoo's RUNBOT level
+            try:
+                raise ValueError(f"at {level}")
+            except ValueError:
+                logger.log(level, "Failed to render template: %s", level, exc_info=True)
+        try:
+            raise KeyError("retried")
+        except KeyError:
+            lowered = logger.makeRecord(logger.name, logging.INFO, __file__, 1, "lowered", (),
+                                        sys.exc_info())
+        lowered.levelname = "_ERROR"  # what odoo.tools.misc.lower_logging does while retrying
+        handler.emit(lowered)  # lower_logging calls emit directly
+    finally:
+        logger.removeHandler(handler)
+
+    logs = [e for e in events() if e["event"] == "log_error"]
+    assert [e["message"] for e in logs] == ["Failed to render template: 20",
+                                            "Failed to render template: 25"]
+    assert logs[0]["level"] == "INFO" and "ValueError: at 20" in logs[0]["traceback"]

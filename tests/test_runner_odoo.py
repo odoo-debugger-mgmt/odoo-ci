@@ -150,6 +150,19 @@ def test_a_traceback_printed_outside_logging_fails_the_run_like_runbot(stack):
     assert outcomes(stack, run["id"]) == {("TestFixtureStrayTraceback", "test_thread_dies"): "pass"}
 
 
+def test_a_traceback_logged_at_info_fails_the_run_like_runbot(stack):
+    run = start(stack, "tags", tags="odooci_logged_tb")
+
+    results = stack.store.results(run["id"])
+    logged = [r for r in results if r["test_id"].startswith("log:")]
+    assert run["status"] == "failed", run["error"]
+    assert [(r["status"], r["message"], r["klass"]) for r in logged] == \
+        [("error", "deliberate traceback logged with info", "TestFixtureLoggedTraceback")]
+    assert "ValueError: deliberate info traceback" in stack.store.result(logged[0]["id"])["traceback"]
+    assert [r["status"] for r in results if r["method"] == "test_logs_tracebacks"
+            and not r["test_id"].startswith("log:")] == ["pass"]
+
+
 def at_install_results(stack, run_id):
     return [r for r in stack.store.results(run_id)
             if (r["klass"], r["method"]) == ("TestFixtureAtInstall", "test_at_install")]

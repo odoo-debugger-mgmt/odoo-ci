@@ -15,7 +15,7 @@ from odoo_ci.project import resolve_project
 from odoo_ci.scope import client_modules, compute_scope
 from odoo_ci.sources import SourceManager
 from odoo_ci.store import Store
-from odoo_ci.templates import TemplateManager, template_key
+from odoo_ci.templates import TemplateManager, install_error, template_key
 from tests.helpers import make_config
 
 
@@ -152,3 +152,13 @@ def test_ensure_announces_a_build_only_when_it_builds(tmp_path, monkeypatch):
     announced.clear()
     assert tm.ensure(**kwargs, on_build=lambda: announced.append(1)).dbname == "odooci_tpl_x"
     assert announced == []
+
+
+def test_a_failed_install_names_its_first_error_not_an_info_traceback():
+    events = [{"event": "log_error", "level": "INFO", "message": "Failed to render template: x"},
+              {"event": "log_error", "level": "ERROR", "message": "inconsistent states\nmore"},
+              {"event": "log_error", "level": "CRITICAL", "message": "later"}]
+
+    assert install_error(events) == "inconsistent states"
+    assert install_error(events[:1]) == "no error was logged"
+    assert install_error([]) == "no error was logged"
