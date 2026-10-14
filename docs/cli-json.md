@@ -63,7 +63,9 @@ id prints `{"runs": [<run>, …]}` (newest first).
   `Traceback` line) (`klass`/`method`: the test running at the time, if any).
   `stderr`: a traceback Odoo printed without logging it (a dying thread, an exception in
   `__del__`); runbot fails on these. `message` is the exception line, with "(printed N times)"
-  when it repeated; `logfile` is the worker's stdout/stderr file; no `module`, `klass` or `method`.
+  when it repeated; `logfile` is the worker's stdout/stderr file; `traceback` starts with the
+  line printed before it ("Exception in thread …") when there is one; no `module`, `klass` or
+  `method`.
 - `label`: `new` | `baseline` | `null` (not labelled yet). Filter with
   `odoo-ci failures N --label new|baseline|unlabelled` (`?label=` on the API).
 - `fingerprint`: for `log:` (and `stderr`) results, a hash of the cleaned error message and

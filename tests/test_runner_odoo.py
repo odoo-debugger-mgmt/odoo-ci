@@ -147,6 +147,7 @@ def test_a_traceback_printed_outside_logging_fails_the_run_like_runbot(stack):
     assert [(r["status"], r["message"]) for r in stray] == \
         [("error", "RuntimeError: deliberate stray traceback")]
     assert stray[0]["fingerprint"]
+    assert stack.store.result(stray[0]["id"])["traceback"].startswith("Exception in thread ")
     assert outcomes(stack, run["id"]) == {("TestFixtureStrayTraceback", "test_thread_dies"): "pass"}
 
 

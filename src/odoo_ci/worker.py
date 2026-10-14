@@ -112,24 +112,29 @@ def stray_tracebacks(path: Path) -> list[str]:
     """Traceback blocks in an Odoo process's stdout/stderr file. Odoo logs to --logfile, so these
     were printed without logging (a dying thread, an exception in __del__); runbot fails a build
     on any traceback in its output. A block runs from `Traceback (most recent call last):` over
-    the indented lines to the exception line; chained tracebacks stay in one block."""
+    the indented lines to the exception line. It starts with the line before when that line is
+    not blank and not part of an earlier block ("Exception in thread …", "Exception ignored in:
+    …": where it came from). Chained tracebacks stay in one block, also when an exception
+    message spans lines (psycopg2's `DETAIL:`)."""
     try:
         lines = path.read_text(errors="replace").splitlines()
     except FileNotFoundError:
         return []
     blocks: list[str] = []
-    i = 0
+    i = taken = 0  # lines before `taken` belong to an earlier block
     while i < len(lines):
         if lines[i].strip() != TRACEBACK:
             i += 1
             continue
-        start = i
+        start = i - 1 if i > taken and lines[i - 1].strip() else i
         while True:
             i += 1
             while i < len(lines) and lines[i].startswith((" ", "\t")):
                 i += 1
             end = min(i + 1, len(lines))  # include the exception line
             j = end
+            while j < len(lines) and lines[j].strip() and lines[j].strip() not in (TRACEBACK, *CHAINED):
+                j += 1  # the rest of a message that spans lines
             while j < len(lines) and not lines[j].strip():
                 j += 1
             if j < len(lines) and lines[j].strip() in CHAINED:
@@ -141,7 +146,7 @@ def stray_tracebacks(path: Path) -> list[str]:
                     continue
             break
         blocks.append("\n".join(lines[start:end]))
-        i = end
+        i = taken = end
     return blocks
 
 

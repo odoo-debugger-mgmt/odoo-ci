@@ -426,6 +426,9 @@ def render_failure(con: Console, r: dict, *, root: str | None, on_base: bool = F
         con.print()
         con.print(Text(f"--- log tail ({r.get('logfile')}) ---", style="dim"))
         con.print(Text(r["log_tail"]))
+    elif r.get("logfile"):
+        con.print()
+        con.print(Text(f"--- {r['logfile']} ---", style="dim"))
     for shot in r.get("screenshots") or []:
         con.print(f"screenshot: {shot}")
     if r.get("klass") and r.get("method") and r["test_id"] != "install":

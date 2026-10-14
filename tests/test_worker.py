@@ -137,5 +137,48 @@ def test_stray_tracebacks_are_found_with_chained_ones_kept_together(tmp_path):
     blocks = stray_tracebacks(out)
 
     assert [b.splitlines()[-1] for b in blocks] == ["RuntimeError: first", "ValueError: second"]
-    assert blocks[1].startswith("Traceback (most recent call last):") and "KeyError: 'x'" in blocks[1]
+    assert [b.splitlines()[0] for b in blocks] == ["Exception in thread Thread-1 (_boom):",
+                                                   "some other output"]
+    assert "KeyError: 'x'" in blocks[1]
     assert stray_tracebacks(tmp_path / "missing.out") == []
+
+
+CHAINED_DETAIL = """Exception in thread odoo.service.cron.cron0:
+Traceback (most recent call last):
+  File "/odoo/odoo/sql_db.py", line 354, in execute
+    res = self._obj.execute(query, params)
+psycopg2.errors.UniqueViolation: duplicate key value violates unique constraint "res_partner_ref_uniq"
+DETAIL:  Key (ref)=(A1) already exists.
+
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/odoo/odoo/models.py", line 9, in create
+odoo.exceptions.ValidationError: The operation cannot be completed
+DETAIL:  Key (ref)=(A1) already exists.
+next output
+"""
+
+
+def test_a_chain_whose_message_spans_lines_stays_one_traceback(tmp_path):
+    out = tmp_path / "worker-0.out"
+    out.write_text(CHAINED_DETAIL)
+
+    [block] = stray_tracebacks(out)
+
+    lines = block.splitlines()
+    assert lines[0] == "Exception in thread odoo.service.cron.cron0:"
+    assert lines[-1] == "odoo.exceptions.ValidationError: The operation cannot be completed"
+    assert "DETAIL:  Key (ref)=(A1) already exists." in lines[:-1]
+
+
+def test_a_traceback_at_the_start_or_right_after_another_has_no_line_before(tmp_path):
+    out = tmp_path / "worker-0.out"
+    tb = 'Traceback (most recent call last):\n  File "/a.py", line {n}, in f\nKeyError: {n}\n'
+    out.write_text(tb.format(n=1) + tb.format(n=2))
+
+    blocks = stray_tracebacks(out)
+
+    assert [b.splitlines()[0] for b in blocks] == ["Traceback (most recent call last):"] * 2
+    assert [b.splitlines()[-1] for b in blocks] == ["KeyError: 1", "KeyError: 2"]

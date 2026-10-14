@@ -34,3 +34,15 @@ def test_log_errors_keep_the_level_they_were_logged_at(tmp_path):
              "traceback": "Traceback ...\nValueError: boom", "test": None}
 
     assert log_error_result(event, 0, tmp_path / "w.log")["level"] == "INFO"
+
+
+def test_the_line_before_a_stray_traceback_is_kept_out_of_its_message_and_fingerprint(tmp_path):
+    tb = 'Traceback (most recent call last):\n  File "/t.py", line 1, in run\nRuntimeError: boom\n'
+    a, b = tmp_path / "a.out", tmp_path / "b.out"
+    a.write_text("Exception in thread Thread-1 (_run):\n" + tb)
+    b.write_text("Exception in thread Thread-7 (_run):\n" + tb)
+
+    [ra], [rb] = stray_traceback_results(a, 0), stray_traceback_results(b, 0)
+
+    assert ra["traceback"].startswith("Exception in thread Thread-1 (_run):\nTraceback")
+    assert ra["message"] == "RuntimeError: boom" and ra["fingerprint"] == rb["fingerprint"]

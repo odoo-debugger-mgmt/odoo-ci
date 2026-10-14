@@ -396,3 +396,16 @@ def test_checks_show_a_mark_the_detail_and_the_fix():
         "fix: start PostgreSQL",
         "1 problem to fix, 1 warning"]
     assert squash(render(ui.render_checks, checks[:1]))[-1] == "✓ all good"
+
+
+def test_a_stray_traceback_detail_names_the_file_it_was_printed_in():
+    stray = {"id": 7, "run_id": 42, "test_id": "stderr", "module": None, "klass": None,
+             "method": None, "status": "error", "duration": None, "message": "RuntimeError: boom",
+             "label": "new", "worker": 1, "logfile": "/runs/42/worker-1.out", "log_tail": None,
+             "traceback": "Exception in thread Thread-1 (_run):\n"
+                          "Traceback (most recent call last):\nRuntimeError: boom"}
+
+    out = render(ui.render_failure, stray, root=None)
+
+    assert "Exception in thread Thread-1 (_run):" in out
+    assert out.splitlines()[-1] == "--- /runs/42/worker-1.out ---"
