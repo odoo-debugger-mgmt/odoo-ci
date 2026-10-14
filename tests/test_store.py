@@ -3,6 +3,7 @@ import time
 
 import pytest
 
+from odoo_ci.fingerprint import fingerprint
 from odoo_ci.store import Store
 
 
@@ -284,3 +285,21 @@ def test_old_databases_gain_the_level_column(tmp_path):
     result_id = store.add_result(run_id, {"test_id": "log:x", "status": "error", "level": "INFO"})
 
     assert store.result(result_id)["level"] == "INFO"
+
+
+def test_stored_fingerprints_follow_the_current_cleaners(tmp_path):
+    path = tmp_path / "s.sqlite"
+    store = Store(path)
+    _, run_id = new_run(store, tmp_path / "repo")
+    tb = "Traceback (most recent call last):\nRuntimeError: boom"
+    log = store.add_result(run_id, fail_result("log:odoo.http", message="GET /my/orders/5 failed",
+                                               traceback=None, fingerprint="stale1"))
+    stray = store.add_result(run_id, fail_result("stderr", message="RuntimeError: boom (printed 2 times)",
+                                                 traceback=tb, fingerprint="stale2"))
+    test = store.add_result(run_id, fail_result())  # a test failure has no fingerprint
+
+    Store(path)  # what the daemon does when it starts
+
+    assert store.result(log)["fingerprint"] == fingerprint("GET /my/orders/5 failed")
+    assert store.result(stray)["fingerprint"] == fingerprint("RuntimeError: boom", tb)
+    assert store.result(test)["fingerprint"] is None

@@ -1,4 +1,4 @@
-from odoo_ci.fingerprint import clean, fingerprint, last_line
+from odoo_ci.fingerprint import clean, fingerprint, last_line, result_fingerprint
 
 
 def test_same_error_from_other_paths_lines_addresses_and_databases_has_one_fingerprint():
@@ -62,3 +62,10 @@ def test_asset_bundle_ids_in_urls_are_cleaned():
     for unique in ("1a2b3c4", "12-1a2b3c4", "debug"):  # 17+, 16, debug assets
         assert clean(f"GET /web/assets/{unique}/web.assets_tests.min.js") == \
             "GET /web/assets/?/web.assets_tests.min.js"
+
+
+def test_a_stored_result_fingerprint_ignores_the_repeat_count_of_a_stray_traceback():
+    tb = 'Traceback (most recent call last):\n  File "/home/a.py", line 1, in f\nRuntimeError: boom'
+    assert result_fingerprint("stderr", "RuntimeError: boom (printed 3 times)", tb) == \
+        fingerprint("RuntimeError: boom", tb)
+    assert result_fingerprint("log:odoo.x", "boom", tb) == fingerprint("boom", tb)

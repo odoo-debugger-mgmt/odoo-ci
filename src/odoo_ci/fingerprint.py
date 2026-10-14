@@ -51,3 +51,11 @@ def fingerprint(message: str | None, traceback: str | None = None) -> str:
     """16 hex digits of sha256 over the cleaned message and the cleaned exception line."""
     key = clean(message or "") + "\n" + clean(last_line(traceback))
     return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def result_fingerprint(test_id: str, message: str | None, traceback: str | None) -> str:
+    """The fingerprint of a `log:` or `stderr` result. A `stderr` message carries a repeat count
+    ("(printed 2 times)"), so its fingerprint comes from the traceback's exception line."""
+    if test_id == "stderr":
+        return fingerprint(last_line(traceback), traceback)
+    return fingerprint(message, traceback)

@@ -12,7 +12,7 @@ from .bootstrap import parse_test_id
 from .changes import analyse_changes
 from .config import Config
 from .errors import OdooCiError, RunCancelled, RunError, ScopeError
-from .fingerprint import fingerprint, last_line
+from .fingerprint import last_line, result_fingerprint
 from .gitutil import changed_paths, content_key, is_dirty, merge_base, rev_parse
 from .index import index_cache_dir, load_index, model_members, orm_members
 from .manifest import ModuleInfo, scan_addons
@@ -56,11 +56,12 @@ def log_error_result(event: dict, worker: int | None, logfile: Path) -> dict:
                                                                          "method": None}
     by_logger = LOGGER_MODULE.match(event["logger"])
     module = during["module"] or (by_logger.group(1) if by_logger else None)
-    return {"test_id": f"log:{event['logger']}", "module": module,
+    test_id = f"log:{event['logger']}"
+    return {"test_id": test_id, "module": module,
             "klass": during["klass"], "method": during["method"], "status": "error", "duration": None,
             "message": event["message"], "traceback": event.get("traceback"),
             "log_tail": tail_lines(logfile, 40), "worker": worker, "logfile": str(logfile),
-            "fingerprint": fingerprint(event["message"], event.get("traceback")),
+            "fingerprint": result_fingerprint(test_id, event["message"], event.get("traceback")),
             "level": event.get("level")}
 
 
@@ -71,7 +72,7 @@ def stray_traceback_results(out: Path, worker: int | None) -> list[dict]:
     counts: dict[str, int] = {}
     for block in stray_tracebacks(out):
         exception = last_line(block)
-        fp = fingerprint(exception, block)
+        fp = result_fingerprint("stderr", None, block)
         counts[fp] = counts.get(fp, 0) + 1
         found.setdefault(fp, {"test_id": "stderr", "module": None, "klass": None, "method": None,
                               "status": "error", "duration": None, "message": exception,

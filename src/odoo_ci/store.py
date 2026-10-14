@@ -7,6 +7,8 @@ import threading
 import time
 from pathlib import Path
 
+from .fingerprint import result_fingerprint
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY,
@@ -114,6 +116,7 @@ class Store:
                 existing = {row[1] for row in self._db.execute(f"PRAGMA table_info({table})")}
                 if column not in existing:
                     self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+        self.refresh_fingerprints()
 
     def _query(self, sql: str, params=()) -> list[dict]:
         with self._lock:
@@ -234,6 +237,19 @@ class Store:
         rows = self._query("SELECT test_id, klass, method, fingerprint FROM results "
                            "WHERE run_id = ? AND status IN ('fail', 'error')", (run_id,))
         return {(r["test_id"], r["klass"], r["method"], r["fingerprint"]) for r in rows}
+
+    def refresh_fingerprints(self) -> int:
+        """Recompute stored fingerprints with the current cleaners, so that a cleaner change does
+        not label known errors `new`. Rows without one (test failures, rows stored before
+        fingerprints existed) stay NULL. Returns how many changed."""
+        with self._lock:
+            rows = self._db.execute("SELECT id, test_id, message, traceback, fingerprint FROM results "
+                                    "WHERE fingerprint IS NOT NULL").fetchall()
+            changed = [(fp, r["id"]) for r in rows
+                       if (fp := result_fingerprint(r["test_id"], r["message"], r["traceback"]))
+                       != r["fingerprint"]]
+            self._db.executemany("UPDATE results SET fingerprint = ? WHERE id = ?", changed)
+        return len(changed)
 
     def set_labels(self, labels: dict[int, str]) -> None:
         with self._lock:
