@@ -23,8 +23,8 @@
     whenever runs start reporting errors older runs did not.
   - Final review (fresh reviewer, whole branch): two fixes (stale baselines; a template build
     crash on an empty log message), deferred minors listed below.
-- Tests: unit 317 passed, 23 skipped. Real-Odoo suite (18.0): 337 passed in 23 min (before the
-  date cleaner and the two review fixes, which are unit-tested).
+- Tests: unit 317 passed, 23 skipped. Real-Odoo suite (18.0) on the final commit: 340 passed in
+  15 min.
 - Deferred minors from the review:
   - a multi-line exception message's continuation line can become the next stray block's header
     when two tracebacks are printed back to back (display only);
