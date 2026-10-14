@@ -75,8 +75,8 @@ id prints `{"runs": [<run>, …]}` (newest first).
 ## Result detail (`odoo-ci failure ID --json`)
 
 All result fields plus `traceback`, `log_tail` (last lines of the worker log), `logfile`, `level`
-(for `log:` results: the record's level, `ERROR`/`CRITICAL`, or `INFO`/`RUNBOT` for a traceback
-logged below WARNING; null otherwise) and `screenshots` (PNG paths, tours only).
+(for `log:` results: the record's level, `ERROR`/`CRITICAL`, or `INFO` for a traceback logged below
+WARNING; null otherwise) and `screenshots` (PNG paths, tours only).
 
 ## Explain (`odoo-ci explain N --json`)
 
