@@ -69,3 +69,14 @@ def test_a_stored_result_fingerprint_ignores_the_repeat_count_of_a_stray_traceba
     assert result_fingerprint("stderr", "RuntimeError: boom (printed 3 times)", tb) == \
         fingerprint("RuntimeError: boom", tb)
     assert result_fingerprint("log:odoo.x", "boom", tb) == fingerprint("boom", tb)
+
+
+def test_timestamps_and_dates_in_messages_are_cleaned():
+    query = ("bad query: b'INSERT INTO \"res_config_settings\" (\"company_id\", \"create_date\") "
+             "VALUES (1, \\'{ts}\\') RETURNING \"id\"'")
+    a = fingerprint(query.format(ts="2026-10-14 13:44:15.520823"))
+    b = fingerprint(query.format(ts="2026-10-15 09:01:02.000001"))
+    assert a == b
+    assert clean("on 2026-10-14T13:44:15 and 2026-10-14 13:44:15 or 2026-10-13") == \
+        "on <ts> and <ts> or <date>"
+    assert fingerprint("order 2026/5 failed") != fingerprint("order 2026/6 failed")  # not a date

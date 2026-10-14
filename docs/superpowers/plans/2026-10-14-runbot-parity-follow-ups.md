@@ -867,3 +867,17 @@ git commit -m "Backlog and handoff after the runbot parity follow-ups
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
+
+---
+
+### Added during execution (user request, 2026-10-14): timestamps and dates in fingerprints
+
+Bug report on `psae-thg-ingredients` runs 39–41: an `odoo.sql_db` "bad query" log error embeds
+`create_date` (`'2026-10-14 13:44:15.520823'`), so the same error got a new fingerprint in every run
+and was labelled `new` against the basecheck. `fingerprint.CLEANERS` now replaces datetimes with
+`<ts>` and bare dates with `<date>` (a baseline from yesterday and a run today differ on
+`fields.Date.today()`). Test: `tests/test_fingerprint.py::test_timestamps_and_dates_in_messages_are_cleaned`.
+Checked against the user's store: the nine real results of runs 39–41 now share one fingerprint;
+Task 5's refresh recomputes stored ones when the daemon restarts.
+The report's other bug (at_install tests run on an installed database) gets its own plan after this
+branch.

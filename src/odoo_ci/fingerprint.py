@@ -2,8 +2,8 @@
 
 Like runbot's build errors (runbot/models/build_error.py `_parse_logs`): a hash of the message
 after removing what differs between two runs of the same code (line numbers, addresses, the
-directories of filesystem paths, odoo-ci database names, worker HTTP ports, asset bundle ids and
-positions in JS bundles). Record ids, URL routes and relative paths are kept: merging two
+directories of filesystem paths, timestamps and dates, odoo-ci database names, worker HTTP ports,
+asset bundle ids and positions in JS bundles). Record ids, URL routes and relative paths are kept: merging two
 different errors would hide a regression.
 """
 from __future__ import annotations
@@ -27,6 +27,8 @@ def _strip_directories(match: re.Match) -> str:
 CLEANERS = (
     (TOKEN_PATH, _strip_directories),
     (re.compile(r"(/web/assets/)[^/\s\"']+/"), r"\1?/"),  # bundle ids change with any JS change
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?"), "<ts>"),  # create_date in a query
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}\b"), "<date>"),  # today's date differs from the baseline's
     (re.compile(r"\bline \d+"), "line N"),
     (re.compile(r"\b0x[0-9a-fA-F]+\b"), "0x?"),
     (re.compile(r"\bodooci_\w+"), "odooci_?"),
