@@ -1,8 +1,11 @@
 """Odoo --test-tags specs, and mapping changed paths to modules."""
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
 from pathlib import Path
 
+from .index import ModuleIndex
 from .manifest import CONTAINER_DEPTH, ModuleInfo
 
 
@@ -23,9 +26,49 @@ def worker_tags(specs: list[str], exclude: tuple[str, ...], *, at_install: bool 
     return ",".join([*([] if at_install else ["-at_install"]), *specs, *exclude])
 
 
-def at_install_tags(modules, exclude: tuple[str, ...]) -> str:
-    """--test-tags for at_install tests while installing: `modules`, or all when None."""
-    return ",".join([*specs_for_modules(modules or ()), "-post_install", *exclude])
+def at_install_tags(specs: list[str] | None, exclude: tuple[str, ...]) -> str:
+    """--test-tags for at_install tests while installing on a fresh database: `specs`, or every
+    at_install test when None."""
+    return ",".join([*(specs or ()), "-post_install", *exclude])
+
+
+# one --test-tags item that names a module: [tag]/module[:Class[.method]]
+SPEC = re.compile(r"^\w*/(?P<module>\w+)(?::(?P<klass>\w+))?(?:\.\w+)?$")
+
+
+def _items(specs: list[str]) -> list[str]:
+    return [item for spec in specs for item in spec.split(",") if item]
+
+
+def spec_modules(specs: list[str]) -> set[str]:
+    """The modules the inclusion items of `specs` name."""
+    return {m["module"] for item in _items(specs) if not item.startswith("-")
+            if (m := SPEC.match(item))}
+
+
+def at_install_specs(specs: list[str], tests: Mapping[str, ModuleIndex]) -> list[str] | None:
+    """The items of `specs` that can select at_install tests, for a fresh-database part.
+
+    An item is dropped when the static index knows its module (and class) and finds only
+    post_install test classes there; what the index cannot rule out is kept. Exclusions (`-…`)
+    are kept but select nothing: `[]` when no inclusion item is left. None when an inclusion
+    item names no module (a raw tag): any client module may hold its tests."""
+    kept: list[str] = []
+    for item in _items(specs):
+        if item.startswith("-"):
+            kept.append(item)
+            continue
+        match = SPEC.match(item)
+        if match is None:
+            return None
+        entry = tests.get(match["module"])
+        if entry is None:
+            kept.append(item)
+            continue
+        classes = [t for t in entry.tests if match["klass"] in (None, t.klass)]
+        if (match["klass"] and not classes) or any(not t.post_install for t in classes):
+            kept.append(item)
+    return kept if any(not item.startswith("-") for item in kept) else []
 
 
 def specs_for_failures(results: list[dict]) -> tuple[list[str], list[str]]:

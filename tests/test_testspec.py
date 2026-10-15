@@ -1,6 +1,9 @@
+from odoo_ci.index import ModuleIndex
+from odoo_ci.index import TestClass as IndexedClass  # alias: pytest would try to collect TestClass
 from odoo_ci.manifest import scan_addons
-from odoo_ci.testspec import (at_install_tags, changed_modules, module_for_path, specs_for_failures,
-                              specs_for_modules, specs_without_modules, worker_tags)
+from odoo_ci.testspec import (at_install_specs, at_install_tags, changed_modules, module_for_path,
+                              spec_modules, specs_for_failures, specs_for_modules,
+                              specs_without_modules, worker_tags)
 
 
 def test_specs_for_modules():
@@ -75,10 +78,43 @@ def test_changed_modules_maps_a_moved_pointer_to_modules_in_its_sub_folders(tmp_
 def test_worker_and_at_install_tags():
     assert worker_tags(["/a", "/b"], ("-/x",)) == "-at_install,/a,/b,-/x"
     assert worker_tags(["t"], (), at_install=True) == "t"
-    assert at_install_tags(["a", "b"], ("-/x",)) == "/a,/b,-post_install,-/x"
+    assert at_install_tags(["/a", "/b:C"], ("-/x",)) == "/a,/b:C,-post_install,-/x"
     assert at_install_tags(None, ()) == "-post_install"
 
 
 def test_specs_of_modules_odoo_did_not_install_are_dropped():
     specs = ["/sale", "/l10n_cl", "/l10n_cl:TestX.test_y", "/psae_x:TestA", "odooci_stray"]
     assert specs_without_modules(specs, {"l10n_cl"}) == ["/sale", "/psae_x:TestA", "odooci_stray"]
+
+
+def index_of(**classes):
+    """`m=[("C", post_install), …]` → the index of module m with those test classes."""
+    return {m: ModuleIndex(m, (), tuple(IndexedClass(m, k, post, True, False, ()) for k, post in cs))
+            for m, cs in classes.items()}
+
+
+def test_spec_modules_reads_the_module_of_each_inclusion_item():
+    assert spec_modules(["/a", "/b:C.test_x,-/c", "post_install/d:D", "odooci_stray", "-/e"]) == \
+        {"a", "b", "d"}
+
+
+def test_at_install_specs_drop_what_the_index_says_is_post_install_only():
+    tests = index_of(a=[("AtInstall", False), ("Post", True)], b=[("Post", True)])
+
+    assert at_install_specs(["/a", "/b"], tests) == ["/a"]
+    assert at_install_specs(["/a:AtInstall.test_x", "/a:Post.test_y"], tests) == ["/a:AtInstall.test_x"]
+    assert at_install_specs(["/b", "/b:Post"], tests) == []
+
+
+def test_at_install_specs_keep_what_the_index_cannot_rule_out():
+    tests = index_of(a=[("Post", True)])
+
+    assert at_install_specs(["/a:Dynamic.test_x"], tests) == ["/a:Dynamic.test_x"]  # class not indexed
+    assert at_install_specs(["/unknown"], tests) == ["/unknown"]  # module not indexed
+    assert at_install_specs(["/unknown,-/a:Post"], tests) == ["/unknown", "-/a:Post"]
+    assert at_install_specs(["-/a:Post"], tests) == []  # exclusions alone select nothing
+
+
+def test_a_raw_tag_needs_every_client_module():
+    assert at_install_specs(["odooci_stray"], {}) is None
+    assert at_install_specs(["/a,post_install"], index_of(a=[("C", False)])) is None

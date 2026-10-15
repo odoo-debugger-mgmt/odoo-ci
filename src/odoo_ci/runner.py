@@ -303,7 +303,7 @@ class Runner:
                 errors.append(event)
 
         tested = sorted(set(to_install) | set(may_install)) + to_update
-        tags = at_install_tags(tested, exclude) if at_install_tests else None
+        tags = at_install_tags(specs_for_modules(tested), exclude) if at_install_tests else None
         result = run_odoo(env, odoo_args(env, db=db, logfile=log, install=to_install, update=to_update,
                                          test_tags=tags, http_port=self.cfg.http_port_base,
                                          screenshots=rdir / "screenshots"),
