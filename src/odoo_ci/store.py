@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS results (
     worker INTEGER,
     logfile TEXT,
     fingerprint TEXT,
-    level TEXT
+    level TEXT,
+    occurrences INTEGER
 );
 CREATE INDEX IF NOT EXISTS results_by_run ON results(run_id, status);
 CREATE INDEX IF NOT EXISTS results_by_module ON results(module, run_id);
@@ -75,10 +76,12 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 # Columns added after Phase 2: (table, column, declaration). Applied to existing databases.
 MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TEXT"),
-              ("results", "level", "TEXT"), ("runs", "results_version", "INTEGER")]
+              ("results", "level", "TEXT"), ("runs", "results_version", "INTEGER"),
+              ("results", "occurrences", "INTEGER")]
 # What a run reports. Bump it when runs start reporting errors older runs did not (2: tracebacks
-# logged at INFO): a baseline recorded with another version is not reused for labels.
-RESULTS_VERSION = 2
+# logged at INFO; 3: WARNING records): a baseline recorded with another version is not reused
+# for labels.
+RESULTS_VERSION = 3
 
 TERMINAL = ("passed", "failed", "error", "cancelled", "aborted")
 BACKGROUND_MODES = ("baseline",)
@@ -89,9 +92,10 @@ KEY_TO_COLUMN = {key: column for column, key in JSON_COLUMNS.items()}
 RUN_FIELDS = {"status", "phase", "head_sha", "base_sha", "dirty", "snapshot", "tags_spec",
               "workers", "error", "started_at", "finished_at", "warnings", "selection"}
 RESULT_COLUMNS = ("test_id", "module", "klass", "method", "status", "duration", "message",
-                  "traceback", "log_tail", "label", "worker", "logfile", "fingerprint", "level")
+                  "traceback", "log_tail", "label", "worker", "logfile", "fingerprint", "level",
+                  "occurrences")
 LIST_COLUMNS = ("id, run_id, test_id, module, klass, method, status, duration, message, label, worker, "
-                "fingerprint")
+                "fingerprint, level, occurrences")
 RUN_SELECT = ("SELECT r.*, p.root AS project_root, p.name AS project_name, p.version AS version "
               "FROM runs r JOIN projects p ON p.id = r.project_id")
 _IN = lambda values: ", ".join(f"'{v}'" for v in values)  # noqa: E731 - constants only, never user input
@@ -173,6 +177,9 @@ class Store:
         rows = self._query("SELECT COALESCE(label, 'unlabelled') AS label, COUNT(*) AS n FROM results "
                            "WHERE run_id = ? AND status IN ('fail', 'error') GROUP BY 1", (run["id"],))
         run["labels"] = {r["label"]: r["n"] for r in rows}
+        rows = self._query("SELECT COALESCE(label, 'unlabelled') AS label, COUNT(*) AS n FROM results "
+                           "WHERE run_id = ? AND status = 'warn' GROUP BY 1", (run["id"],))
+        run["log_warnings"] = {r["label"]: r["n"] for r in rows}
         run["queue"] = self.queue_info(run["id"]) if run["status"] == "queued" else None
         return run
 
@@ -243,6 +250,12 @@ class Store:
                            "WHERE run_id = ? AND status IN ('fail', 'error')", (run_id,))
         return {(r["test_id"], r["klass"], r["method"], r["fingerprint"]) for r in rows}
 
+    def warning_keys(self, run_id: int) -> set[tuple[str, str]]:
+        """(test_id, fingerprint) of every warning: the same warning wherever it was logged."""
+        rows = self._query("SELECT test_id, fingerprint FROM results WHERE run_id = ? AND status = 'warn'",
+                           (run_id,))
+        return {(r["test_id"], r["fingerprint"]) for r in rows}
+
     def refresh_fingerprints(self) -> int:
         """Recompute stored fingerprints with the current cleaners, so that a cleaner change does
         not label known errors `new`. Rows without one (test failures, rows stored before
@@ -262,12 +275,12 @@ class Store:
                                  [(label, result_id) for result_id, label in labels.items()])
 
     def runs_awaiting_labels(self, project_id: int, snapshot: dict, base_sha: str) -> list[int]:
-        """Finished non-baseline runs on this key that still have unlabelled failures."""
+        """Finished non-baseline runs on this key that still have unlabelled failures or warnings."""
         rows = self._query(
             "SELECT DISTINCT r.id FROM runs r JOIN results res ON res.run_id = r.id "
             "WHERE r.project_id = ? AND r.mode NOT IN ('baseline', 'basecheck') "
             "AND r.status IN ('passed', 'failed', 'error') AND r.base_sha = ? AND r.snapshot_json = ? "
-            "AND res.status IN ('fail', 'error') AND res.label IS NULL ORDER BY r.id",
+            "AND res.status IN ('fail', 'error', 'warn') AND res.label IS NULL ORDER BY r.id",
             (project_id, base_sha, json.dumps(snapshot, sort_keys=True)))
         return [r["id"] for r in rows]
 

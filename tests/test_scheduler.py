@@ -172,3 +172,52 @@ def test_a_basecheck_on_another_base_or_sources_never_labels(env, key):
 
     assert labels(store, source) == {"test_a": None}
     assert "other base commit or sources" in store.get_run(source)["warnings"][0]
+
+
+def warning(store, run_id, message, fingerprint, method=None):
+    return store.add_result(run_id, {"test_id": "log:odoo.fields", "module": None,
+                                     "klass": "C" if method else None, "method": method,
+                                     "status": "warn", "message": message, "fingerprint": fingerprint,
+                                     "level": "WARNING", "occurrences": 1})
+
+
+def warning_labels(store, run_id):
+    return {r["message"]: r["label"] for r in store.results(run_id, ["warn"])}
+
+
+def test_warnings_match_the_baseline_by_fingerprint_wherever_they_were_logged(env):
+    store, pid, scheduler, _ = env
+    baseline = finished(store, pid, "baseline", status="passed")
+    warning(store, baseline, "known", "f1", method="test_a")
+    run = finished(store, pid, "fast", status="passed")
+    warning(store, run, "known", "f1", method="test_b")  # another test logged it first here
+    warning(store, run, "mine", "f2")
+
+    scheduler.after_run(run)
+
+    assert warning_labels(store, run) == {"known": "baseline", "mine": "new"}
+    assert queued(store, pid) == []
+
+
+def test_warnings_alone_queue_a_baseline_but_no_basecheck(env):
+    store, pid, scheduler, _ = env
+    run = finished(store, pid, "fast", status="passed")
+    warning(store, run, "mine", "f2")
+
+    scheduler.after_run(run)
+
+    assert queued(store, pid) == [("baseline", None)]  # a basecheck cannot reproduce warnings
+    assert warning_labels(store, run) == {"mine": None}
+
+
+def test_a_finished_baseline_labels_runs_waiting_with_warnings_only(env):
+    store, pid, scheduler, _ = env
+    waiting = finished(store, pid, "fast", status="passed")
+    warning(store, waiting, "known", "f1")
+    warning(store, waiting, "mine", "f2")
+    baseline = finished(store, pid, "baseline", status="passed")
+    warning(store, baseline, "known", "f1")
+
+    scheduler.after_run(baseline)
+
+    assert warning_labels(store, waiting) == {"known": "baseline", "mine": "new"}

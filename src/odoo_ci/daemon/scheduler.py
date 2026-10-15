@@ -31,6 +31,14 @@ def label_against(store: Store, run_id: int, base_keys: set[tuple], *, rerun_onl
     store.set_labels(labels)
 
 
+def label_warnings(store: Store, run_id: int, base_keys: set[tuple[str, str]]) -> None:
+    """Label `run_id`'s unlabelled warnings: `baseline` when the base branch logged the same one
+    (same logger and cleaned message, in any test: which test logs it first depends on
+    sharding), `new` otherwise."""
+    store.set_labels({r["id"]: "baseline" if (r["test_id"], r["fingerprint"]) in base_keys else "new"
+                      for r in store.results(run_id, ["warn"], label="unlabelled")})
+
+
 class Scheduler:
     def __init__(self, cfg: Config, store: Store, sources, wake: Callable[[], None] = lambda: None):
         self.cfg = cfg
@@ -50,6 +58,7 @@ class Scheduler:
             baseline = self.store.find_baseline(run["project_id"], run["snapshot"], run["base_sha"])
             if baseline is not None:
                 label_against(self.store, run_id, self.store.failing_keys(baseline["id"]))
+                label_warnings(self.store, run_id, self.store.warning_keys(baseline["id"]))
             elif self.store.failing_keys(run_id):
                 self._queue(run["project_id"], "basecheck", run["project_root"], from_run=run_id)
             self.ensure_baseline(run["project_id"], run["project_root"], run["snapshot"], run["base_sha"])
@@ -64,10 +73,11 @@ class Scheduler:
     def _label_waiting(self, baseline: dict) -> None:
         if baseline["status"] == "error" or not baseline["snapshot"]:
             return  # an errored baseline is not a reference: runs keep waiting or use their basecheck
-        keys = self.store.failing_keys(baseline["id"])
+        keys, warning_keys = self.store.failing_keys(baseline["id"]), self.store.warning_keys(baseline["id"])
         for run_id in self.store.runs_awaiting_labels(baseline["project_id"], baseline["snapshot"],
                                                       baseline["base_sha"]):
             label_against(self.store, run_id, keys)
+            label_warnings(self.store, run_id, warning_keys)
 
     def _label_from_check(self, check: dict) -> None:
         source = check["args"].get("from_run")

@@ -322,3 +322,61 @@ def test_a_baseline_recorded_before_an_upgrade_of_the_detector_is_not_reused(tmp
     fresh = store.create_run(1, "baseline", {})
     store.update_run(fresh, status="passed", base_sha="aaa", snapshot={"odoo": "1"})
     assert store.find_baseline(1, {"odoo": "1"}, "aaa")["id"] == fresh
+
+
+def warn_result(message="Field x.y: unknown parameter 'tracking'", fingerprint="f1", **extra):
+    r = {"test_id": "log:odoo.fields", "status": "warn", "message": message, "fingerprint": fingerprint,
+         "level": "WARNING", "occurrences": 230}
+    r.update(extra)
+    return r
+
+
+def test_warnings_are_counted_apart_from_failures(store, tmp_path):
+    pid, run_id = new_run(store, tmp_path / "repo", "fast")
+    store.add_result(run_id, fail_result())
+    store.add_result(run_id, warn_result())
+    store.update_run(run_id, status="failed", base_sha="aaa", snapshot={"odoo": "1"})
+
+    run = store.get_run(run_id)
+    assert run["counts"] == {"fail": 1, "warn": 1}
+    assert run["labels"] == {"unlabelled": 1} and run["log_warnings"] == {"unlabelled": 1}
+    assert store.failing_keys(run_id) == {("odoo.addons.m.tests.t.C.test_b", "C", "test_b", None)}
+    assert store.warning_keys(run_id) == {("log:odoo.fields", "f1")}
+    [listed] = store.results(run_id, ["warn"])
+    assert (listed["occurrences"], listed["level"]) == (230, "WARNING")
+
+
+def test_runs_with_only_unlabelled_warnings_await_a_baseline(store, tmp_path):
+    pid, run_id = new_run(store, tmp_path / "repo", "fast")
+    w = store.add_result(run_id, warn_result())
+    store.update_run(run_id, status="passed", base_sha="aaa", snapshot={"odoo": "1"})
+
+    assert store.runs_awaiting_labels(pid, {"odoo": "1"}, "aaa") == [run_id]
+    store.set_labels({w: "new"})
+    assert store.runs_awaiting_labels(pid, {"odoo": "1"}, "aaa") == []
+    assert store.get_run(run_id)["log_warnings"] == {"new": 1}
+
+
+def test_old_databases_gain_the_occurrences_column(tmp_path):
+    path = tmp_path / "old.sqlite"
+    db = sqlite3.connect(path)
+    db.executescript(OLD_RESULTS)
+    db.close()
+
+    store = Store(path)
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    run_id = store.create_run(pid, "fast", {})
+    result_id = store.add_result(run_id, warn_result(occurrences=3))
+
+    assert store.result(result_id)["occurrences"] == 3
+
+
+def test_a_baseline_recorded_before_warnings_were_reported_is_not_reused(store, tmp_path):
+    # it has no `warn` results: reusing it would label every warning `new`
+    pid, run_id = new_run(store, tmp_path / "repo", "baseline")
+    store.update_run(run_id, status="passed", base_sha="aaa", snapshot={"odoo": "1"})
+    assert store.find_baseline(pid, {"odoo": "1"}, "aaa")["id"] == run_id
+
+    store._exec("UPDATE runs SET results_version = 2 WHERE id = ?", (run_id,))
+
+    assert store.find_baseline(pid, {"odoo": "1"}, "aaa") is None
