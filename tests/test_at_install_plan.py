@@ -14,7 +14,8 @@ ROOTS = ["changed", "new", "post_only"]
 
 
 def plan(mode, specs, **kw):
-    args = dict(roots=ROOTS, to_install=[], to_update=[], may_install=[], skipped=set(), tests=TESTS)
+    args = {"roots": ROOTS, "to_install": [], "to_update": [], "may_install": [], "skipped": set(),
+            "tests": TESTS}
     args.update(kw)
     return at_install_plan(mode, specs, **args)
 

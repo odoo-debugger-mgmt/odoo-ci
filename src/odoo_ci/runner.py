@@ -37,6 +37,10 @@ MODES = ("fast", "full", "changed", "module", "tags", "failed", "baseline", "bas
 ON_BASE_MODES = ("baseline", "basecheck")   # test the base-branch export, not the working tree
 FULL_MODES = ("full", "baseline")           # all modules + the at_install part
 EXACT_MODES = ("tags", "failed", "basecheck")  # exact specs: never filter out at_install tests
+LOGGER_MODULE = re.compile(r"^odoo\.addons\.(\w+)")
+CHROME_BINARIES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
+
+
 @dataclass(frozen=True)
 class AtInstall:
     """A fresh database for at_install tests, like runbot's at_install build: Odoo runs them
@@ -67,10 +71,6 @@ def at_install_plan(mode: str, specs: list[str], *, roots: list[str], to_install
     tested = sorted((set(to_install) | set(may_install) | set(to_update)) - skipped)
     kept = at_install_specs(specs_for_modules(tested), tests)
     return AtInstall(install, kept) if kept and install else None
-
-
-LOGGER_MODULE = re.compile(r"^odoo\.addons\.(\w+)")
-CHROME_BINARIES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
 
 
 def result_from_event(event: dict, worker: int | None, logfile: Path) -> dict:
