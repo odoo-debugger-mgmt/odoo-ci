@@ -112,7 +112,12 @@ def test_at_install_specs_keep_what_the_index_cannot_rule_out():
     assert at_install_specs(["/a:Dynamic.test_x"], tests) == ["/a:Dynamic.test_x"]  # class not indexed
     assert at_install_specs(["/unknown"], tests) == ["/unknown"]  # module not indexed
     assert at_install_specs(["/unknown,-/a:Post"], tests) == ["/unknown", "-/a:Post"]
-    assert at_install_specs(["-/a:Post"], tests) == []  # exclusions alone select nothing
+    assert at_install_specs([], tests) == []
+
+
+def test_exclusions_alone_select_every_standard_test():
+    # Odoo's TagsSelector adds `standard` when a spec has only exclusions
+    assert at_install_specs(["-/a:Post"], index_of(a=[("Post", True)])) is None
 
 
 def test_a_raw_tag_needs_every_client_module():

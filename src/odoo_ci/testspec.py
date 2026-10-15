@@ -50,9 +50,13 @@ def at_install_specs(specs: list[str], tests: Mapping[str, ModuleIndex]) -> list
     An item is dropped when the static index knows its module (and class) and finds only
     post_install test classes there; what the index cannot rule out is kept. Exclusions (`-…`)
     are kept but select nothing: `[]` when no inclusion item is left. None when an inclusion
-    item names no module (a raw tag): any client module may hold its tests."""
+    item names no module (a raw tag), or when there are only exclusions (Odoo then selects
+    every `standard` test but those): any client module may hold its tests."""
+    items = _items(specs)
+    if items and all(item.startswith("-") for item in items):
+        return None
     kept: list[str] = []
-    for item in _items(specs):
+    for item in items:
         if item.startswith("-"):
             kept.append(item)
             continue

@@ -22,8 +22,8 @@ def plan(mode, specs, **kw):
 
 def test_at_install_plan_per_mode():
     # full/baseline: every client module, every at_install test (runbot's at_install build)
-    assert plan("full", ["/changed"]) == AtInstall(ROOTS, None)
-    assert plan("baseline", []) == AtInstall(ROOTS, None)
+    assert plan("full", ["/changed"]) == AtInstall(ROOTS, None, client_modules=True)
+    assert plan("baseline", []) == AtInstall(ROOTS, None, client_modules=True)
     # module/changed/fast: the at_install tests of what the run installs or updates
     assert plan("module", ["/x"], to_update=["changed"]) == AtInstall(["changed"], ["/changed"])
     assert plan("fast", ["/x"], to_install=["new"], to_update=["changed", "post_only"]) == \
@@ -32,10 +32,38 @@ def test_at_install_plan_per_mode():
     assert plan("changed", ["/x"], to_install=["new"], may_install=["auto"], skipped={"auto"}) == \
         AtInstall(["new"], ["/new"])  # Odoo skipped auto: neither tested nor passed to -i
     assert plan("changed", ["/x"], to_install=["new"], may_install=["auto"]) == \
-        AtInstall(["new"], ["/auto", "/new"])
+        AtInstall(["auto", "new"], ["/auto", "/new"])  # Odoo installed auto with the whole project
     assert plan("module", ["/changed"]) is None  # nothing installed or updated
     # tags/failed/basecheck: the specs' at_install tests, on the modules they name
     assert plan("failed", ["/changed:A.test_x", "/post_only:P.test_y"]) == \
         AtInstall(["changed"], ["/changed:A.test_x"])
     assert plan("basecheck", ["/post_only:P.test_y"]) is None
-    assert plan("tags", ["odooci_stray"]) == AtInstall(ROOTS, ["odooci_stray"])
+    assert plan("tags", ["odooci_stray"]) == AtInstall(ROOTS, ["odooci_stray"], client_modules=True)
+    # Odoo reads exclusions alone as `standard` minus them: at_install tests of every module
+    assert plan("tags", ["-/post_only"]) == AtInstall(ROOTS, ["-/post_only"], client_modules=True)
+
+
+def test_reruns_of_a_full_run_install_every_client_module_like_it():
+    # its at_install tests ran beside every client module: a closure-only install could pass
+    for mode in ("failed", "basecheck"):
+        assert plan(mode, ["/changed:A.test_x", "/post_only:P.test_y"], source_mode="full") == \
+            AtInstall(ROOTS, ["/changed:A.test_x"], client_modules=True)
+    assert plan("basecheck", ["/changed:A.test_x"], source_mode="changed") == \
+        AtInstall(["changed"], ["/changed:A.test_x"])
+    assert plan("failed", ["/post_only:P.test_y"], source_mode="full") is None
+
+
+def test_a_failed_fresh_install_blames_runbot_only_when_it_installs_like_runbot():
+    message, problem = AtInstall(ROOTS, None, client_modules=True).failure(255)
+    assert message == ("installing the client modules on a fresh database failed (exit 255); "
+                       "runbot's at_install build fails the same way")
+    assert problem == ("at_install part: installing the client modules on a fresh database failed; "
+                       "see the 'install' result")
+
+    message, problem = AtInstall(["changed", "new"], ["/changed"]).failure(255)
+    assert "runbot" in message and "fails the same way" not in message
+    assert message.startswith("installing changed, new (and their dependencies) on a fresh database "
+                              "failed (exit 255)")
+    assert "--full" in message
+    assert problem == ("at_install part: installing changed, new on a fresh database failed; "
+                       "see the 'install' result")

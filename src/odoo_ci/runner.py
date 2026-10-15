@@ -44,30 +44,52 @@ CHROME_BINARIES = ("google-chrome", "google-chrome-stable", "chromium", "chromiu
 @dataclass(frozen=True)
 class AtInstall:
     """A fresh database for at_install tests, like runbot's at_install build: Odoo runs them
-    while installing `install`; `specs` say which (None: every at_install test)."""
+    while installing `install`; `specs` say which (None: every at_install test).
+    `client_modules`: `install` is every client module, as on runbot."""
     install: list[str]
     specs: list[str] | None
+    client_modules: bool = False
+
+    def failure(self, returncode: int) -> tuple[str, str]:
+        """The `install` result's message and the run's problem when the install failed."""
+        what = "the client modules" if self.client_modules else ", ".join(self.install)
+        problem = f"at_install part: installing {what} on a fresh database failed; see the 'install' result"
+        if self.client_modules:
+            message = (f"installing {what} on a fresh database failed (exit {returncode}); "
+                       "runbot's at_install build fails the same way")
+        else:
+            message = (f"installing {what} (and their dependencies) on a fresh database failed "
+                       f"(exit {returncode}); runbot installs every client module together: check "
+                       "their depends, or compare with `odoo-ci run --full`")
+        return message, problem
 
 
 def at_install_plan(mode: str, specs: list[str], *, roots: list[str], to_install: list[str],
                     to_update: list[str], may_install: list[str], skipped: set[str],
-                    tests: dict[str, ModuleIndex]) -> AtInstall | None:
+                    tests: dict[str, ModuleIndex], source_mode: str | None = None) -> AtInstall | None:
     """Where this run's at_install tests run: never on the prepared database, where modules
     loaded after the tested one already have their columns (a NOT NULL one breaks its INSERTs).
 
     - full/baseline: every client module, every at_install test;
-    - tags/failed/basecheck: the modules the specs name, those specs (a raw tag: every client
-      module);
-    - module/changed/fast: the modules the run installs or updates, their at_install tests.
+    - tags/failed/basecheck: the modules the specs name, those specs (a raw tag, or a rerun of
+      a full/baseline run (`source_mode`): every client module, as that run had);
+    - module/changed/fast: the modules the run installs or updates, and the auto_install ones
+      Odoo added with them on the prepared database; their at_install tests.
     None when the static index says nothing selected is at_install."""
     if mode in FULL_MODES:
-        return AtInstall(roots, None)
+        return AtInstall(roots, None, client_modules=True)
     if mode in EXACT_MODES:
         kept = at_install_specs(specs, tests)
         if kept is None:
-            return AtInstall(roots, specs)
-        return AtInstall(sorted(spec_modules(kept)), kept) if kept else None
-    install = sorted(set(to_install) | set(to_update))
+            return AtInstall(roots, specs, client_modules=True)
+        if not kept:
+            return None
+        if source_mode in FULL_MODES:
+            return AtInstall(roots, kept, client_modules=True)
+        return AtInstall(sorted(spec_modules(kept)), kept)
+    # Odoo installed may_install - skipped beside every client module: name them, or a closure
+    # without their other dependencies would leave them out
+    install = sorted(set(to_install) | set(to_update) | (set(may_install) - skipped))
     tested = sorted((set(to_install) | set(may_install) | set(to_update)) - skipped)
     kept = at_install_specs(specs_for_modules(tested), tests)
     return AtInstall(install, kept) if kept and install else None
@@ -249,9 +271,11 @@ class Runner:
         tests = {} if mode in FULL_MODES else self._test_index(
             spec_modules(specs) | set(to_install) | set(may_install) | set(to_update), index, project,
             snapshot, tree)
+        source_mode = self.store.get_run(args["from_run"])["mode"] if mode in ("failed", "basecheck") \
+            else None
         at_install = at_install_plan(mode, specs, roots=roots, to_install=to_install,
                                      to_update=to_update, may_install=may_install, skipped=skipped,
-                                     tests=tests)
+                                     tests=tests, source_mode=source_mode)
 
         self.store.update_run(run_id, phase="tests")
         return self._run_tests(run_id, env, prepared, self._shards(run, specs, index), rdir, cancel, dbs,
@@ -459,14 +483,11 @@ class Runner:
                                                                          "during this test",
                                            "log_tail": tail_lines(log, 60), "worker": worker,
                                            "logfile": str(log)})
-        what = "the client modules" if plan.specs is None else ", ".join(plan.install)
         if result.timed_out or result.returncode not in (0, 1):
+            message, problem = plan.failure(result.returncode)
             self.store.add_result(run_id, {
                 "test_id": "install", "module": None, "klass": None, "method": None, "status": "error",
-                "duration": None,
-                "message": f"installing {what} on a fresh database failed "
-                           f"(exit {result.returncode}); runbot's at_install build fails the same way",
+                "duration": None, "message": message,
                 "traceback": errors[-1]["traceback"] if errors else None,
                 "log_tail": tail_lines(log, 60), "worker": worker, "logfile": str(log)})
-            problems.append(f"at_install part: installing {what} on a fresh database failed; "
-                            "see the 'install' result")
+            problems.append(problem)
