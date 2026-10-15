@@ -420,11 +420,11 @@ INFO_TB = {**FAIL_NEW, "id": 347, "test_id": "log:odoo.addons.mail.models.mail_r
 
 
 def test_a_run_with_warnings_says_runbot_turns_yellow_and_lists_the_new_ones():
-    out = squash(render(ui.render_run, run(counts={"pass": 128, "fail": 2, "skip": 3, "warn": 6},
-                                           log_warnings={"new": 1, "baseline": 5}),
-                        [FAIL_NEW, FAIL_BASE], now=NOW, new_warnings=[WARN_NEW]))
+    out = squash(render(ui.render_run, run(status="passed", counts={"pass": 128, "skip": 3, "warn": 6},
+                                           labels={}, log_warnings={"new": 1, "baseline": 5}),
+                        [], now=NOW, new_warnings=[WARN_NEW]))
 
-    assert out[2] == "133 tests: 128 passed · 2 failed · 3 skipped"
+    assert out[2] == "131 tests: 128 passed · 3 skipped"
     i = out.index("runbot: yellow, 1 new warning (yours) · 5 also on the base branch · "
                   "odoo-ci results 42 --status warn")
     assert out[i + 1] == "! 812 log:odoo.fields Field x.y: unknown parameter 'tracking' (logged 230 times)"
@@ -483,3 +483,24 @@ def test_an_info_traceback_detail_says_runbot_shows_it_only_as_yellow_in_a_yello
     r = {**INFO_TB, "klass": None, "method": None}
     assert note in squash(render(ui.render_failure, r, root="/repo", yellow=True))
     assert note not in squash(render(ui.render_failure, r, root="/repo"))
+
+
+def test_a_run_with_failing_tests_says_runbot_is_red_and_yellow_without_them():
+    out = squash(render(ui.render_run, run(counts={"pass": 128, "fail": 2, "error": 1, "warn": 6},
+                                           labels={"new": 2, "baseline": 1},
+                                           log_warnings={"new": 1, "baseline": 5}),
+                        [FAIL_NEW, FAIL_BASE, INFO_TB], now=NOW, new_warnings=[WARN_NEW]))
+
+    assert "runbot: red (failures); without them yellow, 1 new warning (yours) · 5 also on the base branch · " \
+        "odoo-ci results 42 --status warn" in out
+    assert not any(line.startswith("note:") for line in out)  # runbot fails on the test failures anyway
+    assert ui.runbot_text(run(mode="baseline", log_warnings={"unlabelled": 4}), [FAIL_BASE]) == \
+        "runbot: red (failures; 4 warnings on the base branch)"
+    assert ui.runbot_text(run(log_warnings={"new": 1}), [INFO_TB]) == "runbot: yellow, 1 new warning (yours)"
+
+
+def test_an_info_traceback_detail_in_a_red_run_does_not_say_yellow():
+    r = {**INFO_TB, "klass": None, "method": None}
+    assert "there it shows only as yellow" not in " ".join(
+        squash(render(ui.render_failure, r, root="/repo", yellow=ui.runbot_yellow([FAIL_NEW, r]))))
+    assert ui.runbot_yellow([r]) and not ui.runbot_yellow([FAIL_NEW, r])

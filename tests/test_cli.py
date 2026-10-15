@@ -495,3 +495,19 @@ def test_failure_in_a_yellow_run_says_runbot_would_only_show_the_traceback_as_ye
 
     assert result.exit_code == 0, result.output
     assert "there it shows only as yellow" in result.output
+
+
+def test_failure_in_a_red_run_does_not_say_runbot_would_show_the_traceback_as_yellow(fake):
+    printed = {"id": 1, "run_id": 7, "test_id": "stderr", "module": None, "klass": None, "method": None,
+               "status": "error", "duration": None, "message": "RuntimeError: boom", "label": "new",
+               "level": None, "traceback": "Traceback (most recent call last):\nRuntimeError: boom"}
+    fake.responses[("GET", "/results/1")] = printed
+    fake.responses[("GET", "/runs/7")] = run_obj(status="failed", counts={"fail": 1, "error": 1, "warn": 1})
+    fake.responses[("GET", "/runs/7/results")] = {"results": [printed, {
+        "id": 2, "run_id": 7, "test_id": "t", "module": "m", "klass": "C", "method": "test_x",
+        "status": "fail", "duration": 1.0, "message": "AssertionError", "label": "new", "level": None}]}
+
+    result = runner.invoke(cli.app, ["failure", "1"])
+
+    assert result.exit_code == 0, result.output
+    assert "shows only as yellow" not in result.output

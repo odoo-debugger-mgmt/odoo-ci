@@ -14,9 +14,13 @@
   - Scheduler: `label_warnings` matches a full baseline's `warn` rows by `(test_id, fingerprint)`,
     in any test. Warnings alone never queue a basecheck (it cannot reproduce them); runs with only
     unlabelled warnings wait for the background baseline.
-  - CLI: the run summary says `runbot: yellow, …`, lists up to 10 new warnings
-    (`(logged N times)`) and notes failing tracebacks runbot would show only as yellow (`stderr`,
-    logged below WARNING). `odoo-ci failure ID` explains a warning. The test count excludes `warn`.
+  - CLI: the run summary says `runbot: yellow, …` (or `runbot: red (failures); without them
+    yellow, …` when a test failure, ERROR line or install error turns runbot red anyway), lists up
+    to 10 new warnings (`(logged N times)`) and, in a yellow build, notes failing tracebacks runbot
+    would show only as yellow (`stderr`, logged below WARNING). `odoo-ci failure ID` explains a
+    warning. The test count excludes `warn`.
+  - Fingerprints: a `py.warnings` record is fingerprinted on its first line only (Odoo appends the
+    stack that triggered it, which names a test), and `file.py:N:` line numbers are cleaned.
   - Fixture: `odooci_fixture_two` adds `odooci_noisy = fields.Char(odooci_unknown=True)`, a WARNING
     at every registry load.
 - **Parity limits** (documented in `docs/guide.md`): a fast or module run sees only the warnings of

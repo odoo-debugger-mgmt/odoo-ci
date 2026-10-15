@@ -297,8 +297,12 @@ def failure(result_id: int, as_json: bool = _json_option()):
 
     def human(r: dict) -> None:
         run = _call(client, "GET", f"/runs/{r['run_id']}") or {}
+        yellow = bool((run.get("counts") or {}).get("warn")) and ui.hidden_by_yellow(r)
+        if yellow:  # unless another failure turns runbot's build red
+            yellow = ui.runbot_yellow(_call(client, "GET", f"/runs/{r['run_id']}/results",
+                                            params={"status": "fail,error"})["results"])
         ui.render_failure(_console(), r, root=run.get("project_root"), on_base=run.get("mode") in ui.ON_BASE,
-                          yellow=bool((run.get("counts") or {}).get("warn")))
+                          yellow=yellow)
 
     _emit(_call(client, "GET", f"/results/{result_id}"), as_json, human)
 

@@ -215,14 +215,17 @@ def labels_pending(run: dict) -> bool:
             and not any(STAY_UNLABELLED in w for w in run.get("warnings") or []))
 
 
-def runbot_text(run: dict) -> str:
-    """How runbot colours this run's build by its WARNINGs: any one turns it yellow."""
+def runbot_text(run: dict, failures: list[dict] | tuple = ()) -> str:
+    """How runbot colours this run's build by its WARNINGs: any one turns it yellow, unless a
+    failure turns it red (`failures`: the run's fail and error results)."""
     found = run.get("log_warnings") or {}
     total = sum(found.values())
     if not total:
         return ""
+    yellow = runbot_yellow(failures)
     if run["mode"] in ON_BASE:
-        return f"runbot: yellow ({plural(total, 'warning')} on the base branch)"
+        return (f"runbot: yellow ({plural(total, 'warning')} on the base branch)" if yellow
+                else f"runbot: red (failures; {plural(total, 'warning')} on the base branch)")
     new, unlabelled, baseline = (found.get(key, 0) for key in ("new", "unlabelled", "baseline"))
     parts = [f"{plural(new, 'new warning')} (yours)"] if new else []
     if unlabelled:
@@ -230,7 +233,14 @@ def runbot_text(run: dict) -> str:
     if baseline:
         parts.append(f"{baseline} also on the base branch" if parts
                      else f"as on the base branch ({plural(baseline, 'warning')})")
-    return "runbot: yellow, " + f" {DOT} ".join(parts)
+    return ("runbot: yellow, " if yellow else "runbot: red (failures); without them yellow, ") + \
+        f" {DOT} ".join(parts)
+
+
+def runbot_yellow(failures: list[dict] | tuple) -> bool:
+    """Whether a build with warnings stays yellow on runbot: none of these failures is one runbot
+    fails on before it looks at warnings (a test failure, an ERROR line, an install error)."""
+    return not any(r["status"] in ("fail", "error") and not hidden_by_yellow(r) for r in failures)
 
 
 def hidden_by_yellow(r: dict) -> bool:
@@ -335,13 +345,13 @@ def render_run(con: Console, run: dict, failures: list[dict], *, now: float, new
             con.print(f"  failing on the base branch: {failing} {DOT} odoo-ci failures {rid}")
     else:
         _label_groups(con, run, failures)
-    yellow = runbot_text(run) if status not in ("queued", "running") else ""
-    if yellow:
-        con.print(Text(f"  {yellow} {DOT} odoo-ci results {rid} --status warn", style="yellow"))
+    colour = runbot_text(run, failures) if status not in ("queued", "running") else ""
+    if colour:
+        con.print(Text(f"  {colour} {DOT} odoo-ci results {rid} --status warn", style="yellow"))
         for r in list(new_warnings)[:NEW_SHOWN]:
             con.print(failure_line(r, indent=4))
         hidden = [r for r in failures if hidden_by_yellow(r)]
-        if hidden:
+        if hidden and runbot_yellow(failures):
             con.print(f"  note: runbot skips its traceback check in a yellow build: "
                       f"{plural(len(hidden), 'traceback')} above would show only as yellow there")
     for warning in run.get("warnings") or []:
