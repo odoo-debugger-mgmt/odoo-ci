@@ -28,8 +28,17 @@
   one run; environment-only warnings (missing wkhtmltopdf/Chrome) are labelled `baseline`.
 - **Not collected:** template builds, runs that stop before their tests (prepare failed, nothing to
   run, cancelled), WARNING text printed outside logging.
-- Tests: unit 348 passed, 25 skipped. Real-Odoo suite (18.0) on the code of the final task: 372
-  passed in 14 min (348 before this branch; the docs test came after that run).
+- Tests: unit 352 passed, 25 skipped. Real-Odoo suite (18.0) on the final commit: 377 passed in
+  14 min (348 before this branch).
+- Final review (fresh reviewer, Opus 5.5; Fable needed usage credits): two fixes in one pass
+  (py.warnings fingerprints; red, not yellow, when a failure turns runbot red). Deferred minors:
+  - warnings whose text varies per run (`Killing chrome descendants-or-self of <pid>`,
+    `A child process was found, terminating it: psutil.Process(pid=…, started=…)`) read `new`;
+    seen in 2 of ~40 of the user's runs. No cap on distinct warnings per logger;
+  - bootstrap cuts messages at 4,000 chars: a long py.warnings stack loses the client call site at
+    its end (`log_tail` partly makes up for it);
+  - `odoo-ci results N --status warn` (human view) does not show `occurrences`;
+  - a run whose only results are warnings reads "0 passed" in the run table (was "no results").
 
 ## Next (ranked)
 1. **Venv check** against `requirements.txt` (backlog "Setup and configuration").
