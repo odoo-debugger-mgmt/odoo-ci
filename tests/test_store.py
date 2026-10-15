@@ -332,7 +332,7 @@ def warn_result(message="Field x.y: unknown parameter 'tracking'", fingerprint="
 
 
 def test_warnings_are_counted_apart_from_failures(store, tmp_path):
-    pid, run_id = new_run(store, tmp_path / "repo", "fast")
+    _, run_id = new_run(store, tmp_path / "repo", "fast")
     store.add_result(run_id, fail_result())
     store.add_result(run_id, warn_result())
     store.update_run(run_id, status="failed", base_sha="aaa", snapshot={"odoo": "1"})

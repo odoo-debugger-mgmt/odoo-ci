@@ -78,3 +78,11 @@ def test_guide_troubleshooting_covers_every_doctor_check():
     troubleshooting = (ROOT / "docs" / "guide.md").read_text().split("## Troubleshooting")[1].split("\n## ")[0]
     for name in ("config", "postgres", "venv", "chrome", "data", "daemon", "repo", "base branch", "submodules"):
         assert f"**{name}**" in troubleshooting, name
+
+
+def test_contract_and_skill_cover_warnings():
+    contract = (ROOT / "docs" / "cli-json.md").read_text()
+    for text in ('"log_warnings"', "`warn`", "`occurrences`"):
+        assert text in contract
+    skill = (ROOT / "skill" / "odoo-ci" / "SKILL.md").read_text()
+    assert "log_warnings" in skill and "--status warn" in skill

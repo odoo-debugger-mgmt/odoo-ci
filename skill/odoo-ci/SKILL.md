@@ -43,6 +43,9 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
   same Odoo sources: not caused by this change; report it, do not fix it here. `unlabelled` =
   no baseline yet (results without a module, `install` or `stderr`, wait for a full baseline);
   wait a few minutes (`odoo-ci status N --json` shows `labels`) or treat it as yours.
+- `log_warnings` on the run, results with `status` `warn`: WARNING lines. Runbot turns the build
+  yellow, not red, and they never make `status` `failed`. List them with
+  `odoo-ci results N --status warn --json`; fix the `new` ones that come from the user's modules.
 - A fast run warning that the selection covers most of the scope: run `--full` instead.
 
 ## Rules

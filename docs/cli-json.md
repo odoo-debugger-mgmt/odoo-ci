@@ -14,8 +14,9 @@ meaning.
   "head_sha": "…", "base_sha": "…", "dirty": 1,
   "snapshot": {"odoo": "…", "enterprise": "…"},
   "tags_spec": "/psae_x,/psae_y", "workers": 2,
-  "counts": {"pass": 40, "fail": 1, "error": 1, "skip": 2},
+  "counts": {"pass": 40, "fail": 1, "error": 1, "skip": 2, "warn": 6},
   "labels": {"new": 1, "baseline": 88},
+  "log_warnings": {"new": 1, "baseline": 5},
   "selection": {"specs": ["/psae_x", "/sale:TestSale"], "reasons": {"/sale:TestSale": ["uses sale.order, changed in psae_x/models/sale.py: class SaleOrder"]},
                 "selected_classes": 14, "total_classes": 1830, "coverage": 0.008,
                 "additive": {"res.partner": ["psae_x/models/partner.py: own method _x_label() in Partner"]}},
@@ -36,6 +37,11 @@ meaning.
   yours. `baseline`: also fails on the base branch with the same sources — not yours.
   `unlabelled`: no baseline yet; a `basecheck` run is labelling them. Results a basecheck cannot
   rerun (no `module`: `install`, `stderr`) wait for the next baseline.
+- `log_warnings`: the run's `warn` results (WARNING log lines, one per distinct warning) by label,
+  like `labels`: `new` = the base branch does not log it, `baseline` = it does, `unlabelled` = no
+  baseline yet (only a full baseline labels warnings; a basecheck cannot reproduce them). Any warning
+  turns runbot's build yellow; warnings never fail a run: `status`, `labels` and exit codes ignore
+  them. `{}` when there is none. `counts` has `warn` for them.
 - `selection` (fast runs only, else `null`): every selected test-tags spec with its reasons, the
   share of the scope's post_install test classes selected, and `additive`: per model, the changes
   no other module can reach (own fields and methods), which select no test of their own. Any
@@ -54,10 +60,10 @@ id prints `{"runs": [<run>, …]}` (newest first).
 {"results": [{"id": 345, "run_id": 12, "test_id": "odoo.addons.sale.tests.test_sale.TestSale.test_x",
               "module": "sale", "klass": "TestSale", "method": "test_x", "status": "fail",
               "duration": 1.2, "message": "AssertionError: 1 != 2", "label": null, "worker": 0,
-              "fingerprint": null}]}
+              "fingerprint": null, "level": null, "occurrences": null}]}
 ```
 
-- `status`: `pass` | `fail` | `error` | `skip`.
+- `status`: `pass` | `fail` | `error` | `skip` | `warn`.
 - `test_id` `install`: the module install/upgrade failed before tests. `log:<logger>`: an ERROR
   log line outside an assertion, or a traceback logged below WARNING (runbot fails on any
   `Traceback` line) (`klass`/`method`: the test running at the time, if any).
@@ -71,12 +77,18 @@ id prints `{"runs": [<run>, …]}` (newest first).
 - `fingerprint`: for `log:` (and `stderr`) results, a hash of the cleaned error message and
   exception; the same error on the base branch has the same fingerprint, a different error from
   the same logger in the same test does not. `null` for test results.
+- `warn`: a WARNING log line (`test_id` `log:<logger>`, `level` `WARNING`): runbot turns the build
+  yellow, never red. One result per distinct warning in the run; `klass`/`method`/`worker` say where
+  it was first logged. `occurrences`: how many times it was logged in the run (prepare, workers and
+  the at_install part together); null for other results. `label` and `fingerprint` as for `log:`
+  errors; it matches the baseline in any test.
+- `level` is also in these listings (see the detail).
 
 ## Result detail (`odoo-ci failure ID --json`)
 
 All result fields plus `traceback`, `log_tail` (last lines of the worker log), `logfile`, `level`
-(for `log:` results: the record's level, `ERROR`/`CRITICAL`, or `INFO` for a traceback logged below
-WARNING; null otherwise) and `screenshots` (PNG paths, tours only).
+(for `log:` results: the record's level, `ERROR`/`CRITICAL`, `WARNING` for a `warn` result, or `INFO`
+for a traceback logged below WARNING; null otherwise) and `screenshots` (PNG paths, tours only).
 
 ## Explain (`odoo-ci explain N --json`)
 

@@ -16,6 +16,16 @@ yours does; submodules are found up to three levels below the repo root, e.g. `o
 Odoo sources once a day, and runs from exported snapshots of the tracked branches, never from your
 working checkouts of Odoo.
 
+Runbot turns a build yellow on any WARNING log line, and then skips its traceback check. odoo-ci
+reports each distinct WARNING as a `warn` result, labelled `new` or `baseline` like failures once a
+baseline exists: the run summary says `runbot: yellow, …` and lists the new ones
+(`odoo-ci results N --status warn` lists all). Warnings never fail a run. Tracebacks logged at INFO
+and printed ones still fail it, with a note that runbot would show them only as yellow while the
+build has warnings. A fast run sees only the warnings of what it runs: `--full` is the exact check.
+Runbot colours its at_install and post_install builds separately; odoo-ci reports one run. Warnings
+that come from the machine (a missing wkhtmltopdf or Chrome) appear on the base branch too, so they
+are labelled `baseline`.
+
 ## Install and set up
 Needs: Python ≥3.12 installed by uv, a local PostgreSQL where your user can create databases, one
 checkout and one venv per Odoo version, Chrome or Chromium for tours.
