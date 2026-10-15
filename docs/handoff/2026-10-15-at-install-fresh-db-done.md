@@ -9,14 +9,19 @@
   - `runner.at_install_plan` decides per run what a fresh-database part (`odooci_run_<id>_ati`,
     `at_install.log`, `worker = len(shards)`) installs and which at_install tests it runs:
     - full/baseline: every client module, every at_install test (unchanged);
-    - module/changed/fast: installs `to_install ∪ to_update`, runs the at_install tests of
-      `to_install ∪ may_install ∪ to_update` minus auto_install modules Odoo skipped;
-    - tags/failed/basecheck: the modules the specs name, those specs; a raw tag (no `/module`)
-      installs every client module.
+    - module/changed/fast: installs `to_install ∪ to_update ∪ (may_install − skipped)`, runs the
+      at_install tests of those modules (auto_install modules Odoo skipped are never named);
+    - tags/failed/basecheck: the modules the specs name, those specs. Every client module when
+      the spec has a raw tag (no `/module`) or only exclusions (Odoo then selects every
+      `standard` test but those), or when failed/basecheck reruns a full/baseline run.
   - The static test index (`testspec.at_install_specs`) drops a spec only when it knows the module
     (and class) and finds only post_install classes; then no fresh database is made at all.
     Unknown modules/classes are kept (safe side).
-  - A failed fresh install names the modules (full mode keeps "the client modules").
+  - A failed fresh install names the modules, and says runbot fails the same way only when it
+    installed every client module (`AtInstall.failure`).
+  - Final review (fresh reviewer, Opus 5.5; Fable needed usage credits): four fixes in one pass
+    (auto_install bridges, reruns of full runs, exclusion-only tags, the message). Two of them
+    revise the plan's design decisions (reruns of full runs; exclusion-only specs), see the commit.
 - **Parity limit** (documented in `docs/guide.md`): outside `--full`, the fresh part installs the
   closure of the selected modules, not every client module. A module runbot installs earlier for an
   unrelated reason that breaks the tested module's at_install tests is caught by `--full` only.
@@ -24,7 +29,14 @@
   `res.partner.industry`; `odooci_fixture`'s at_install test creates an industry. Before the fix,
   `changed` (prepare `-u`) and `failed` (worker without `-at_install`) both failed with
   `NotNullViolation` on it.
-- Tests: unit 322 passed, 23 skipped. Real-Odoo suite (18.0) on the branch: 345 passed in 14 min.
+- Tests: unit 325 passed, 23 skipped. Real-Odoo suite (18.0) on the final commit: 348 passed in 15 min.
+- Deferred minors from the review:
+  - module-level specs cannot see test classes that inherit their tests from another module
+    (`index.py`, `has_tests`); class specs are safe. None found in ~/Dev/custom;
+  - tags/failed/basecheck may `-i` modules the project lacks (a fresh install for nothing);
+  - failed/tags on a dirty tree no longer run the changed modules' at_install tests (old prepare did);
+  - `_test_index` loads indexes it does not need (module/changed/fast specs; raw tags);
+  - `docs/cli-json.md` could say `worker == run.workers` marks the fresh-database part.
 
 ## Next (ranked)
 1. **WARNING lines reported new/baseline.** Agree a short design first (volume, where they show,
