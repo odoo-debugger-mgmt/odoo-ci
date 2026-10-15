@@ -67,6 +67,7 @@ class TestFixtureAtInstall(TransactionCase):
 
     def test_at_install(self):
         self.assertTrue(self.env["res.partner"].search([], limit=1))
+        self.assertTrue(self.env["res.partner.industry"].create({"name": "at install"}))
 
 
 @tagged("-standard", "odooci_logged_tb", "post_install", "-at_install")

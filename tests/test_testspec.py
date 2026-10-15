@@ -77,7 +77,7 @@ def test_changed_modules_maps_a_moved_pointer_to_modules_in_its_sub_folders(tmp_
 
 def test_worker_and_at_install_tags():
     assert worker_tags(["/a", "/b"], ("-/x",)) == "-at_install,/a,/b,-/x"
-    assert worker_tags(["t"], (), at_install=True) == "t"
+    assert worker_tags(["t"], ()) == "-at_install,t"  # tags mode too: at_install tests run fresh
     assert at_install_tags(["/a", "/b:C"], ("-/x",)) == "/a,/b:C,-post_install,-/x"
     assert at_install_tags(None, ()) == "-post_install"
 

@@ -179,7 +179,7 @@ def test_full_run_adds_an_at_install_part_and_workers_skip_at_install_tests(stac
     assert run_databases(stack, run["id"]) == []
 
 
-def test_prepare_runs_at_install_tests_of_changed_modules(stack):
+def test_changed_modules_run_their_at_install_tests_on_a_fresh_database(stack):
     test_file = stack.repo / "odooci_fixture" / "tests" / "test_fixture.py"
     original = test_file.read_text()
     test_file.write_text(original + "\n# touched\n")
@@ -190,7 +190,9 @@ def test_prepare_runs_at_install_tests_of_changed_modules(stack):
 
     got = at_install_results(stack, run["id"])
     assert len(got) == 1, got
-    assert got[0]["status"] == "pass" and got[0]["worker"] is None
+    assert got[0]["status"] == "pass", stack.store.result(got[0]["id"])["traceback"]
+    assert got[0]["worker"] == run["workers"]  # the fresh-database part, not prepare
+    assert run_databases(stack, run["id"]) == []
 
 
 def test_module_needed_only_from_a_submodule_fails_like_runbot(stack, tmp_path):
@@ -267,6 +269,7 @@ def test_rerun_failed_reruns_at_install_failures_too(stack):
 
     got = at_install_results(stack, run["id"])
     assert len(got) == 1 and got[0]["status"] == "pass", (run["tags_spec"], got)
+    assert got[0]["worker"] == run["workers"]  # on a fresh database, not in a worker
 
 
 def test_full_run_with_a_change_reports_each_at_install_test_once(stack):

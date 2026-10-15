@@ -18,12 +18,10 @@ def specs_without_modules(specs: list[str], modules: set[str]) -> list[str]:
     return [s for s in specs if not (s.startswith("/") and s[1:].split(":")[0] in modules)]
 
 
-def worker_tags(specs: list[str], exclude: tuple[str, ...], *, at_install: bool = False) -> str:
-    """--test-tags for a post_install worker, like runbot's post_install build.
-
-    `at_install=True` (tags mode) passes the specs through without adding -at_install.
-    """
-    return ",".join([*([] if at_install else ["-at_install"]), *specs, *exclude])
+def worker_tags(specs: list[str], exclude: tuple[str, ...]) -> str:
+    """--test-tags for a post_install worker, like runbot's post_install build. In every mode:
+    at_install tests only run on a fresh database (runner.at_install_plan)."""
+    return ",".join(["-at_install", *specs, *exclude])
 
 
 def at_install_tags(specs: list[str] | None, exclude: tuple[str, ...]) -> str:
