@@ -30,6 +30,7 @@ CLEANERS = (
     (re.compile(r"\b\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?"), "<ts>"),  # create_date in a query
     (re.compile(r"\b\d{4}-\d{2}-\d{2}\b"), "<date>"),  # today's date differs from the baseline's
     (re.compile(r"\bline \d+"), "line N"),
+    (re.compile(r"(\.py):\d+:"), r"\1:N:"),  # `a.py:12: DeprecationWarning` (py.warnings)
     (re.compile(r"\b0x[0-9a-fA-F]+\b"), "0x?"),
     (re.compile(r"\bodooci_\w+"), "odooci_?"),
     (re.compile(r"\b(127\.0\.0\.1|localhost):\d+"), r"\1:P"),  # each worker has its own HTTP port
@@ -57,7 +58,12 @@ def fingerprint(message: str | None, traceback: str | None = None) -> str:
 
 def result_fingerprint(test_id: str, message: str | None, traceback: str | None) -> str:
     """The fingerprint of a `log:` or `stderr` result. A `stderr` message carries a repeat count
-    ("(printed 2 times)"), so its fingerprint comes from the traceback's exception line."""
+    ("(printed 2 times)"), so its fingerprint comes from the traceback's exception line. A
+    `py.warnings` message is the warning followed by the stack that triggered it (Odoo's
+    showwarning_with_traceback): which test reached it first depends on sharding, so only its
+    first line counts."""
     if test_id == "stderr":
         return fingerprint(last_line(traceback), traceback)
+    if test_id == "log:py.warnings":
+        return fingerprint((message or "").split("\n", 1)[0], traceback)
     return fingerprint(message, traceback)

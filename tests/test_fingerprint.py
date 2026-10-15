@@ -80,3 +80,27 @@ def test_timestamps_and_dates_in_messages_are_cleaned():
     assert clean("on 2026-10-14T13:44:15 and 2026-10-14 13:44:15 or 2026-10-13") == \
         "on <ts> and <ts> or <date>"
     assert fingerprint("order 2026/5 failed") != fingerprint("order 2026/6 failed")  # not a date
+
+
+def py_warning(root, header_line, test, caller_line):
+    """A py.warnings record as Odoo logs it (odoo/netsvc.py showwarning_with_traceback): the header,
+    then the stack up to the warning, which names the test that triggered it (run 42 of a client)."""
+    return (f"{root}/stock_reserve/model/stock_reserve.py:{header_line}: DeprecationWarning: "
+            "check_access_rule() is deprecated\n"
+            '  File "/home/u/odoo/odoo/tests/case.py", line 184, in _callTestMethod\n'
+            "    method()\n"
+            f'  File "{root}/stock_reserve/tests/test_stock_reserve.py", line 44, in {test}\n'
+            "    reservation_1 = self._create_stock_reservation(6)\n"
+            f'  File "{root}/stock_reserve/model/stock_reserve.py", line {caller_line}, in get_location_from_ref\n'
+            '    location.check_access_rule("read")\n')
+
+
+def test_a_python_warning_has_one_fingerprint_whichever_test_triggers_it_and_wherever_its_line_moved():
+    base = py_warning("/home/u/.local/share/odoo-ci/trees/7f3a", 53, "test_cron_release", 53)
+    branch = py_warning("/home/u/Dev/custom/psae-thg", 57, "test_cron_reserve", 57)
+
+    assert result_fingerprint("log:py.warnings", branch, None) == \
+        result_fingerprint("log:py.warnings", base, None)
+    other = branch.replace("check_access_rule() is deprecated", "name_get() is deprecated")
+    assert result_fingerprint("log:py.warnings", other, None) != \
+        result_fingerprint("log:py.warnings", base, None)
