@@ -29,7 +29,8 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
     "watch": [("odoo-ci watch 42", "follow run 42 until it ends")],
     "status": [("odoo-ci status", "this repo's latest runs"),
                ("odoo-ci status 42", "one run: verdict, your failures, next step")],
-    "results": [("odoo-ci results 42 --status fail,error", "failed and errored results only")],
+    "results": [("odoo-ci results 42 --status fail,error", "failed and errored results only"),
+                ("odoo-ci results 42 --status warn", "the WARNINGs that turn runbot's build yellow")],
     "failures": [("odoo-ci failures 42", "yours first; baseline failures counted"),
                  ("odoo-ci failures 42 --label baseline", "the ones also failing on the base branch")],
     "failure": [("odoo-ci failure 345", "message, traceback, log tail, screenshots")],
@@ -151,7 +152,11 @@ def _show_run(client: DaemonClient, run: dict) -> None:
     if counts.get("fail") or counts.get("error"):
         failures = _call(client, "GET", f"/runs/{run['id']}/results",
                          params={"status": "fail,error"})["results"]
-    ui.render_run(_console(), run, failures, now=time.time())
+    new_warnings: list[dict] = []
+    if (run.get("log_warnings") or {}).get("new"):
+        new_warnings = _call(client, "GET", f"/runs/{run['id']}/results",
+                             params={"status": "warn", "label": "new"})["results"]
+    ui.render_run(_console(), run, failures, now=time.time(), new_warnings=new_warnings)
 
 
 def _follow_and_report(client: DaemonClient, run_id: int) -> None:
@@ -252,7 +257,7 @@ def status(
 @app.command(epilog=_examples("results"))
 def results(
     run_id: int = _run_id_argument(),
-    status_filter: Optional[str] = typer.Option(None, "--status", help="e.g. fail,error"),
+    status_filter: Optional[str] = typer.Option(None, "--status", help="e.g. fail,error or warn"),
     as_json: bool = _json_option(),
 ):
     """List the results of a run."""
@@ -292,7 +297,8 @@ def failure(result_id: int, as_json: bool = _json_option()):
 
     def human(r: dict) -> None:
         run = _call(client, "GET", f"/runs/{r['run_id']}") or {}
-        ui.render_failure(_console(), r, root=run.get("project_root"), on_base=run.get("mode") in ui.ON_BASE)
+        ui.render_failure(_console(), r, root=run.get("project_root"), on_base=run.get("mode") in ui.ON_BASE,
+                          yellow=bool((run.get("counts") or {}).get("warn")))
 
     _emit(_call(client, "GET", f"/results/{result_id}"), as_json, human)
 

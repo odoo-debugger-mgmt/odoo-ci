@@ -466,3 +466,32 @@ def test_config_init_falls_back_to_the_folders_when_odools_has_no_version_profil
     assert result.exit_code == 0, result.output
     assert "no Odoo version profile" in result.output
     assert set(config_mod.load_config(target).versions) == {"18.0"}
+
+
+def test_status_lists_the_new_warnings_runbot_would_turn_yellow_on(fake):
+    fake.responses[("GET", "/runs/7")] = run_obj(counts={"pass": 3, "warn": 2},
+                                                 log_warnings={"new": 1, "baseline": 1})
+    fake.responses[("GET", "/runs/7/results")] = {"results": [
+        {"id": 9, "run_id": 7, "test_id": "log:odoo.fields", "module": None, "klass": None, "method": None,
+         "status": "warn", "duration": None, "message": "Field x.y: unknown parameter 'tracking'",
+         "label": "new", "level": "WARNING", "occurrences": 3}]}
+
+    result = runner.invoke(cli.app, ["status", "7"])
+
+    assert result.exit_code == 0, result.output
+    assert "runbot: yellow, 1 new warning (yours)" in result.output
+    assert "unknown parameter 'tracking' (logged 3 times)" in result.output
+    assert results_call(fake)["params"] == {"status": "warn", "label": "new"}
+
+
+def test_failure_in_a_yellow_run_says_runbot_would_only_show_the_traceback_as_yellow(fake):
+    fake.responses[("GET", "/results/1")] = {
+        "id": 1, "run_id": 7, "test_id": "stderr", "module": None, "klass": None, "method": None,
+        "status": "error", "duration": None, "message": "RuntimeError: boom", "label": "new",
+        "level": None, "traceback": "Traceback (most recent call last):\nRuntimeError: boom"}
+    fake.responses[("GET", "/runs/7")] = run_obj(status="failed", counts={"error": 1, "warn": 1})
+
+    result = runner.invoke(cli.app, ["failure", "1"])
+
+    assert result.exit_code == 0, result.output
+    assert "there it shows only as yellow" in result.output

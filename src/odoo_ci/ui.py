@@ -18,7 +18,7 @@ SYMBOL = {"passed": OK, "failed": FAIL, "error": FAIL, "cancelled": WARN, "abort
           "queued": DOT, "running": DOT}
 STYLE = {"passed": "green", "failed": "red", "error": "red", "cancelled": "yellow",
          "aborted": "yellow", "queued": "cyan", "running": "cyan"}
-RESULT_STYLE = {"pass": "green", "fail": "red", "error": "red", "skip": "yellow"}
+RESULT_STYLE = {"pass": "green", "fail": "red", "error": "red", "skip": "yellow", "warn": "yellow"}
 COUNT_WORDS = (("pass", "passed"), ("fail", "failed"), ("error", "error"), ("skip", "skipped"))
 ON_BASE = ("baseline", "basecheck")  # runs of the base branch: their failures are never labelled
 STAY_UNLABELLED = "stay unlabelled"  # in the daemon's warning when the base-branch check gave up
@@ -98,6 +98,8 @@ def test_name(r: dict) -> str:
 
 def kind_text(r: dict) -> str:
     """What a result that is not a test means."""
+    if r.get("status") == "warn":
+        return "WARNING logged: runbot turns the build yellow (it does not fail it)"
     if r["test_id"] == "install":
         return "install/update failed: no test ran"
     if r["test_id"].startswith("log:"):
@@ -111,10 +113,14 @@ def kind_text(r: dict) -> str:
 
 
 def failure_line(r: dict, *, indent: int = 2, with_duration: bool = False) -> Text:
-    """`✗ <result id>  <test>  [<duration>]  <first message line>`: enough to pick one to open."""
+    """`✗ <result id>  <test>  [<duration>]  <first message line>`: enough to pick one to open.
+    A warning shows `!` and how often it was logged."""
     detail = first_line(r.get("message")) or kind_text(r)
+    if (r.get("occurrences") or 0) > 1:
+        detail += f" (logged {r['occurrences']} times)"
     took = f"  {duration(r['duration'])}" if with_duration and r.get("duration") is not None else ""
-    return Text.assemble(" " * indent, (FAIL, "red"), f" {r['id']:>6}  ", (test_name(r), "bold"),
+    mark = (WARN, "yellow") if r.get("status") == "warn" else (FAIL, "red")
+    return Text.assemble(" " * indent, mark, f" {r['id']:>6}  ", (test_name(r), "bold"),
                          took, f"  {detail}" if detail else "")
 
 
@@ -209,6 +215,33 @@ def labels_pending(run: dict) -> bool:
             and not any(STAY_UNLABELLED in w for w in run.get("warnings") or []))
 
 
+def runbot_text(run: dict) -> str:
+    """How runbot colours this run's build by its WARNINGs: any one turns it yellow."""
+    found = run.get("log_warnings") or {}
+    total = sum(found.values())
+    if not total:
+        return ""
+    if run["mode"] in ON_BASE:
+        return f"runbot: yellow ({plural(total, 'warning')} on the base branch)"
+    new, unlabelled, baseline = (found.get(key, 0) for key in ("new", "unlabelled", "baseline"))
+    parts = [f"{plural(new, 'new warning')} (yours)"] if new else []
+    if unlabelled:
+        parts.append(f"{plural(unlabelled, 'warning')} not labelled yet")
+    if baseline:
+        parts.append(f"{baseline} also on the base branch" if parts
+                     else f"as on the base branch ({plural(baseline, 'warning')})")
+    return "runbot: yellow, " + f" {DOT} ".join(parts)
+
+
+def hidden_by_yellow(r: dict) -> bool:
+    """A failing traceback that runbot does not check in a yellow build: printed (`stderr`) or
+    logged below WARNING. ERROR/CRITICAL lines fail it either way."""
+    if r["status"] not in ("fail", "error"):
+        return False
+    return r["test_id"] == "stderr" or (r["test_id"].startswith("log:")
+                                        and r.get("level") not in (None, "ERROR", "CRITICAL"))
+
+
 def next_step(run: dict, failures: list[dict]) -> str | None:
     """The command to type next, with real ids; None when there is nothing to do."""
     rid, status, labels = run["id"], run["status"], run.get("labels") or {}
@@ -263,7 +296,7 @@ def _label_groups(con: Console, run: dict, failures: list[dict]) -> None:
                            style="green"))
 
 
-def render_run(con: Console, run: dict, failures: list[dict], *, now: float) -> None:
+def render_run(con: Console, run: dict, failures: list[dict], *, now: float, new_warnings=()) -> None:
     """A run's summary: verdict, counts, failures by label (yours first), warnings, next command."""
     status, rid = run["status"], run["id"]
     took = run_seconds(run, now)
@@ -287,7 +320,9 @@ def render_run(con: Console, run: dict, failures: list[dict], *, now: float) -> 
     if status in ("queued", "running"):
         con.print(f"  {progress_text(run)}")
     elif counts:
-        con.print(f"  {plural(sum(counts.values()), 'test')}: {counts_text(counts)}")
+        tests = {key: n for key, n in counts.items() if key != "warn"}
+        if tests:
+            con.print(f"  {plural(sum(tests.values()), 'test')}: {counts_text(tests)}")
     if run.get("error"):
         con.print(Text(f"  error: {run['error']}", style="red"))
     if status == "error":
@@ -300,6 +335,15 @@ def render_run(con: Console, run: dict, failures: list[dict], *, now: float) -> 
             con.print(f"  failing on the base branch: {failing} {DOT} odoo-ci failures {rid}")
     else:
         _label_groups(con, run, failures)
+    yellow = runbot_text(run) if status not in ("queued", "running") else ""
+    if yellow:
+        con.print(Text(f"  {yellow} {DOT} odoo-ci results {rid} --status warn", style="yellow"))
+        for r in list(new_warnings)[:NEW_SHOWN]:
+            con.print(failure_line(r, indent=4))
+        hidden = [r for r in failures if hidden_by_yellow(r)]
+        if hidden:
+            con.print(f"  note: runbot skips its traceback check in a yellow build: "
+                      f"{plural(len(hidden), 'traceback')} above would show only as yellow there")
     for warning in run.get("warnings") or []:
         con.print(Text(f"  {WARN} {warning}", style="yellow"))
     step = next_step(run, failures)
@@ -323,6 +367,9 @@ def run_result(run: dict) -> str:
     if run["mode"] in ON_BASE:
         return f"base branch: {failing} failing" if failing else "base branch: all passed"
     parts = [f"{labels[key]} {key}" for key in ("new", "unlabelled", "baseline") if labels.get(key)]
+    new_warnings = (run.get("log_warnings") or {}).get("new")
+    if new_warnings:
+        parts.append(plural(new_warnings, "new warning"))
     if parts:
         return f" {DOT} ".join(parts)
     return f"{counts.get('pass', 0)} passed" if counts else "no results"
@@ -349,6 +396,9 @@ LABEL_GROUPS = (("new", "yours (new)"), (None, "not labelled yet"),
 LABEL_MEANING = {"new": "yours: does not fail on the base branch",
                  "baseline": "not yours: also fails on the base branch with the same sources",
                  None: "not labelled yet: being checked against the base branch"}
+WARN_LABEL_MEANING = {"new": "yours: the base branch does not log it",
+                      "baseline": "not yours: the base branch logs it too",
+                      None: "not labelled yet: the next baseline of the base branch labels it"}
 FRAME = re.compile(r'^\s*File "([^"]+)"')
 
 
@@ -402,19 +452,27 @@ def frame_style(line: str, root: str | None) -> str:
     return "dim"
 
 
-def render_failure(con: Console, r: dict, *, root: str | None, on_base: bool = False) -> None:
+def render_failure(con: Console, r: dict, *, root: str | None, on_base: bool = False,
+                   yellow: bool = False) -> None:
     failed = r["status"] in ("fail", "error")
     extra = "".join(f", {part}" for part in (
         f"worker {r['worker']}" if r.get("worker") is not None else "",
         duration(r["duration"]) if r.get("duration") is not None else "") if part)
-    con.print(Text.assemble((f"{FAIL if failed else DOT} {r['status']}", RESULT_STYLE.get(r["status"], "")),
+    con.print(Text.assemble((f"{FAIL if failed else WARN if r['status'] == 'warn' else DOT} {r['status']}", RESULT_STYLE.get(r["status"], "")),
                             "  ", (test_name(r), "bold"), f"  (result {r['id']}, run {r['run_id']}{extra})"))
     if failed and on_base:
         con.print("  fails on the base branch: this run tests the base branch, not your changes")
     elif failed:
         con.print(f"  {LABEL_MEANING.get(r.get('label'), LABEL_MEANING[None])}")
+    elif r["status"] == "warn" and not on_base:
+        con.print(f"  {WARN_LABEL_MEANING.get(r.get('label'), WARN_LABEL_MEANING[None])}")
     if kind_text(r):
         con.print(f"  {kind_text(r)}")
+    if (r.get("occurrences") or 0) > 1:
+        con.print(f"  logged {r['occurrences']} times")
+    if yellow and hidden_by_yellow(r):
+        con.print("  runbot skips its traceback check while a build has warnings (this run has some): "
+                  "there it shows only as yellow")
     if r.get("message"):
         con.print()
         con.print(Text(r["message"]))

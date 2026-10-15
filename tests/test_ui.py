@@ -409,3 +409,77 @@ def test_a_stray_traceback_detail_names_the_file_it_was_printed_in():
 
     assert "Exception in thread Thread-1 (_run):" in out
     assert out.splitlines()[-1] == "--- /runs/42/worker-1.out ---"
+
+
+WARN_NEW = {"id": 812, "run_id": 42, "test_id": "log:odoo.fields", "module": None, "klass": None,
+            "method": None, "status": "warn", "duration": None,
+            "message": "Field x.y: unknown parameter 'tracking'", "label": "new", "level": "WARNING",
+            "occurrences": 230}
+INFO_TB = {**FAIL_NEW, "id": 347, "test_id": "log:odoo.addons.mail.models.mail_render_mixin",
+           "status": "error", "level": "INFO", "message": "Failed to render template"}
+
+
+def test_a_run_with_warnings_says_runbot_turns_yellow_and_lists_the_new_ones():
+    out = squash(render(ui.render_run, run(counts={"pass": 128, "fail": 2, "skip": 3, "warn": 6},
+                                           log_warnings={"new": 1, "baseline": 5}),
+                        [FAIL_NEW, FAIL_BASE], now=NOW, new_warnings=[WARN_NEW]))
+
+    assert out[2] == "133 tests: 128 passed · 2 failed · 3 skipped"
+    i = out.index("runbot: yellow, 1 new warning (yours) · 5 also on the base branch · "
+                  "odoo-ci results 42 --status warn")
+    assert out[i + 1] == "! 812 log:odoo.fields Field x.y: unknown parameter 'tracking' (logged 230 times)"
+
+
+def test_the_runbot_line_for_known_and_unlabelled_warnings():
+    assert ui.runbot_text(run(log_warnings={"baseline": 5})) == \
+        "runbot: yellow, as on the base branch (5 warnings)"
+    assert ui.runbot_text(run(log_warnings={"unlabelled": 3})) == \
+        "runbot: yellow, 3 warnings not labelled yet"
+    assert ui.runbot_text(run(log_warnings={})) == ""
+
+
+def test_the_run_table_counts_new_warnings():
+    assert ui.run_result(run(log_warnings={"new": 2, "baseline": 3})) == "1 new · 1 baseline · 2 new warnings"
+    assert ui.run_result(run(log_warnings={"baseline": 3})) == "1 new · 1 baseline"
+
+
+def test_base_branch_runs_count_their_warnings_without_labels():
+    assert ui.runbot_text(run(mode="baseline", log_warnings={"unlabelled": 4})) == \
+        "runbot: yellow (4 warnings on the base branch)"
+
+
+def test_a_run_without_warning_fields_renders_as_before():
+    old = run()  # an older daemon: no log_warnings, results without occurrences/level
+    assert "log_warnings" not in old
+    out = squash(render(ui.render_run, old, [FAIL_NEW, FAIL_BASE], now=NOW))
+    assert not any(line.startswith(("runbot:", "note:")) for line in out)
+
+
+def test_tracebacks_runbot_would_only_show_as_yellow_are_pointed_out():
+    note = ("note: runbot skips its traceback check in a yellow build: 1 traceback above would "
+            "show only as yellow there")
+    yellow = run(counts={"pass": 1, "error": 1, "warn": 1}, labels={"new": 1}, log_warnings={"baseline": 1})
+    assert note in squash(render(ui.render_run, yellow, [INFO_TB], now=NOW))
+    green = run(counts={"pass": 1, "error": 1}, labels={"new": 1})
+    assert note not in squash(render(ui.render_run, green, [INFO_TB], now=NOW))
+    assert ui.hidden_by_yellow({**INFO_TB, "test_id": "stderr", "level": None})
+    assert not ui.hidden_by_yellow({**INFO_TB, "level": "ERROR"})
+    assert not ui.hidden_by_yellow(FAIL_NEW)
+
+
+def test_a_warning_detail_says_what_it_means_for_runbot():
+    detail = {**WARN_NEW, "traceback": None, "log_tail": None, "logfile": "/w.log", "worker": 0}
+    lines = squash(render(ui.render_failure, detail, root="/repo"))
+    assert lines[0] == "! warn log:odoo.fields (result 812, run 42, worker 0)"
+    for text in ("yours: the base branch does not log it",
+                 "WARNING logged: runbot turns the build yellow (it does not fail it)",
+                 "logged 230 times"):
+        assert text in lines
+
+
+def test_an_info_traceback_detail_says_runbot_shows_it_only_as_yellow_in_a_yellow_build():
+    note = ("runbot skips its traceback check while a build has warnings (this run has some): "
+            "there it shows only as yellow")
+    r = {**INFO_TB, "klass": None, "method": None}
+    assert note in squash(render(ui.render_failure, r, root="/repo", yellow=True))
+    assert note not in squash(render(ui.render_failure, r, root="/repo"))
