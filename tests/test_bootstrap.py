@@ -203,3 +203,35 @@ def test_error_log_handler_reports_tracebacks_logged_below_warning(harness):
     assert [e["message"] for e in logs] == ["Failed to render template: 20",
                                             "Failed to render template: 25"]
     assert logs[0]["level"] == "INFO" and "ValueError: at 20" in logs[0]["traceback"]
+
+
+def test_warnings_are_reported_as_log_warning_events(harness):
+    result, emitter, events = harness
+    logger = logging.getLogger("odoo.fields")
+    logger.propagate = False
+    logger.setLevel(logging.DEBUG)
+    handler = bootstrap.ErrorLogHandler(emitter)
+    logger.addHandler(handler)
+    try:
+        a = Sample("test_a")
+        result.startTest(a)
+        logger.warning("Field %s: unknown parameter %r", "x.y", "tracking")
+        try:
+            raise ValueError("at warning")
+        except ValueError:
+            logger.warning("with traceback", exc_info=True)
+        result.stopTest(a)
+        lowered = logger.makeRecord(logger.name, logging.INFO, __file__, 1, "lowered", (), None)
+        lowered.levelname = "_WARNING"  # what odoo.tools.misc.lower_logging does while retrying
+        handler.emit(lowered)
+        logger.info("just info")
+        logger.error("an error")
+    finally:
+        logger.removeHandler(handler)
+
+    warns = [e for e in events() if e["event"] == "log_warning"]
+    assert [(e["message"], e["level"], e["test"]) for e in warns] == [
+        ("Field x.y: unknown parameter 'tracking'", "WARNING", A_ID), ("with traceback", "WARNING", A_ID)]
+    assert warns[0]["logger"] == "odoo.fields" and warns[0]["traceback"] is None
+    assert "ValueError: at warning" in warns[1]["traceback"]
+    assert [e["message"] for e in events() if e["event"] == "log_error"] == ["an error"]
