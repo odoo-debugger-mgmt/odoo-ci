@@ -54,7 +54,8 @@ def run_databases(stack, run_id):
 
 
 def outcomes(stack, run_id):
-    return {(r["klass"], r["method"]): r["status"] for r in stack.store.results(run_id) if r["klass"]}
+    return {(r["klass"], r["method"]): r["status"] for r in stack.store.results(run_id)
+            if r["klass"] and r["status"] != "warn"}
 
 
 def test_module_run_reports_every_outcome_and_cleans_up(stack):
@@ -68,7 +69,7 @@ def test_module_run_reports_every_outcome_and_cleans_up(stack):
     assert got[("TestFixtureOutcomes", "test_skip")] == "skip"
     assert got[("TestFixtureSetupError", "setUpClass")] == "error"
     assert got[("TestFixtureTwo", "test_two_pass")] == "pass"
-    log_ids = [r["test_id"] for r in stack.store.results(run["id"]) if r["test_id"].startswith("log:")]
+    log_ids = [r["test_id"] for r in stack.store.results(run["id"], ["error"]) if r["test_id"].startswith("log:")]
     assert log_ids == ["log:odoo.addons.odooci_fixture.tests.test_fixture"]
     assert run["tags_spec"] == "/odooci_fixture,/odooci_fixture_two"
     assert run["head_sha"] and run["base_sha"] and "odoo" in run["snapshot"]
@@ -155,7 +156,7 @@ def test_a_traceback_logged_at_info_fails_the_run_like_runbot(stack):
     run = start(stack, "tags", tags="odooci_logged_tb")
 
     results = stack.store.results(run["id"])
-    logged = [r for r in results if r["test_id"].startswith("log:")]
+    logged = [r for r in results if r["test_id"].startswith("log:") and r["status"] == "error"]
     assert run["status"] == "failed", run["error"]
     assert [(r["status"], r["message"], r["klass"]) for r in logged] == \
         [("error", "deliberate traceback logged with info", "TestFixtureLoggedTraceback")]
@@ -163,11 +164,14 @@ def test_a_traceback_logged_at_info_fails_the_run_like_runbot(stack):
     assert [r["status"] for r in results if r["method"] == "test_logs_tracebacks"
             and not r["test_id"].startswith("log:")] == ["pass"]
     assert stack.store.result(logged[0]["id"])["level"] == "INFO"
+    [warned] = [r for r in results if r["status"] == "warn" and r["klass"] == "TestFixtureLoggedTraceback"]
+    assert (warned["message"], warned["occurrences"]) == ("deliberate traceback logged with warning", 1)
+    assert "ValueError: deliberate warning traceback" in stack.store.result(warned["id"])["traceback"]
 
 
 def at_install_results(stack, run_id):
     return [r for r in stack.store.results(run_id)
-            if (r["klass"], r["method"]) == ("TestFixtureAtInstall", "test_at_install")]
+            if (r["klass"], r["method"]) == ("TestFixtureAtInstall", "test_at_install") and r["status"] != "warn"]
 
 
 def test_full_run_adds_an_at_install_part_and_workers_skip_at_install_tests(stack):
@@ -253,7 +257,7 @@ def test_a_module_heavier_than_its_share_is_split_and_runs_each_test_once(stack)
     assert second["workers"] == 2
     assert {r["worker"] for r in stack.store.results(second["id"]) if r["klass"]} == {0, 1}
     assert outcomes(stack, second["id"]) == outcomes(stack, first["id"])
-    ids = [r["test_id"] for r in stack.store.results(second["id"])]
+    ids = [r["test_id"] for r in stack.store.results(second["id"]) if r["status"] != "warn"]
     assert len(ids) == len(set(ids))
 
 
@@ -353,3 +357,20 @@ def test_fast_run_treats_own_additions_as_additive_and_runs_the_model_wide_check
     assert "odooci_fixture_two/partner_x.py: own method _x_label() in Partner" in additive
     assert "/base:TestModelDeprecations" in run["tags_spec"]
     assert not any(r.startswith("uses ") for rs in run["selection"]["reasons"].values() for r in rs)
+
+
+def test_warnings_are_reported_once_each_with_how_often_they_were_logged(stack):
+    run = start(stack, "module", modules=["odooci_fixture", "odooci_fixture_two"])
+
+    noisy = [r for r in stack.store.results(run["id"], ["warn"]) if "odooci_unknown" in r["message"]]
+    assert len(noisy) == 1, noisy
+    assert noisy[0]["test_id"] == "log:odoo.fields" and noisy[0]["level"] == "WARNING"
+    assert noisy[0]["occurrences"] >= run["workers"] == 2  # every worker loads the registry
+    assert run["log_warnings"] == {"unlabelled": len(stack.store.results(run["id"], ["warn"]))}
+
+
+def test_warnings_never_fail_a_run(stack):
+    run = start(stack, "tags", tags="/odooci_fixture_two")
+
+    assert run["status"] == "passed", run["error"]
+    assert any("odooci_unknown" in r["message"] for r in stack.store.results(run["id"], ["warn"]))

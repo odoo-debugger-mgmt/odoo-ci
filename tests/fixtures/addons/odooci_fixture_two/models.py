@@ -9,3 +9,6 @@ class ResPartnerIndustry(models.Model):
     _inherit = "res.partner.industry"
 
     odooci_late = fields.Char(required=True, default="late")
+
+    # an unknown field parameter: Odoo logs a WARNING at every registry load (runbot: yellow)
+    odooci_noisy = fields.Char(odooci_unknown=True)
