@@ -24,6 +24,9 @@ Inputs for phase 7 (CLI experience, spec "Delivery phases").
 - Traced impact map (spec §5 "traced map", Phase 6): selection by recorded execution instead of static rules.
 - `flaky` label and retry of failed tours on a fresh clone (Phase 5).
 - "Base branch red on current Odoo" label after a source update with no client change (Phase 5).
+- **at_install tests of every module `-m` names.** Module runs run the at_install tests of new/changed
+  modules only (as before the fresh-database change); running those of every named module would add a
+  fresh install to every module run. (2026-10-15)
 - Background baselines limited to idle time / configured hours (spec §9).
 - Rule (b) after classifying model changes (`docs/measurements/selection-classify.md`): XML views are now its largest trigger (aimshee: ~1000 of ~1700 classes; a form-view extension touches its model). Narrow a view change to the classes that open that model's form (`Form(`), not every class mentioning the model. (2026-10-08)
 - `base:TestReports` renders every generic QWeb report, client reports included, and is never selected: select it when a client report/template changes, or when a model with a client report changes (aimshee #6). (2026-10-08)
@@ -44,15 +47,6 @@ Inputs for phase 7 (CLI experience, spec "Delivery phases").
 
 ## From the runbot source (2026-10-13)
 Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at `1fc0440c`). psxrunbot's database-side settings (configs, known errors, `.odoorc`) are not in it. Paths below are in that repo.
-- **at_install tests run on an installed database (bug, next plan).** Outside full/baseline mode,
-  prepare passes at_install tags with `-u`/`-i` on a clone of the fully installed template, and tags
-  mode (tags, failed, basecheck) leaves out `-at_install`, so Odoo runs at_install tests while
-  loading an installed database. Columns of modules loaded later already exist there: `stock_reserve`
-  fails on `sale_stock`'s NOT NULL `res_config_settings.default_picking_policy` (psae-thg-ingredients
-  runs 37–41; the basechecks failed the same way, so the errors were labelled `baseline`). Runbot
-  runs at_install tests only while installing into a fresh database. Fix: prepare never runs tests;
-  a run that selects at_install tests adds a fresh `-i <their modules>` part beside the workers, and
-  tags mode splits at_install/post_install the same way. (2026-10-14)
 - **Attribute stray tracebacks to a test.** `stderr` results name no test. `bootstrap.py` could
   wrap `threading.excepthook` and `sys.unraisablehook` to emit them as `log_error` events with the
   running test (and stop printing them, so the `*.out` scan does not count them twice).

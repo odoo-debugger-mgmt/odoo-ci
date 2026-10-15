@@ -45,6 +45,9 @@ repo moved here (its script shebangs still name `~/Dev/odoo-ci`); `--extra dev` 
 - A branch is tested as separate builds: **at_install** (fresh DB, `-i <repo-root modules>
   --test-tags -post_install`) and **post_install** (installed DB, `--test-tags -at_install`).
   Without `-at_install`, Odoo 16–19 also run at_install tests on an existing DB.
+  odoo-ci never does that: prepare installs/updates without tests, workers always pass
+  `-at_install`, and at_install tests run in a fresh-database part (`runner.at_install_plan`).
+  On an installed DB, columns of modules loaded later break their INSERTs (NOT NULL).
 - Per-version excluded tests (`DEFAULT_EXCLUDE_TESTS` in config.py; three for 18.0).
 - Client **submodules are not mounted** (addons path = repo + odoo + enterprise).
 - Runbot's image has `websocket-client`, `phonenumbers`, `pdfminer.six`; without

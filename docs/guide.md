@@ -7,8 +7,10 @@ run clones it and runs the tests in parallel workers. By default it runs only th
 can affect, and it tells you which failures are yours and which already fail on the base branch.
 
 It behaves like runbot where it matters: runbot's known-broken tests are excluded per version
-(`exclude_tests` in the config; built in for 18.0); full runs add an at_install part on a fresh
-database, like runbot's at_install build; client submodules (e.g. `psae-internal`) are **not** on
+(`exclude_tests` in the config; built in for 18.0); at_install tests always run while their
+modules are installed into a fresh database, like runbot's at_install build (a full run installs
+every client module there; other runs install only the modules whose at_install tests they run,
+so `--full` is the exact check); client submodules (e.g. `psae-internal`) are **not** on
 the addons path, because runbot does not mount them (`submodules = true` in `.odoo-ci.toml` if
 yours does; submodules are found up to three levels below the repo root, e.g. `odoo-ps/psae-internal`). A background daemon runs everything; it starts on first use, fetches the configured
 Odoo sources once a day, and runs from exported snapshots of the tracked branches, never from your
