@@ -3,6 +3,7 @@ nothing here prints. Works without the daemon: reads the config, asks PostgreSQL
 venvs directly."""
 from __future__ import annotations
 
+import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -12,8 +13,10 @@ from .client import DaemonClient
 from .config import Config, PostgresConfig, VersionConfig, load_config
 from .errors import OdooCiError
 from .gitutil import rev_parse, show_file, submodules
+from .manifest import scan_addons
 from .project import resolve_project
 from .scope import client_modules
+from .uncommitted import find_uncommitted
 from .venvcheck import (RUNBOT_IMAGE_PACKAGES, Gap, VenvProbeError, compare, compare_all, describe,
                         extra_requirements, parse_requirements)
 from .venvcheck import probe as venv_probe
@@ -190,7 +193,29 @@ def _repo_checks(path: Path, cfg: Config) -> list[Check]:
         else:
             checks.append(Check("submodules", OK, f"not initialized: {', '.join(empty)} (not needed: "
                                                   "runbot does not mount client submodules)"))
+    checks.append(_uncommitted_check(project.root, roots))
     return [*checks, *_requirements_check(project.root / "requirements.txt", cfg.versions.get(project.version))]
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _uncommitted_check(root: Path, roots: list[str]) -> Check:
+    """Files in the module folders that are not committed: runbot tests the pushed commit."""
+    found = find_uncommitted(root, roots, scan_addons([root]))
+    needed = [f for f in found if f.effect != "other"]
+    if not found:
+        return Check("client files", OK, "every file in the module folders is committed")
+    if not needed:
+        return Check("client files", OK, f"{_plural(len(found), 'uncommitted path')} runbot will not see, "
+                                         f"none needed (e.g. {found[0].path})")
+    what = "break its install" if any(f.effect == "install" for f in needed) else "change its tests"
+    shown = ", ".join(f.path for f in needed[:5]) + (", …" if len(needed) > 5 else "")
+    force = " -f" if any(f.ignored for f in needed) else ""
+    return Check("client files", WARN,
+                 f"runbot will not see {_plural(len(needed), 'uncommitted path')} that {what}: {shown}",
+                 f"git -C {root} add{force} -- {' '.join(shlex.quote(f.path) for f in needed)}")
 
 
 def _requirements_check(path: Path, vc: VersionConfig | None) -> list[Check]:

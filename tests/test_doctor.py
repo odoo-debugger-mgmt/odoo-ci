@@ -10,7 +10,7 @@ from odoo_ci import doctor
 from odoo_ci.config import SourceRepo, VersionConfig
 from odoo_ci.venvcheck import RUNBOT_IMAGE_PACKAGES
 from odoo_ci.worker import install_command
-from tests.helpers import add_origin, make_config, make_repo, manifest
+from tests.helpers import add_origin, commit_all, make_config, make_repo, manifest, write_files
 
 # runbot's test packages without websocket-client: the venv check warns about that one
 SOME_EXTRAS = {"phonenumbers": "8", "pdfminer.six": "1"}
@@ -239,3 +239,21 @@ def test_repo_requirements_are_checked_against_the_versions_venv(tmp_path):
     plain = make_repo(tmp_path / "psae-plain", files, branch="18.0-x")
     add_origin(plain, tmp_path / "p.git", ["staging"])
     assert "requirements" not in {c.name for c in doctor.check_repo(plain, cfg)}
+
+
+def test_client_files_check_names_what_runbot_needs(tmp_path):
+    repo = make_repo(tmp_path / "psae-acme", {"m/__manifest__.py": manifest(), "m/__init__.py": "from . import models\n",
+                                              "m/models/__init__.py": "from . import a\n", "m/models/a.py": ""},
+                     branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    write_files(repo, {"m/models/__init__.py": "from . import a, b\n", "m/models/b.py": ""})
+
+    check = next(c for c in doctor.check_repo(repo, cfg) if c.name == "client files")
+    assert check.status == doctor.WARN and "m/models/b.py" in check.detail
+    assert check.fix.startswith(f"git -C {repo} add -- ")
+
+    commit_all(repo, "add b")
+    check = next(c for c in doctor.check_repo(repo, cfg) if c.name == "client files")
+    assert (check.status, check.detail) == (doctor.OK, "every file in the module folders is committed")

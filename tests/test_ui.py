@@ -1,5 +1,7 @@
 import io
 
+import pytest
+
 from odoo_ci import ui
 
 NOW = 1_790_000_400.0
@@ -504,3 +506,28 @@ def test_an_info_traceback_detail_in_a_red_run_does_not_say_yellow():
     assert "there it shows only as yellow" not in " ".join(
         squash(render(ui.render_failure, r, root="/repo", yellow=ui.runbot_yellow([FAIL_NEW, r]))))
     assert ui.runbot_yellow([r]) and not ui.runbot_yellow([FAIL_NEW, r])
+
+
+HEADER = "run 42 · fast · psae-acme 18.0 · base @ 1a2b3c4"
+
+
+@pytest.mark.parametrize("extra, expected", [
+    ({"upstream": {"ref": "origin/x", "ahead": 2, "behind": 0}},
+     f"{HEADER} · with uncommitted changes · 2 commits not pushed (origin/x)"),
+    ({"dirty": 0, "upstream": {"ref": None, "ahead": None, "behind": None}}, f"{HEADER} · branch not pushed"),
+    ({"dirty": 0, "upstream": {"ref": "origin/x", "ahead": 1, "behind": 3}},
+     f"{HEADER} · 1 commit not pushed, 3 behind (origin/x)"),
+    ({"dirty": 0, "upstream": {"ref": "origin/x", "ahead": 0, "behind": 2}}, f"{HEADER} · 2 behind origin/x"),
+    ({"dirty": 0, "upstream": {"ref": "origin/x", "ahead": 0, "behind": 0}}, HEADER),
+    ({"committed": True}, f"{HEADER} · committed files only (uncommitted changes not tested)"),
+    ({"committed": True, "dirty": 0}, f"{HEADER} · committed files only"),
+])
+def test_run_header_says_how_far_the_branch_is_from_its_upstream(extra, expected):
+    assert ui.run_header(run(**extra)) == expected
+
+
+def test_summary_base_line_uses_the_same_text():
+    lines = squash(render(ui.render_run, run(dirty=0, committed=True,
+                                             upstream={"ref": "origin/x", "ahead": 2, "behind": 0}),
+                          [], now=NOW))
+    assert "base @ 1a2b3c4 · committed files only · 2 commits not pushed (origin/x)" in lines

@@ -166,12 +166,37 @@ def progress_text(run: dict, *, hint: str | None = None) -> str:
     return run["status"]
 
 
+def push_text(upstream: dict | None) -> str:
+    """How far HEAD is from the branch runbot builds: `2 commits not pushed (origin/x)`."""
+    if upstream is None:
+        return ""
+    ref, ahead, behind = upstream.get("ref"), upstream.get("ahead") or 0, upstream.get("behind") or 0
+    if ref is None:
+        return "branch not pushed"
+    if ahead and behind:
+        return f"{plural(ahead, 'commit')} not pushed, {behind} behind ({ref})"
+    if ahead:
+        return f"{plural(ahead, 'commit')} not pushed ({ref})"
+    if behind:
+        return f"{behind} behind {ref}"
+    return ""
+
+
+def tree_text(run: dict) -> str:
+    """What the run tested against what runbot will: committed only, uncommitted changes, push state."""
+    if run.get("committed"):
+        tested = "committed files only" + (" (uncommitted changes not tested)" if run.get("dirty") else "")
+    else:
+        tested = "with uncommitted changes" if run.get("dirty") else ""
+    return f" {DOT} ".join(p for p in (tested, push_text(run.get("upstream"))) if p)
+
+
 def base_text(run: dict) -> str:
     """`base @ 1a2b3c4 · with uncommitted changes`; empty until the run has resolved its base."""
     if not run.get("base_sha"):
         return ""
-    dirty = f" {DOT} with uncommitted changes" if run.get("dirty") else ""
-    return f"base @ {short(run['base_sha'])}{dirty}"
+    tail = tree_text(run)
+    return f"base @ {short(run['base_sha'])}" + (f" {DOT} {tail}" if tail else "")
 
 
 def run_header(run: dict) -> str:
@@ -324,8 +349,9 @@ def render_run(con: Console, run: dict, failures: list[dict], *, now: float, new
                             "".join(f" {DOT} {part}" for part in tail if part)))
     if run.get("base_sha"):
         on_base = run["mode"] in ON_BASE
+        tail = "" if on_base else tree_text(run)
         con.print(f"  {'the base branch' if on_base else 'base'} @ {short(run['base_sha'])}"
-                  + (f" {DOT} with uncommitted changes" if run.get("dirty") and not on_base else ""))
+                  + (f" {DOT} {tail}" if tail else ""))
     counts = run.get("counts") or {}
     if status in ("queued", "running"):
         con.print(f"  {progress_text(run)}")
