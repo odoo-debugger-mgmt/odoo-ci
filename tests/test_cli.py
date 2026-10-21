@@ -68,7 +68,7 @@ def test_run_defaults_to_fast_mode_and_returns_the_run_id(fake, tmp_path):
     assert json.loads(result.stdout) == {"run_id": 7}
     _, _, kwargs = fake.calls[0]
     assert kwargs["json"] == {"repo": str(tmp_path.resolve()), "mode": "fast", "modules": [],
-                              "tags": None, "from_run": None}
+                              "tags": None, "from_run": None, "committed": False}
     assert runner.invoke(cli.app, ["run", "--fast", "--full"]).exit_code == 2  # still one mode only
 
 
@@ -267,6 +267,20 @@ def test_run_failed_takes_the_latest_run_of_the_working_tree_not_a_base_branch_r
     result = runner.invoke(cli.app, ["run", "--failed", "--repo", str(tmp_path), "--json"])
     assert result.exit_code == 0, result.output
     assert fake.calls[-1][2]["json"]["from_run"] == 7
+
+
+def test_run_committed_sends_the_flag(fake, tmp_path):
+    result = runner.invoke(cli.app, ["run", "--committed", "--repo", str(tmp_path), "--json"])
+    assert result.exit_code == 0, result.output
+    assert fake.calls[-1][2]["json"]["committed"] is True
+
+
+def test_run_failed_keeps_the_source_runs_committed_flag(fake, tmp_path):
+    fake.responses[("GET", "/runs")] = {"runs": [
+        {"id": 7, "status": "failed", "mode": "fast", "args": {"committed": True}}]}
+    result = runner.invoke(cli.app, ["run", "--failed", "--repo", str(tmp_path), "--json"])
+    assert result.exit_code == 0, result.output
+    assert fake.calls[-1][2]["json"]["committed"] is True
 
 
 def test_explain_lists_changes_that_select_nothing(monkeypatch):

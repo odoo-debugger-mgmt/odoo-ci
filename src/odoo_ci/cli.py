@@ -201,6 +201,8 @@ def run(
     module: Optional[list[str]] = typer.Option(None, "--module", "-m", help="Tests of this module (repeatable)."),
     tags: Optional[str] = typer.Option(None, "--tags", help="Raw Odoo --test-tags spec."),
     failed: bool = typer.Option(False, "--failed", help="Rerun the failures of this repo's latest finished run."),
+    committed: bool = typer.Option(False, "--committed", help="Test the last commit (HEAD) as runbot "
+                                   "will, ignoring uncommitted and untracked files."),
     repo: Path = typer.Option(Path("."), "--repo", help="Any path inside the client repo."),
     wait: bool = typer.Option(False, "--wait", help="Block until the run finishes."),
     detach: bool = typer.Option(False, "--detach", help="Return at once instead of following the run."),
@@ -215,13 +217,14 @@ def run(
     mode = chosen[0] if chosen else "fast"
     client = _get_client()
     body = {"repo": str(repo.resolve()), "mode": mode, "modules": module or [], "tags": tags,
-            "from_run": None}
+            "from_run": None, "committed": committed}
     if mode == "failed":
         runs = _call(client, "GET", "/runs", params={"repo": body["repo"], "limit": 50})["runs"]
         finished = [r for r in runs if r["status"] in FINISHED and r.get("mode") not in ON_BASE_MODES]
         if not finished:
             _fail("no finished run to take failures from", hint="start one with `odoo-ci run`")
         body["from_run"] = finished[0]["id"]
+        body["committed"] = committed or bool((finished[0].get("args") or {}).get("committed"))
     run_id = _call(client, "POST", "/runs", json=body)["run_id"]
     if wait:
         _wait_and_report(client, run_id, timeout, as_json)

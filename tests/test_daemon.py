@@ -97,6 +97,7 @@ def test_run_is_executed_and_results_are_served(api):
     ({"mode": "module"}, "needs at least one module"),
     ({"mode": "tags"}, "needs tags"),
     ({"mode": "failed", "from_run": 999}, "existing from_run"),
+    ({"mode": "baseline", "committed": True}, "--committed does not apply"),
 ])
 def test_bad_requests_are_400_with_a_reason(api, body, reason):
     response = create(api, **body)
@@ -115,6 +116,14 @@ def test_rerun_failed_queues_a_failed_mode_run(api):
     second = api.http.post(f"/runs/{first}/rerun-failed").json()["run_id"]
     run = api.http.get(f"/runs/{second}").json()
     assert run["mode"] == "failed" and run["args"]["from_run"] == first
+
+
+def test_committed_flag_is_kept_and_inherited_by_rerun_failed(api):
+    first = create(api, committed=True).json()["run_id"]
+    wait_for(api, first, {"failed"})
+    assert api.http.get(f"/runs/{first}").json()["args"]["committed"] is True
+    second = api.http.post(f"/runs/{first}/rerun-failed").json()["run_id"]
+    assert api.http.get(f"/runs/{second}").json()["args"]["committed"] is True
 
 
 def test_cancel_running_and_queued_runs(api):

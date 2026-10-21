@@ -1,5 +1,5 @@
 from odoo_ci.changes import analyse_changes
-from odoo_ci.gitutil import changed_paths
+from odoo_ci.gitutil import changed_paths, export_tree
 from odoo_ci.index import ModelDecl, ModuleIndex, model_members
 from odoo_ci.manifest import scan_addons
 from odoo_ci.testspec import changed_modules, module_for_path
@@ -353,3 +353,18 @@ def test_an_own_helper_called_from_a_qweb_template_touches(tmp_path):
     changes = classify(repo, base)
     assert changes.touched == {"sale.order": [("psae_x/models/sale.py: _x_amount() used by other client code, "
                                                "in SaleOrder")]}
+
+
+def test_analyse_changes_of_a_commit_read_the_export_not_the_working_tree(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "return True", "return False")
+    head = commit_all(repo, "change action_x")
+    edit(repo, "psae_x/models/sale.py", "    flag = fields.Boolean()",
+         "    flag = fields.Boolean()\n    ref_y = fields.Char(required=True)")  # not committed
+    export = tmp_path / "exp"
+    export_tree(repo, head, export)
+    changes = analyse_changes(repo, base, changed_paths(repo, base, head=head), scan_addons([export]), KNOWN,
+                              tree=export, head=head)
+    assert changes.modules == ["psae_x"]
+    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: class SaleOrder"]}
+    assert changes.blast == {}

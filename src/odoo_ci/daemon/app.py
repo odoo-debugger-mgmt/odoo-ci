@@ -17,7 +17,7 @@ from ..config import Config
 from ..errors import OdooCiError
 from ..gitutil import merge_base, repo_root
 from ..project import resolve_project
-from ..runner import MODES, screenshots_for
+from ..runner import MODES, ON_BASE_MODES, screenshots_for
 from ..store import Store
 
 
@@ -27,6 +27,7 @@ class RunCreate(BaseModel):
     modules: list[str] = []
     tags: str | None = None
     from_run: int | None = None
+    committed: bool = False
 
 
 def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
@@ -61,6 +62,8 @@ def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
         if body.mode in ("failed", "basecheck") and (body.from_run is None
                                                      or store.get_run(body.from_run) is None):
             raise HTTPException(400, f"mode '{body.mode}' needs an existing from_run")
+        if body.committed and body.mode in ON_BASE_MODES:
+            raise HTTPException(400, "--committed does not apply to base-branch runs")
         project = resolve_project(Path(body.repo), cfg)
         project_id = store.upsert_project(project.root, project.name, project.version)
         args = body.model_dump()
@@ -101,7 +104,7 @@ def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
     def rerun_failed(run_id: int):
         run = run_or_404(run_id)
         args = {"repo": run["project_root"], "mode": "failed", "modules": [], "tags": None,
-                "from_run": run_id}
+                "from_run": run_id, "committed": bool(run["args"].get("committed"))}
         new_id = store.create_run(run["project_id"], "failed", args)
         executor.wake()
         return {"run_id": new_id}

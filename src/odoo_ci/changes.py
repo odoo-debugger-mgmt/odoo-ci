@@ -51,23 +51,27 @@ class ModelContext:
 
 
 def analyse_changes(repo: Path, base_sha: str, paths: list[str], index: dict[str, ModuleInfo],
-                    known_models: set[str], members: Members | None = None) -> ChangeSet:
+                    known_models: set[str], members: Members | None = None, *,
+                    tree: Path | None = None, head: str | None = None) -> ChangeSet:
+    """`tree`: where the new files and the indexed client modules are (default: the checkout
+    `repo`); `head`: the commit they come from (default: the working tree)."""
+    tree = repo if tree is None else tree
     changes = ChangeSet()
-    ctx = ModelContext(members, _client_references(repo, index)) if members is not None else None
+    ctx = ModelContext(members, _client_references(tree, index)) if members is not None else None
     modules: set[str] = set()
     by_flat: dict[str, list[str]] = {}
     for model in known_models:
         by_flat.setdefault(model.replace(".", "_"), []).append(model)
     for path in paths:
-        module = module_for_path(path, repo, index)
+        module = module_for_path(path, tree, index)
         if module is None:
-            modules.update(changed_modules([path], repo, index))  # a moved submodule pointer
+            modules.update(changed_modules([path], tree, index))  # a moved submodule pointer
             continue
         modules.add(module)
-        inner = (repo / path).relative_to(index[module].path).parts
+        inner = (tree / path).relative_to(index[module].path).parts
         name = inner[-1] if inner else ""
         old = git(repo, "show", f"{base_sha}:{path}", check=False) or None
-        new = (repo / path).read_text(errors="replace") if (repo / path).is_file() else None
+        new = (tree / path).read_text(errors="replace") if (tree / path).is_file() else None
         try:
             if inner and inner[0] == "static":
                 if PurePosixPath(name).suffix in ASSET_SUFFIXES:
@@ -78,7 +82,7 @@ def analyse_changes(repo: Path, base_sha: str, paths: list[str], index: dict[str
             elif name == "__manifest__.py":
                 _manifest(changes, path, old, new)
             elif name.endswith(".py") and not NOT_MODEL_CODE & set(inner[:-1]):
-                _python(changes, repo, base_sha, path, old, new, module, ctx)
+                _python(changes, repo, base_sha, path, old, new, module, ctx, head=head)
             elif name == "ir.model.access.csv":
                 _access(changes, path, old, new, by_flat)
             elif name.endswith(".xml"):
@@ -100,14 +104,15 @@ def _overlaps(node: ast.AST, lines: set[int]) -> bool:
 
 
 def _changed_lines(repo: Path, base_sha: str, path: str, old: str | None,
-                   new: str | None) -> tuple[set[int], set[int]]:
+                   new: str | None, head: str | None = None) -> tuple[set[int], set[int]]:
     if old is None:
         return set(), set(range(1, len((new or "").splitlines()) + 1))
     if new is None:
         return set(range(1, len(old.splitlines()) + 1)), set()
     old_lines: set[int] = set()
     new_lines: set[int] = set()
-    for m in HUNK.finditer(git(repo, "diff", "--no-ext-diff", "--no-color", "-U0", base_sha, "--", path, check=False)):
+    revs = (base_sha, head) if head else (base_sha,)
+    for m in HUNK.finditer(git(repo, "diff", "--no-ext-diff", "--no-color", "-U0", *revs, "--", path, check=False)):
         a, b, c, d = int(m[1]), int(m[2] or 1), int(m[3]), int(m[4] or 1)
         old_lines.update(range(a, a + b))
         new_lines.update(range(c, c + d))
@@ -291,8 +296,9 @@ def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
 
 
 def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str | None,
-            new: str | None, module: str | None = None, ctx: ModelContext | None = None) -> None:
-    old_lines, new_lines = _changed_lines(repo, base_sha, path, old, new)
+            new: str | None, module: str | None = None, ctx: ModelContext | None = None, *,
+            head: str | None = None) -> None:
+    old_lines, new_lines = _changed_lines(repo, base_sha, path, old, new, head)
     trees: dict[str, ast.Module | None] = {}
     for text, lines, side in ((old, old_lines, "before"), (new, new_lines, "after")):
         trees[side] = None

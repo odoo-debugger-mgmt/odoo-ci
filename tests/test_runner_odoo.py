@@ -396,3 +396,30 @@ def test_a_run_names_the_files_runbot_will_not_see(stack):
                                          "why": "imported by odooci_fixture_two/__init__.py"}]
     assert [w for w in run["warnings"] if w.startswith("runbot will not see 1 path that is not committed")]
     assert run["upstream"] == {"ref": None, "ahead": None, "behind": None}  # only staging is pushed
+
+
+def committed_tree(stack, run_id):
+    return stack.runner.cfg.data_dir / "runs" / str(run_id) / "committed"
+
+
+def test_committed_run_tests_head_not_the_working_tree(stack):
+    test_file = stack.repo / "odooci_fixture" / "tests" / "test_fixture.py"
+    extra = stack.repo / "odooci_fixture" / "extra.txt"
+    original = test_file.read_text()
+    test_file.write_text(original.replace('self.assertEqual(1, 2, "deliberate failure")', "pass"))
+    extra.write_text("not committed\n")
+    try:
+        run = start(stack, "module", modules=["odooci_fixture"], committed=True)
+    finally:
+        test_file.write_text(original)
+        extra.unlink()
+
+    assert outcomes(stack, run["id"])[("TestFixtureOutcomes", "test_fail")] == "fail"  # HEAD still fails
+    assert run["committed"] is True and run["uncommitted_files"] == []
+    assert not committed_tree(stack, run["id"]).exists()
+
+
+def test_committed_export_is_removed_even_when_the_run_errors(stack):
+    run = start(stack, "module", modules=["not_a_module"], committed=True)
+    assert run["status"] == "error"
+    assert not committed_tree(stack, run["id"]).exists()

@@ -14,7 +14,8 @@ from .changes import analyse_changes
 from .config import Config
 from .errors import OdooCiError, RunCancelled, RunError, ScopeError
 from .fingerprint import last_line, result_fingerprint
-from .gitutil import changed_paths, content_key, is_dirty, merge_base, rev_parse, upstream_status
+from .gitutil import (changed_paths, content_key, export_tree, is_dirty, merge_base, rev_parse,
+                      upstream_status)
 from .index import ModuleIndex, index_cache_dir, load_index, model_members, orm_members
 from .manifest import ModuleInfo, scan_addons
 from .odoo_cmd import OdooEnv, build_odoo_env, odoo_args
@@ -37,6 +38,7 @@ _logger = logging.getLogger(__name__)
 
 MODES = ("fast", "full", "changed", "module", "tags", "failed", "baseline", "basecheck")
 ON_BASE_MODES = ("baseline", "basecheck")   # test the base-branch export, not the working tree
+COMMITTED_TREE = "committed"  # in the run's directory: the HEAD export of a --committed run
 FULL_MODES = ("full", "baseline")           # all modules + the at_install part
 EXACT_MODES = ("tags", "failed", "basecheck")  # exact specs: never filter out at_install tests
 LOGGER_MODULE = re.compile(r"^odoo\.addons\.(\w+)")
@@ -209,6 +211,7 @@ class Runner:
                     self.pg.drop(db)
                 except Exception:
                     _logger.exception("could not drop %s", db)
+            shutil.rmtree(self.cfg.data_dir / "runs" / str(run_id) / COMMITTED_TREE, ignore_errors=True)
 
     @staticmethod
     def _check(cancel: threading.Event) -> None:
@@ -223,7 +226,9 @@ class Runner:
         root, settings = project.root, project.settings
         base = merge_base(root, "HEAD", project.base_ref)
         on_base = mode in ON_BASE_MODES
-        self.store.update_run(run_id, head_sha=base if on_base else rev_parse(root, "HEAD"), base_sha=base,
+        committed = bool(args.get("committed")) and not on_base  # test the HEAD export, as runbot
+        head = rev_parse(root, "HEAD")
+        self.store.update_run(run_id, head_sha=base if on_base else head, base_sha=base,
                               dirty=0 if on_base else int(is_dirty(root)),
                               upstream=None if on_base else upstream_status(root), phase="sources")
         snapshot = self.sources.current(project.version)
@@ -234,11 +239,16 @@ class Runner:
         self._check(cancel)
 
         tree = base_tree if on_base else root
+        if committed:
+            tree = rdir / COMMITTED_TREE
+            shutil.rmtree(tree, ignore_errors=True)
+            for warning in export_tree(root, head, tree):
+                self.store.add_warning(run_id, warning)
         exclude = self.cfg.versions[project.version].exclude_tests
         env = build_odoo_env(self.cfg, project, snapshot, tree)
         index = scan_addons(env.scan_dirs())
         roots = client_modules(tree, settings.modules, settings.exclude_modules)
-        if not on_base:
+        if not on_base and not committed:
             self._report_uncommitted(run_id, root, roots, index)
         if not settings.submodules:
             found = submodule_only_deps(roots, tree, index)
@@ -262,7 +272,8 @@ class Runner:
         self._check(cancel)
 
         scope = compute_scope(roots, index)
-        changed = [] if on_base else changed_modules(changed_paths(root, base), root, index)
+        diff_head = head if committed else None
+        changed = [] if on_base else changed_modules(changed_paths(root, base, head=diff_head), tree, index)
         installed = set(template.installed)
         may_install = scope_added(scope, base_scope, installed)  # with auto_install modules Odoo may skip
         to_install = modules_to_install(roots, index, installed)
@@ -270,7 +281,8 @@ class Runner:
         available = installed | set(may_install) | set(to_install)
 
         if mode == "fast":
-            specs = self._select(run_id, project, snapshot, root, base, scope, roots, index, available,
+            specs = self._select(run_id, project, snapshot, root, tree, diff_head, base, scope, roots, index,
+                                 available,
                                  base_scope)
         else:
             specs = self._specs(run_id, mode, args, available=available, roots=roots,
@@ -359,7 +371,8 @@ class Runner:
             return specs
         raise RunError(f"unknown mode {mode!r}")
 
-    def _select(self, run_id: int, project: Project, snapshot: Snapshot, tree: Path, base: str,
+    def _select(self, run_id: int, project: Project, snapshot: Snapshot, repo: Path, tree: Path,
+                head: str | None, base: str,
                 scope: list[str], roots: list[str], index: dict[str, ModuleInfo],
                 available: set[str], base_scope: list[str]) -> list[str]:
         """Fast mode: the tests the change can affect (spec §5), each with its reasons."""
@@ -368,7 +381,8 @@ class Runner:
                            cacheable=lambda info: not info.path.is_relative_to(tree))
         known = {model for entry in tests.values() for model in entry.models}
         members = model_members(tests, orm_members(snapshot.odoo_src))
-        changes = analyse_changes(tree, base, changed_paths(tree, base), index, known, members=members)
+        changes = analyse_changes(repo, base, changed_paths(repo, base, head=head), index, known,
+                                  members=members, tree=tree, head=head)
         selection = select_tests(changes, tests, scope, roots, index, project.version,
                                  base_scope=base_scope)
         self.store.update_run(run_id, selection=selection.to_json())
