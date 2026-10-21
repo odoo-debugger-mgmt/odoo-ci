@@ -6,6 +6,9 @@ from odoo_ci.gitutil import (
     merge_base,
     rev_parse,
     show_file,
+    tracked_dirs,
+    untracked_files,
+    upstream_status,
 )
 from tests.helpers import add_origin, commit_all, git, make_repo, manifest, write_files
 
@@ -81,3 +84,82 @@ def test_show_file_reads_a_file_at_a_ref(tmp_path):
     assert show_file(repo, "HEAD", "requirements.txt") == "\npolib==1.1.1\n"
     assert show_file(repo, "HEAD", "missing.txt") is None
     assert show_file(repo, "origin/nowhere", "requirements.txt") is None
+
+
+def test_changed_paths_between_commits_ignore_the_working_tree(tmp_path):
+    repo = make_repo(tmp_path / "r", {"m/__manifest__.py": manifest(), "m/a.py": "1", "m/b.py": "1"})
+    base = rev_parse(repo, "HEAD")
+    write_files(repo, {"m/a.py": "2"})
+    head = commit_all(repo, "change a")
+    write_files(repo, {"m/b.py": "2", "m/c.py": "3"})
+    assert changed_paths(repo, base, head=head) == ["m/a.py"]
+
+
+def test_untracked_files_splits_untracked_and_ignored(tmp_path):
+    repo = make_repo(tmp_path / "r", {".gitignore": "*.csv\n", "m/__manifest__.py": manifest(),
+                                      "n/__manifest__.py": manifest()})
+    write_files(repo, {"m/x.txt": "", "n/y.txt": "", "docs/z.md": "", "m/d.csv": ""})
+    assert untracked_files(repo, ["m/", "n/"]) == (["m/x.txt", "n/y.txt"], ["m/d.csv"])
+    assert untracked_files(repo, []) == ([], [])
+
+
+def test_untracked_files_lists_odd_names_verbatim(tmp_path):
+    repo = make_repo(tmp_path / "r", {"m/__manifest__.py": manifest()})
+    names = ["m/a b.xml", "m/é.txt", 'm/q"uote.txt']
+    write_files(repo, {name: "" for name in names})
+    assert untracked_files(repo, ["m/"]) == (sorted(names), [])
+
+
+def _pushed(tmp_path, branch="main"):
+    repo = make_repo(tmp_path / "r", {"m/__manifest__.py": manifest()}, branch=branch)
+    add_origin(repo, tmp_path / "origin.git", [branch])
+    return repo
+
+
+def test_upstream_counts_commits_ahead_and_behind(tmp_path):
+    repo = _pushed(tmp_path)
+    git(repo, "branch", "-q", "--set-upstream-to=origin/main")
+    commit_all(repo, "one")
+    commit_all(repo, "two")
+    assert upstream_status(repo) == {"ref": "origin/main", "ahead": 2, "behind": 0}
+
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+    git(other, "config", "user.email", "t@example.com")
+    git(other, "config", "user.name", "t")
+    commit_all(other, "theirs")
+    git(other, "push", "-q", "origin", "HEAD:main")
+    git(repo, "fetch", "-q", "origin")
+    assert upstream_status(repo) == {"ref": "origin/main", "ahead": 2, "behind": 1}
+
+
+def test_upstream_falls_back_to_origin_branch_without_tracking_config(tmp_path):
+    repo = _pushed(tmp_path)
+    assert upstream_status(repo) == {"ref": "origin/main", "ahead": 0, "behind": 0}
+
+
+def test_upstream_of_a_branch_never_pushed(tmp_path):
+    repo = make_repo(tmp_path / "r", {"m/__manifest__.py": manifest()})
+    assert upstream_status(repo) == {"ref": None, "ahead": None, "behind": None}
+
+
+def test_upstream_whose_remote_branch_is_gone_falls_back(tmp_path):
+    repo = _pushed(tmp_path, branch="feature")
+    git(repo, "branch", "-q", "--set-upstream-to=origin/feature")
+    git(repo, "update-ref", "-d", "refs/remotes/origin/feature")
+    assert upstream_status(repo) == {"ref": None, "ahead": None, "behind": None}
+
+
+def test_upstream_is_none_on_a_detached_head(tmp_path):
+    repo = _pushed(tmp_path)
+    git(repo, "checkout", "-q", "--detach")
+    assert upstream_status(repo) is None
+
+
+def test_tracked_dirs_lists_folders_and_submodules(tmp_path):
+    sub = make_repo(tmp_path / "sub", {"inner/__manifest__.py": manifest()})
+    repo = make_repo(tmp_path / "r", {"a/b/c.py": ""})
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "vendor/internal")
+    commit_all(repo, "add submodule")
+    write_files(repo, {"junk/x.py": ""})
+    assert tracked_dirs(repo) == (frozenset({"a", "a/b", "vendor"}), frozenset({"vendor/internal"}))

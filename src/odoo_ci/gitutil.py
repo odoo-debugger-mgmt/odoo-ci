@@ -53,15 +53,66 @@ def is_dirty(repo: Path) -> bool:
     return bool(git(repo, "status", "--porcelain"))
 
 
-def changed_paths(repo: Path, base_sha: str) -> list[str]:
-    """Paths differing between `base_sha` and the working tree, untracked files included.
+def changed_paths(repo: Path, base_sha: str, head: str | None = None) -> list[str]:
+    """Paths differing between `base_sha` and the working tree, untracked files included;
+    with `head`, between `base_sha` and that commit (the working tree plays no part).
 
     Bytecode is ignored: running Odoo from the working tree writes __pycache__ into it.
     """
-    tracked = git(repo, "diff", "--name-only", "--no-renames", base_sha).splitlines()  # a move changes both sides
-    untracked = git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
+    if head is not None:
+        tracked = git(repo, "diff", "--name-only", "--no-renames", base_sha, head).splitlines()
+        untracked = []
+    else:
+        tracked = git(repo, "diff", "--name-only", "--no-renames", base_sha).splitlines()  # a move changes both sides
+        untracked = git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
     return sorted({p for p in tracked + untracked
                    if p and "__pycache__" not in p.split("/") and not p.endswith(".pyc")})
+
+
+def _nul_split(out: str) -> list[str]:
+    return [p for p in out.split("\0") if p]
+
+
+def untracked_files(repo: Path, pathspecs: list[str]) -> tuple[list[str], list[str]]:
+    """(untracked, ignored) files under `pathspecs`, relative to the repo root, sorted."""
+    if not pathspecs:  # no pathspec would mean the whole repo
+        return [], []
+    untracked = git(repo, "ls-files", "-z", "--others", "--exclude-standard", "--", *pathspecs)
+    ignored = git(repo, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *pathspecs)
+    return sorted(_nul_split(untracked)), sorted(_nul_split(ignored))
+
+
+def upstream_status(repo: Path) -> dict | None:
+    """How far HEAD is from the branch runbot builds, from local refs only (no fetch).
+
+    None on a detached HEAD; `ref` None when the branch has no upstream and no `origin/<branch>`.
+    """
+    branch = current_branch(repo)
+    if branch is None:
+        return None
+    ref = git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False) or None
+    if ref is not None and rev_parse(repo, ref) is None:
+        ref = None
+    if ref is None and rev_parse(repo, f"refs/remotes/origin/{branch}") is not None:
+        ref = f"origin/{branch}"
+    counts = git(repo, "rev-list", "--left-right", "--count", f"{ref}...HEAD", check=False).split() if ref else []
+    if len(counts) != 2:
+        return {"ref": None, "ahead": None, "behind": None}
+    behind, ahead = (int(n) for n in counts)
+    return {"ref": ref, "ahead": ahead, "behind": behind}
+
+
+def tracked_dirs(repo: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """(folders holding tracked entries, submodule paths) of the index, relative POSIX paths."""
+    dirs: set[str] = set()
+    gitlinks: set[str] = set()
+    for entry in _nul_split(git(repo, "ls-files", "-z", "--stage")):
+        meta, path = entry.split("\t", 1)
+        if meta.split()[0] == "160000":
+            gitlinks.add(path)
+        parts = path.split("/")
+        dirs.update("/".join(parts[:i]) for i in range(1, len(parts)))
+    return frozenset(dirs), frozenset(gitlinks)
 
 
 def submodules(repo: Path, sha: str) -> list[tuple[str, str]]:
