@@ -8,7 +8,8 @@ CLI `odoo-ci` (Typer, `--json` everywhere) is its client. Python package in `src
 - Design: `docs/superpowers/specs/2026-10-02-odoo-ci-design.md` (phase status at the end).
 - Evidence behind the design: `docs/measurements/step0.md` (real runbot logs, parity, replay).
 - JSON contract (stable — add fields, never change meaning): `docs/cli-json.md`.
-- Deferred work: `docs/backlog.md`. Latest handoff: `docs/handoff/` (newest file).
+- Deferred work: `docs/backlog.md`; order and timeline: `docs/roadmap.md`. Latest handoff:
+  `docs/handoff/` (newest file).
 - Plans: `docs/superpowers/plans/` (executed with the superpowers skills; checkbox steps).
 
 ## Layout

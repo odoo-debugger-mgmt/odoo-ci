@@ -46,12 +46,60 @@
     added under "Runbot parity".
 
 ## Next (ranked)
-1. **Gap 1: warn about untracked/ignored files in module folders** (backlog "Runbot parity"): green
-   here, red on runbot at install. High importance, small.
-2. **Refresh the excluded-tests list** from a recent psxrunbot build (needs the sandbox off).
-3. **Gap 3: `--full` from a template of the head tree** (backlog "Runbot parity").
-4. **Result reuse for identical inputs.**
-5. Deferred minors (backlog, and the list above).
+The full timeline is `docs/roadmap.md` (19 sessions, milestones M1–M6). Next three:
+1. **Untracked/ignored files in module folders, unpushed commits** (roadmap #1, gap 1): brief below.
+2. **Refresh the excluded-tests list** + venv minors (roadmap #2; needs the user, sandbox off).
+3. **"Baseline, different error"** (roadmap #3, gap 5).
+
+## Handover: next step — untracked files and unpushed commits (roadmap #1)
+
+**Why.** Runbot builds from the pushed commit: it exports it with `git archive`
+(`~/Dev/.other/runbot/runbot/models/commit.py:100-136`) and lists modules with `git ls-files`
+(`commit.py:69-90`). Untracked and ignored files do not exist there. odoo-ci runs Odoo on the
+working checkout, so a file never `git add`ed (a new `.py` imported in `__init__.py`, an XML/CSV file
+named in the manifest, a whole new module) passes here and fails runbot's install. That is the
+worst kind of miss: green here, red on runbot. Details: `docs/measurements/runbot-coverage.md`
+gap 1; backlog "Runbot parity".
+
+**What exists (verified 2026-10-21):**
+- `runner._execute` (`src/odoo_ci/runner.py` ~l.219-240): `tree = base_tree if on_base else root`, so
+  every non-base run uses the checkout. It stores `dirty` (`gitutil.is_dirty`: `git status
+  --porcelain`); the CLI prints "with uncommitted changes" (`ui.py:170-174`, `:328`). Nothing
+  says what runbot would not see.
+- `gitutil.changed_paths(repo, base_sha)` already lists untracked files (`ls-files --others
+  --exclude-standard`) and drops bytecode (`__pycache__`, `*.pyc`). Fast-run selection uses it.
+- `scope.client_modules(tree, …)` lists module folders on disk (`is_module` + installable), so an
+  untracked module is installed and tested here.
+- `manifest.module_containers` walks the filesystem too; the backlog item "Containers come from
+  the working checkout's folders, tracked or not" (section "Submodules") is the same problem for
+  submodule containers. Solve both together if the design allows.
+- `SourceManager.export_client_tree(project, sha)` already exports any commit of the client repo
+  (used for the base tree). A "test exactly what is committed" mode could reuse it with `HEAD`.
+- Test helpers: `tests/helpers.py` `make_repo`, `write_files`, `commit_all`, `add_origin`.
+
+**Design questions to put to the user** (propose a short design, wait for the answer, then
+`superpowers:writing-plans`):
+1. Warn or fail? Suggestion: one run warning listing the files runbot will not see, plus a
+   stronger line when one is *needed* (named in a manifest's `data`/`assets`/`demo`, an
+   imported `.py`, or a whole untracked module). Failing would block people mid-edit.
+2. Which files count: untracked (`--exclude-standard`) and ignored (`--ignored`) files inside
+   client module folders, minus bytecode and editor noise. Do ignored files matter? (A `.gitignore`
+   that hides `*.csv` or `static/lib/` is a real cause of runbot failures.)
+3. Unpushed commits: say "runbot has not seen N commits" when `HEAD` is ahead of its upstream
+   (`@{u}`), and nothing when there is no upstream?
+4. Also offer a mode that tests the `HEAD` export (committed files only), e.g. `odoo-ci run
+   --committed`, or make `--full` do it? It would cost one export per run, with no template change
+   (templates are built from the base tree anyway).
+5. Doctor: add a repo check for untracked files in module folders?
+
+**Constraints:** read-only git on the client repo (`git ls-files`, `git status`, `git rev-list`);
+JSON contract additions only (`docs/cli-json.md`); TDD; real-Odoo tests as background tasks;
+the user's daemon shares PostgreSQL.
+
+**Done when:** a run on a checkout with an untracked module file tells the user, in the summary and
+in `--json` warnings, which files runbot will not see and whether they break the install; unit
+tests cover tracked/untracked/ignored/bytecode/no-upstream cases; guide and contract updated; the
+real-Odoo suite passes (397 on 2026-10-21).
 
 ## Lessons (new this session)
 - `packaging` 26 returns False instead of raising for an unparseable version in
@@ -68,7 +116,8 @@
 
 ```text
 Continue odoo-ci in /home/odoo/Dev/.other/odoo-ci. Read CLAUDE.md and
-docs/handoff/2026-10-21-venv-check-done.md. Next: "Next" item 1 (warn about untracked files in
-module folders): propose a short design and wait for my answer before writing a plan with
+docs/handoff/2026-10-21-venv-check-done.md. Next: "Next" item 1 (untracked files and unpushed
+commits; brief under "Handover: next step"). docs/roadmap.md has the timeline. Propose a short design
+answering the brief's questions and wait for my answer before writing a plan with
 superpowers:writing-plans.
 ```

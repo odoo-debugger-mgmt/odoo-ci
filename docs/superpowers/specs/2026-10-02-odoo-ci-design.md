@@ -261,7 +261,8 @@ ship phases 1–2 and treat selection as optional.
 
 Order revised after Step 0 (2026-10-05): baseline classification moved up next to the static
 selector, because ~99% of red in sampled runbot builds was already red on the base branch.
-Status as of 2026-10-05; deferred small items live in `docs/backlog.md`.
+Status as of 2026-10-21; deferred small items live in `docs/backlog.md`, the order of what is
+left in `docs/roadmap.md`.
 
 1. **Done.** Resolver, source manager (exports, daily fetch), scope, template/clone, single
    worker, bootstrap NDJSON, SQLite, daemon + queue, CLI with `--full/--module/--tags/
@@ -278,7 +279,7 @@ Status as of 2026-10-05; deferred small items live in `docs/backlog.md`.
 4. Dashboard + pre-push hook.
 5. Invalidation when the source snapshot moves, flaky retry.
 6. Tracing in bootstrap → impact map → hybrid selection.
-7. **To be planned (added 2026-10-08): CLI experience.** Order relative to 4–6 not decided. Make
+7. **Done (plans 7a, 7b, 2026-10-08; remaining items in the roadmap and backlog).** CLI experience. Make
    the CLI usable without reading the code: `-h` everywhere (today only `--help` works), help text
    with examples per command, a user guide (install, first run, the fast/full/baseline loop,
    reading `explain`), and better human output: progress while a run is queued or running, readable

@@ -1,0 +1,47 @@
+# Roadmap — what is left (as of 2026-10-21)
+
+Planning unit: one **session** = one agent session through design → plan → execution → final
+review, like the venv check (2026-10-20/21). Dates assume about one session per working day and are
+targets, not commitments. Each item points to its source: `docs/backlog.md` (section), the runbot
+comparison `docs/measurements/runbot-coverage.md` (gap N) or the design spec's "Delivery phases".
+
+Order rule: first close the holes where odoo-ci says **green while psxrunbot says red**, because
+those break the tool's promise. Then full-run fidelity, then speed, then the planned phases.
+
+## Timeline
+
+| # | Target | Item | Size | Source | Needs from the user |
+|---|--------|------|------|--------|---------------------|
+| **M1** | | **Close the green-here, red-on-runbot holes** | | | |
+| 1 | Thu 10-22 | Untracked/ignored files in module folders, unpushed commits | S | gap 1; backlog "Runbot parity" | design answer (warn or fail, see handoff) |
+| 2 | Fri 10-23 | Refresh the excluded-tests list (18.0; find 16.0/17.0/19.0) + venv minors (BOM, pip-compile lines) | S | gap 4; backlog "From the runbot source"; handoff 2026-10-21 | a recent psxrunbot build per version, read with the sandbox off |
+| 3 | Mon 10-26 | "Baseline, different error": match failures on message fingerprint too | S | gap 5; backlog "Labels and baselines" | name of the new label |
+| 4 | Tue 10-27 | Check template builds for stray tracebacks/warnings; document "no network on runbot" | S | gap 9; backlog "Errors and warnings" | — |
+| **M2** | | **Full-run fidelity** | | | |
+| 5–6 | Wed 10-28 → Thu 10-29 | `--full` builds its post_install DB from a template of the head tree (fresh install, as runbot) | M | gap 3; backlog "Runbot parity" | accept the extra template build time per `--full` |
+| 7 | Fri 10-30 | Parity check: one `--full` run vs one real psxrunbot build of the same commit | S | spec "Assumptions" | a branch with a recent psxrunbot build |
+| — | Mon 11-02 | **Minors sweep 1** (at_install part, errors/warnings, CLI polish) | S | backlog | — |
+| **M3** | | **Speed** | | | |
+| 8 | Tue 11-03 | Reuse results for identical inputs (client tree hash + snapshot + specs) | M | backlog "From the runbot source" | — |
+| 9 | Wed 11-04 | First-run shard weights (post_install tests only) + split threshold at half a share | S | backlog "Sharding" | — |
+| 10 | Thu 11-05 | Narrow rule (b) for views (−10% aimshee selected classes) + `base:TestReports` selection | S–M | backlog "Selection" | — |
+| **M4** | | **Phase 5: invalidation and flaky tests** | | | |
+| 11–12 | Fri 11-06 → Mon 11-09 | Invalidate templates/baselines when the Odoo snapshot moves; `flaky` label and retry of failed tours on a fresh clone (also load-induced flakiness, gap 6) | M–L | spec phase 5; backlog "Labels and baselines" | retry policy (how many, which tests) |
+| — | Tue 11-10 | **Minors sweep 2** (selection classification gaps, docs) | S | backlog | — |
+| **M5** | | **Phase 4: dashboard and pre-push hook** | | | |
+| 13–14 | Wed 11-11 → Thu 11-12 | Pre-push hook (fast run, block on `new` failures) and a local dashboard of runs | M | spec phase 4 | what the dashboard is for; whether the hook blocks or warns |
+| **M6** | | **Phase 6: traced impact map** | | | |
+| 15 | Fri 11-13 | Measure the overhead of a coverage-traced baseline run (`COVERAGE_DYNAMIC_CONTEXT=test_function`) | S | spec phase 6; backlog "Selection" | — |
+| 16–19 | Mon 11-16 → Thu 11-19 | Impact map from coverage contexts → hybrid selection (traced + static rules), replay measurement | L | spec phase 6 | go/no-go after session 15's numbers |
+
+Running total: about 19 sessions, mid-November for M1–M5 and late November for M6.
+
+## Not scheduled (decide later)
+- psxrunbot configuration for client submodules (backlog "Submodules"): needs the psxrunbot owners.
+- Lint and static checks runbot may run (gap 13): unknown whether psxrunbot enables them.
+- psxrunbot's own image package list and `.odoorc` defaults (gaps 2, 15): need a psxrunbot build log.
+- Timeouts, log size limit, duplicate module names (gaps 10–12): low importance.
+
+## How to use this file
+- Before each session, the newest file in `docs/handoff/` names the next item and has its brief.
+- After each session, tick the row (or move it) here, and add new findings to `docs/backlog.md`.
