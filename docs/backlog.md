@@ -55,6 +55,7 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - `explain` lists specs dropped later because their module is not installed; they differ from `tags_spec`. (2026-10-07)
 - A run whose only results are warnings reads "0 passed" in the run table (`ui.run_result`). (2026-10-15)
 - `odoo-ci results N --status warn` (human view) does not show `occurrences`. (2026-10-15)
+- `odoo-ci daemon stop` itself prints "the daemon runs older odoo-ci code than this command / fix: odoo-ci daemon stop" before stopping it: `cli._get_client` warns on every command when `client.stale_daemon()`. Skip the warning for `daemon stop` (e.g. a `warn_stale=False` parameter). Seen after reinstalling with `uv tool install --reinstall`. (2026-10-21)
 
 ## Docs and housekeeping
 - `docs/guide.md` ("Baselines") says a preempted baseline is "paused"; it is cancelled and restarts from zero. (2026-10-07)

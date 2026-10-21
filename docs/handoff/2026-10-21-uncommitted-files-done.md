@@ -78,6 +78,12 @@
     - an untracked `m/__init__.py` with a tracked manifest is `other` (should be `install`);
     - `doctor._plural` duplicates `uncommitted._plural`.
 
+## After the merge
+- `main` merged (fast-forward) and pushed to GitHub (`dd11e19`); the user reinstalled the tool with
+  `uv tool install --reinstall --managed-python --python 3.12 /home/odoo/Dev/.other/odoo-ci` and
+  stopped the old daemon.
+- New backlog item (CLI polish): `odoo-ci daemon stop` prints the stale-daemon warning about itself.
+
 ## Next (ranked)
 The timeline is `docs/roadmap.md`. Next three:
 1. **Refresh the excluded-tests list + venv minors** (roadmap #2, gap 4): brief below.
