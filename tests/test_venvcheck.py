@@ -215,3 +215,28 @@ def test_probe_keeps_the_first_of_two_installs_like_import_does(tmp_path, monkey
         (meta / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {dist.split('-')[0]}\nVersion: {version}\n")
     monkeypatch.setenv("PYTHONPATH", f"{tmp_path / 'a'}:{tmp_path / 'b'}")
     assert venvcheck.probe(Path(sys.executable)).packages["foo-pkg"] == "1.0"
+
+
+def blocked_metadata_python(tmp_path, pkg_resources: str | None) -> Path:
+    """An interpreter where `import importlib.metadata` fails, as on Python 3.7."""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text("import sys\nsys.modules['importlib.metadata'] = None\n")
+    if pkg_resources is not None:
+        (site / "pkg_resources.py").write_text(pkg_resources)
+    return script(tmp_path / "python", f'PYTHONPATH={site} exec {sys.executable} "$@"')
+
+
+def test_probe_falls_back_to_pkg_resources(tmp_path):
+    python = blocked_metadata_python(tmp_path, (
+        "class D:\n    def __init__(self, n, v): self.project_name, self.version = n, v\n"
+        "working_set = [D('Foo_Bar', '1.0'), D('foo-bar', '2.0'), D('polib', '1.1.1')]\n"))
+    found = venvcheck.probe(python)
+    assert found.packages == {"foo-bar": "1.0", "polib": "1.1.1"}
+    assert found.markers["python_version"]
+
+
+def test_probe_without_metadata_or_pkg_resources_says_why(tmp_path):
+    python = blocked_metadata_python(tmp_path, None)
+    with pytest.raises(venvcheck.VenvProbeError, match="no importlib.metadata.*no pkg_resources"):
+        venvcheck.probe(python)

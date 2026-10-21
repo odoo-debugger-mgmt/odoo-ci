@@ -31,8 +31,9 @@ RUNBOT_EXTRAS = ["websocket-client", "phonenumbers", "pdfminer.six"]
 RUNBOT_IMAGE_PACKAGES = ["aiosmtpd", "paramiko", "xmlsec", "dbfread", "google-auth", "PyJWT", "mock", "suds"]
 
 # The keys of packaging.markers.default_environment(), computed the same way inside the venv.
+# Python 3.7 (an Odoo 16 venv) has no importlib.metadata: pkg_resources (setuptools) lists them there.
 PROBE = """\
-import importlib.metadata, json, os, platform, re, sys
+import json, os, platform, re, sys
 def full(info):
     version = "%d.%d.%d" % (info.major, info.minor, info.micro)
     return version if info.releaselevel == "final" else version + info.releaselevel[0] + str(info.serial)
@@ -49,13 +50,22 @@ markers = {
     "python_version": ".".join(platform.python_version_tuple()[:2]),
     "sys_platform": sys.platform,
 }
+try:
+    import importlib.metadata
+    dists = [(d.metadata["Name"], d.version) for d in importlib.metadata.distributions()]
+except ImportError:
+    try:
+        import pkg_resources
+    except ImportError:
+        raise SystemExit("cannot list packages: Python %s has no importlib.metadata and the venv has "
+                         "no pkg_resources (setuptools)" % ".".join(platform.python_version_tuple()[:2]))
+    dists = [(d.project_name, d.version) for d in pkg_resources.working_set]
 packages, seen = {}, set()
-for dist in importlib.metadata.distributions():  # in sys.path order: the first one is imported
-    name = dist.metadata["Name"]
+for name, version in dists:  # in sys.path order: the first one is imported
     key = name and re.sub(r"[-_.]+", "-", name).lower()
     if key and key not in seen:
         seen.add(key)
-        packages[name] = dist.version
+        packages[name] = version
 print(json.dumps({"markers": markers, "packages": packages}))
 """
 
