@@ -63,6 +63,27 @@ def test_lines_that_are_not_requirements_are_skipped():
         ("odoo_upgrade", "odoo_upgrade @ git+https://github.com/odoo/upgrade-util@master", None)]
 
 
+def test_a_bom_does_not_hide_the_first_requirement():
+    text = "\ufeffpolib==1.1.1\r\nbabel==2.9.1\r\n"
+    assert [str(r) for r in venvcheck.parse_requirements(text)] == ["polib==1.1.1", "babel==2.9.1"]
+
+
+def test_pip_compile_output_is_read():
+    text = ("babel==2.9.1 \\\n"
+            "    --hash=sha256:aaa \\\n"
+            "    --hash=sha256:bbb\n"
+            "    # via -r requirements.in\n"
+            "polib==1.1.1\t# pinned\n"
+            "lxml==5.2.1 --hash=sha256:ccc ; python_version >= \"3.8\"\n")
+    assert [str(r) for r in venvcheck.parse_requirements(text)] == [
+        "babel==2.9.1", "polib==1.1.1", 'lxml==5.2.1; python_version >= "3.8"']
+
+
+def test_hash_in_a_url_is_not_a_comment():
+    text = "pkg @ https://example.com/pkg.zip#egg=pkg\n"
+    assert [r.url for r in venvcheck.parse_requirements(text)] == ["https://example.com/pkg.zip#egg=pkg"]
+
+
 def test_a_url_requirement_only_needs_presence():
     reqs = venvcheck.parse_requirements("odoo_upgrade @ git+https://x/u@master\n")
     assert venvcheck.compare(info({"odoo-upgrade": "0.0.0"}), reqs, "repo") == []

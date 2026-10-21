@@ -7,6 +7,7 @@ odoo-ci parses the requirement files and evaluates their markers for the venv's 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -97,11 +98,13 @@ def probe(python: Path) -> VenvInfo:
 
 
 def parse_requirements(text: str) -> list[Requirement]:
-    """The requirements of a requirements.txt. Options (`-r`, `-e`, `--index-url`), bare URLs and
-    lines that do not parse are skipped: runbot's pip would handle them, odoo-ci cannot check them."""
+    """The requirements of a requirements.txt, also one with a BOM or written by pip-compile (`\\`
+    continuations, `--hash` options). Options (`-r`, `-e`, `--index-url`), bare URLs and lines that
+    do not parse are skipped: runbot's pip would handle them, odoo-ci cannot check them."""
     found = []
+    text = re.sub(r"\\\r?\n", " ", text.removeprefix("﻿"))
     for line in text.splitlines():
-        line = line.split(" #", 1)[0].strip() if not line.lstrip().startswith("#") else ""
+        line = re.sub(r"\s--hash[=\s]\S+", "", re.sub(r"(^|\s)#.*", "", line)).strip()
         if not line or line.startswith("-"):
             continue
         try:
