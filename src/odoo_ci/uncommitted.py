@@ -183,8 +183,9 @@ def uncommitted_warning(found: list[Uncommitted]) -> str | None:
     if not found:
         return None
     n = len(found)
-    lines = [f"runbot will not see {_plural(n, 'path')} that {'is' if n == 1 else 'are'} not committed "
-             "(it tests the pushed commit):"]
+    header = (f"runbot will not see {_plural(n, 'path')} that {'is' if n == 1 else 'are'} not committed "
+              "(it tests the pushed commit):")
+    lines = [header]
     for effect in EFFECTS:
         group = [f for f in found if f.effect == effect]
         if not group:
