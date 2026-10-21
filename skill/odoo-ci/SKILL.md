@@ -28,6 +28,9 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 5. Before saying the work is ready for review: `odoo-ci run --full --json` (same scope as
    runbot, long) must end with no `new` and no `unlabelled` failure, and every `baseline`
    failure must be reported to the user as "already failing on the base branch".
+   If the run's `uncommitted_files` has an `install` or `tests` entry, runbot will not see that
+   file: tell the user to commit it (or commit it if that is your job), or check with
+   `odoo-ci run --committed --json`, which tests the `HEAD` commit as runbot does.
 
 ## Reading results
 

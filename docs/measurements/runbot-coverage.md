@@ -42,17 +42,18 @@ Each finding says what it is based on:
 | 22 | Errors are identified by a digest of the message after cleaning regexes (`build_error.py:813-828`, `runbot_error_regex_data.xml`) | `fingerprint.py` (more cleaners), used to label `log:`, `stderr` and `warn` results (`daemon/scheduler.label_against`, `label_warnings`) | Test failures match on identity only: Missing 5 |
 | 23 | Known errors: failures already seen elsewhere are linked to a build error (the colour does not change) [S] | `baseline` label from a full run of the base branch, or a `basecheck` (`daemon/scheduler.py`) | Different mechanism, same purpose; runbot's known-error list is not imported |
 | 24 | No automatic retry of failed tests [L: the 91 failures of build 789454 leave no `_ERROR` lines, which Odoo writes when `ODOO_TEST_FAILURE_RETRIES` retries a test] | odoo-ci does not set `ODOO_TEST_FAILURE_RETRIES` either | |
-| 25 | The image has `websocket-client`, `phonenumbers`, `pdfminer.six` [L] | `worker.missing_test_deps`, the run warning, `doctor.check_version` (also `setuptools<81` on 16.0) | Only these: Missing 2 |
+| 25 | The image has `websocket-client`, `phonenumbers`, `pdfminer.six` [L] | `venvcheck.py` (`extra_requirements`), the run warning, `doctor.check_version` (also `setuptools<81` on 16.0) | Only these: Missing 2 |
 | 26 | Chrome is installed for tours and JS suites [S `dockerfile_data.xml:135-144`] | Warning when no Chrome (`runner._run_tests`, `CHROME_BINARIES`), `doctor.check_chrome` | Version not checked: Missing 8 |
 | 27 | Container clock in UTC [S: image default, no `TZ` set; assumed] | `bootstrap.main` sets `TZ=UTC` | |
 | 28 | No extra language and no multi-company setup: runbot passes no `--load-language` [L, S] | None either | |
 | 29 | Skipped tests do not change the colour | `skip` results are listed; the run passes | |
+| 30 | Builds the pushed commit: `git archive` + `git ls-files --with-tree` (`commit.py:69-136`) [S] | `uncommitted.py`: a run warning and `uncommitted_files` for untracked/ignored files in module folders, with what they break; `upstream` (unpushed commits) in the summary; `run --committed` tests the `HEAD` export; containers of a checkout come from tracked folders only (2026-10-21) | `export-ignore` files not warned about (backlog) |
 
 ## Missing
 
 Sorted by importance. "Green where red" means odoo-ci can pass a change psxrunbot fails.
 
-### 1. Runbot tests the pushed commit; odoo-ci tests the working tree — high · S (partly in backlog)
+### 1. Runbot tests the pushed commit; odoo-ci tests the working tree — high · S — **covered 2026-10-21 (Covered 30)**
 - runbot: exports the commit with `git archive` (`commit.py:100-136`) and lists modules with
   `git ls-files --with-tree` (`commit.py:69-90`): untracked and ignored files do not exist there. [S, L]
 - odoo-ci: runs Odoo on the checkout (`runner._execute`: `tree = root`); `scope.client_modules` lists

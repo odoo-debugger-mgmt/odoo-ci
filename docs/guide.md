@@ -58,6 +58,7 @@ odoo-ci run                      # fast: the tests your change can affect, follo
 odoo-ci failure 345              # one of yours: message, traceback, log tail, screenshots
 odoo-ci rerun-failed 42          # after fixing: only the failures
 odoo-ci run --full               # before asking for review: everything runbot runs
+odoo-ci run --committed          # test what you committed (HEAD), as runbot will
 ```
 
 - `odoo-ci run` follows the run in your terminal: queue position, what it is doing, each failure as
@@ -94,6 +95,14 @@ odoo-ci run --full               # before asking for review: everything runbot r
   it yellow; odoo-ci reports it either way.
 - **Warnings** in the summary matter: a fast selection that covers most of the scope (run `--full`),
   a venv missing test packages, an uninitialized submodule, Chrome missing.
+- **What runbot will not see.** Runbot tests the pushed commit; odoo-ci runs your checkout. A run
+  warns about files in your module folders that are not committed, in three groups: "breaks
+  runbot's install" (a file in the manifest's `data`/`demo`, a `.py` an `__init__.py` imports, a
+  module a committed module depends on), "runbot's tests differ" (a test file, an asset, a module
+  nothing depends on) and "not seen". `git add` them (`git add -f` if `.gitignore` hides them), or
+  run `odoo-ci run --committed` to test exactly the `HEAD` commit. The summary's base line also says
+  `2 commits not pushed (origin/…)` or `branch not pushed`: runbot has not built those commits yet.
+  `odoo-ci doctor` has the same check (`client files`).
 
 ## Baselines
 To label failures, odoo-ci runs the full test suite of your base branch (e.g. `origin/staging`) in

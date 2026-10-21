@@ -10,8 +10,11 @@ meaning.
 {
   "id": 12, "mode": "fast", "status": "failed", "phase": null,
   "project_name": "psae-acme", "project_root": "/home/me/Dev/custom/psae-acme", "version": "18.0",
-  "args": {"repo": "...", "mode": "fast", "modules": [], "tags": null, "from_run": null},
-  "head_sha": "…", "base_sha": "…", "dirty": 1,
+  "args": {"repo": "...", "mode": "fast", "modules": [], "tags": null, "from_run": null, "committed": false},
+  "head_sha": "…", "base_sha": "…", "dirty": 1, "committed": false,
+  "upstream": {"ref": "origin/18.0-x", "ahead": 2, "behind": 0},
+  "uncommitted_files": [{"path": "psae_x/models/foo.py", "ignored": false, "effect": "install",
+                         "why": "imported by psae_x/models/__init__.py"}],
   "snapshot": {"odoo": "…", "enterprise": "…"},
   "tags_spec": "/psae_x,/psae_y", "workers": 2,
   "counts": {"pass": 40, "fail": 1, "error": 1, "skip": 2, "warn": 6},
@@ -47,6 +50,21 @@ meaning.
   no other module can reach (own fields and methods), which select no test of their own. Any
   model change also selects the standard tests that check every model ("checks every model"), and a
   `res.config.settings` change the one that executes every settings model ("checks every settings model").
+- `committed` (also `args.committed`; absent from `args` of older runs): the run tested the `HEAD`
+  commit's export (`odoo-ci run --committed`), as runbot does, not the working tree. `dirty` still
+  says whether the checkout had uncommitted changes, which such a run did not test.
+- `upstream`: how far `HEAD` is from the branch runbot builds, from local refs (as of the last
+  `git fetch`): `ref` is the branch's upstream, else `origin/<branch>`; `ahead` = commits runbot has
+  not seen, `behind` = commits on `ref` not in `HEAD`. `{"ref": null, "ahead": null, "behind": null}`:
+  the branch was never pushed. `null` on a detached HEAD and for base-branch runs.
+- `uncommitted_files`: untracked and ignored files in the client's module folders. Runbot tests the
+  pushed commit, so it will not see them. `effect`: `install` (runbot's install fails: a file in the
+  manifest's `data`/`demo`, a `.py` an `__init__.py` imports, a module a committed module depends
+  on), `tests` (runbot's tests differ: a test file `tests/__init__.py` imports, a file matching an
+  `assets` glob, a whole module nothing depends on) or `other`. A module whose manifest is not
+  committed is one entry, `"<module>/"`. `ignored`: hidden by `.gitignore` (`git add -f`). `why`
+  says what needs it (`""` for `other`). `[]` when the run did not check (base-branch and
+  `--committed` runs, older runs). The run's `warnings` list them too.
 - `queue`: `null` unless the run is `queued`; then `{"ahead": N, "running": <run id> | null}`: how many
   queued runs start before it (interactive runs before background baselines, then oldest first) and
   the run in progress.

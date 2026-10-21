@@ -88,3 +88,11 @@ def test_contract_and_skill_cover_warnings():
         assert text in contract
     skill = (ROOT / "skill" / "odoo-ci" / "SKILL.md").read_text()
     assert "log_warnings" in skill and "--status warn" in skill
+
+
+def test_contract_and_guide_cover_what_runbot_will_not_see():
+    contract = (ROOT / "docs" / "cli-json.md").read_text()
+    for text in ('"uncommitted_files"', '"upstream"', '"committed"'):
+        assert text in contract
+    for doc in ("docs/guide.md", "skill/odoo-ci/SKILL.md"):
+        assert "--committed" in (ROOT / doc).read_text(), doc

@@ -13,7 +13,7 @@ those break the tool's promise. Then full-run fidelity, then speed, then the pla
 | # | Target | Item | Size | Source | Needs from the user |
 |---|--------|------|------|--------|---------------------|
 | **M1** | | **Close the green-here, red-on-runbot holes** | | | |
-| 1 | Thu 10-22 | Untracked/ignored files in module folders, unpushed commits | S | gap 1; backlog "Runbot parity" | design answer (warn or fail, see handoff) |
+| 1 ✓ | Wed 10-21 | Untracked/ignored files in module folders, unpushed commits (done: `uncommitted.py`, `--committed`) | S | gap 1; backlog "Runbot parity" | — |
 | 2 | Fri 10-23 | Refresh the excluded-tests list (18.0; find 16.0/17.0/19.0) + venv minors (BOM, pip-compile lines) | S | gap 4; backlog "From the runbot source"; handoff 2026-10-21 | a recent psxrunbot build per version, read with the sandbox off |
 | 3 | Mon 10-26 | "Baseline, different error": match failures on message fingerprint too | S | gap 5; backlog "Labels and baselines" | name of the new label |
 | 4 | Tue 10-27 | Check template builds for stray tracebacks/warnings; document "no network on runbot" | S | gap 9; backlog "Errors and warnings" | — |
