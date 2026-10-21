@@ -60,11 +60,11 @@ def changed_paths(repo: Path, base_sha: str, head: str | None = None) -> list[st
     Bytecode is ignored: running Odoo from the working tree writes __pycache__ into it.
     """
     if head is not None:
-        tracked = git(repo, "diff", "--name-only", "--no-renames", base_sha, head).splitlines()
+        tracked = _nul_split(git(repo, "diff", "--name-only", "-z", "--no-renames", base_sha, head))
         untracked = []
     else:
-        tracked = git(repo, "diff", "--name-only", "--no-renames", base_sha).splitlines()  # a move changes both sides
-        untracked = git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
+        tracked = _nul_split(git(repo, "diff", "--name-only", "-z", "--no-renames", base_sha))  # a move changes both sides
+        untracked = _nul_split(git(repo, "ls-files", "-z", "--others", "--exclude-standard"))
     return sorted({p for p in tracked + untracked
                    if p and "__pycache__" not in p.split("/") and not p.endswith(".pyc")})
 

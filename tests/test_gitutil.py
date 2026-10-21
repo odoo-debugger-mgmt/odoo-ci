@@ -24,6 +24,17 @@ def test_changed_paths_include_uncommitted_and_untracked(tmp_path):
     assert changed_paths(repo, base) == ["a/models.py", "b/x.py", "c/new.py"]
 
 
+def test_changed_paths_keep_unusual_file_names(tmp_path):
+    repo = make_repo(tmp_path / "r", {"a/__manifest__.py": manifest()})
+    base = rev_parse(repo, "HEAD")
+    write_files(repo, {"a/données.xml": "1", 'a/say "hi".py': "2"})
+    commit_all(repo, "odd names")
+    head = rev_parse(repo, "HEAD")
+    write_files(repo, {"a/new é.py": "3"})
+    assert changed_paths(repo, base, head=head) == ["a/données.xml", 'a/say "hi".py']
+    assert changed_paths(repo, base) == ["a/données.xml", "a/new é.py", 'a/say "hi".py']
+
+
 def test_merge_base_and_fetch_update_only_remote_tracking_refs(tmp_path):
     a = make_repo(tmp_path / "a", {"f": "1"})
     add_origin(a, tmp_path / "origin.git", ["main"])
