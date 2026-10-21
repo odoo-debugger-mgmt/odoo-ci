@@ -14,15 +14,8 @@ from .errors import OdooCiError
 from .gitutil import rev_parse, show_file, submodules
 from .project import resolve_project
 from .scope import client_modules
-from .venvcheck import (
-    RUNBOT_IMAGE_PACKAGES,
-    Gap,
-    VenvProbeError,
-    compare,
-    describe,
-    extra_requirements,
-    parse_requirements,
-)
+from .venvcheck import (RUNBOT_IMAGE_PACKAGES, Gap, VenvProbeError, compare, compare_all, describe,
+                        extra_requirements, parse_requirements)
 from .venvcheck import probe as venv_probe
 from .worker import install_command
 
@@ -94,12 +87,12 @@ def check_version(vc: VersionConfig) -> list[Check]:
     except VenvProbeError as e:
         return [*checks, Check(label, FAIL, f"{where}: could not list its packages: {e}",
                                f"recreate the venv {vc.venv}")]
-    gaps = []
+    sources = [("runbot's image", extra_requirements(vc.version))]
     for name, src in vc.sources.items():
         text = show_file(src.path, src.branch, "requirements.txt") if (src.path / ".git").exists() else None
         if text:
-            gaps += compare(info, parse_requirements(text), f"{name}/requirements.txt")
-    gaps += compare(info, extra_requirements(vc.version), "runbot's image")
+            sources.append((f"{name}/requirements.txt", parse_requirements(text)))
+    gaps = compare_all(info, sources)
     checks.append(_venv_check(label, where, vc.version, python, gaps))
     image = compare(info, parse_requirements("\n".join(RUNBOT_IMAGE_PACKAGES)), "runbot's image")
     if image:

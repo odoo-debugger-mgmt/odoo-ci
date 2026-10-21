@@ -116,11 +116,11 @@ def test_venv_warning_lists_gaps_from_every_file_and_the_extras(tmp_path):
     text = venvcheck.venv_warning(python, [("odoo/requirements.txt", odoo_req),
                                            ("the repo's requirements.txt", repo_req)], "18.0")
     assert text.startswith("the project venv differs from what runbot installs: "
-                           "lacks odoo_upgrade, websocket-client; lxml 5.3.0 (wants ==5.2.1).")
+                           "lacks websocket-client, odoo_upgrade; lxml 5.3.0 (wants ==5.2.1).")
     assert "Without websocket-client every browser test (tours, JS suites) is skipped here." in text
     assert "Other versions than runbot's can change test results." in text
-    assert text.endswith(f"Install: uv pip install --python {python} lxml==5.2.1 "
-                         "'odoo_upgrade @ git+https://x/u@master' websocket-client")
+    assert text.endswith(f"Install: uv pip install --python {python} websocket-client lxml==5.2.1 "
+                         "'odoo_upgrade @ git+https://x/u@master'")  # runbot's install order: image, then files
     assert "\n" not in text
 
 
@@ -156,3 +156,41 @@ def test_requirement_files_finds_each_source_and_the_tree(tmp_path):
     assert venvcheck.requirement_files(snapshot, tree) == [
         ("odoo/requirements.txt", odoo / "requirements.txt"),
         ("the repo's requirements.txt", tree / "requirements.txt")]
+
+
+def test_markers_that_cannot_be_evaluated_do_not_apply():
+    text = 'foo ; python_version ~= "3"\nbar ; "x" in extras\nbaz ; platform_release >= "5"\n'
+    assert venvcheck.compare(info({}), venvcheck.parse_requirements(text), "x") == []
+
+
+def test_venv_warning_never_raises(tmp_path, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("surprise")
+
+    monkeypatch.setattr(venvcheck, "compare_all", boom)
+    python = fake_python(tmp_path, EXTRAS)
+    assert venvcheck.venv_warning(python, [], "18.0") == "could not check the project venv: surprise"
+
+
+def test_a_later_file_overrides_a_pin_as_pip_install_r_in_order_does(tmp_path):
+    odoo_req = tmp_path / "odoo.txt"
+    odoo_req.write_text("xlrd==1.2.0\npolib==1.1.1\n")
+    repo_req = tmp_path / "repo.txt"
+    repo_req.write_text("xlrd==2.0.1\npolib==1.1.1\n")
+    files = [("odoo/requirements.txt", odoo_req), ("the repo's requirements.txt", repo_req)]
+    assert venvcheck.venv_warning(fake_python(tmp_path, {**EXTRAS, "xlrd": "2.0.1", "polib": "1.1.1"}),
+                                  files, "18.0") is None
+    (tmp_path / "python").unlink()
+    python = fake_python(tmp_path, EXTRAS)
+    text = venvcheck.venv_warning(python, files, "18.0")
+    assert "lacks xlrd, polib." in text
+    assert text.endswith(f"Install: uv pip install --python {python} xlrd==2.0.1 polib==1.1.1")
+
+
+def test_probe_keeps_the_first_of_two_installs_like_import_does(tmp_path, monkeypatch):
+    for folder, dist, version in (("a", "foo_pkg-1.0.dist-info", "1.0"), ("b", "Foo.Pkg-2.0.dist-info", "2.0")):
+        meta = tmp_path / folder / dist
+        meta.mkdir(parents=True)
+        (meta / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {dist.split('-')[0]}\nVersion: {version}\n")
+    monkeypatch.setenv("PYTHONPATH", f"{tmp_path / 'a'}:{tmp_path / 'b'}")
+    assert venvcheck.probe(Path(sys.executable)).packages["foo-pkg"] == "1.0"

@@ -31,7 +31,7 @@ RUNBOT_IMAGE_PACKAGES = ["aiosmtpd", "paramiko", "xmlsec", "dbfread", "google-au
 
 # The keys of packaging.markers.default_environment(), computed the same way inside the venv.
 PROBE = """\
-import importlib.metadata, json, os, platform, sys
+import importlib.metadata, json, os, platform, re, sys
 def full(info):
     version = "%d.%d.%d" % (info.major, info.minor, info.micro)
     return version if info.releaselevel == "final" else version + info.releaselevel[0] + str(info.serial)
@@ -48,10 +48,12 @@ markers = {
     "python_version": ".".join(platform.python_version_tuple()[:2]),
     "sys_platform": sys.platform,
 }
-packages = {}
-for dist in importlib.metadata.distributions():
+packages, seen = {}, set()
+for dist in importlib.metadata.distributions():  # in sys.path order: the first one is imported
     name = dist.metadata["Name"]
-    if name:
+    key = name and re.sub(r"[-_.]+", "-", name).lower()
+    if key and key not in seen:
+        seen.add(key)
         packages[name] = dist.version
 print(json.dumps({"markers": markers, "packages": packages}))
 """
@@ -125,18 +127,35 @@ def _satisfied(requirement: Requirement, have: str) -> bool:
     return requirement.specifier.contains(version, prereleases=True)
 
 
-def compare(info: VenvInfo, requirements: list[Requirement], source: str) -> list[Gap]:
-    """The requirements that apply to this venv's Python and platform and are missing or at
-    another version."""
+def _applies(requirement: Requirement, environment: dict[str, str]) -> bool:
+    if not requirement.marker:
+        return True
+    try:
+        return requirement.marker.evaluate(environment)
+    except Exception:  # noqa: BLE001 - a marker packaging cannot evaluate: cannot tell, do not report
+        return False
+
+
+def compare_all(info: VenvInfo, sources: list[tuple[str, list[Requirement]]]) -> list[Gap]:
+    """The requirements that apply to this venv's Python and platform and are missing or at another
+    version. `sources` in install order: a later source's requirement replaces an earlier one for the
+    same package, as successive `pip install -r` do."""
     environment = {**info.markers, "extra": ""}
+    wanted: dict[str, tuple[Requirement, str]] = {}
+    for source, requirements in sources:
+        for requirement in requirements:
+            if _applies(requirement, environment):
+                wanted[canonicalize_name(requirement.name)] = (requirement, source)
     gaps = []
-    for requirement in requirements:
-        if requirement.marker and not requirement.marker.evaluate(environment):
-            continue
-        have = info.packages.get(canonicalize_name(requirement.name))
+    for key, (requirement, source) in wanted.items():
+        have = info.packages.get(key)
         if have is None or not _satisfied(requirement, have):
             gaps.append(Gap(requirement.name, _spec(requirement), have, source))
     return gaps
+
+
+def compare(info: VenvInfo, requirements: list[Requirement], source: str) -> list[Gap]:
+    return compare_all(info, [(source, requirements)])
 
 
 def extra_requirements(version: str) -> list[Requirement]:
@@ -179,9 +198,12 @@ def venv_warning(python: Path, files: list[tuple[str, Path]], version: str) -> s
         info = probe(python)
     except VenvProbeError as e:
         return f"could not list the project venv's packages: {e}"
-    gaps = [gap for label, path in files
-            for gap in compare(info, parse_requirements(path.read_text(errors="replace")), label)]
-    gaps += compare(info, extra_requirements(version), "runbot's image")
+    try:  # advisory: never let a surprise in a requirement file stop the run
+        gaps = compare_all(info, [("runbot's image", extra_requirements(version)),
+                                  *((label, parse_requirements(path.read_text(errors="replace")))
+                                    for label, path in files)])
+    except Exception as e:  # noqa: BLE001
+        return f"could not check the project venv: {e}"
     if not gaps:
         return None
     text = f"the project venv differs from what runbot installs: {describe(gaps, limit=5)}."
