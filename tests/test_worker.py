@@ -89,16 +89,6 @@ def test_tail_lines(tmp_path):
     assert tail_lines(tmp_path / "missing", 3) == ""
 
 
-def test_missing_test_deps_lists_packages_the_venv_cannot_import():
-    import sys
-
-    from odoo_ci.worker import RUNBOT_TEST_DEPS, missing_test_deps
-
-    assert missing_test_deps(Path(sys.executable), {"json": "json-pkg", "no_such_mod_xq": "xq-pkg"}) \
-        == ["xq-pkg"]
-    assert RUNBOT_TEST_DEPS["websocket"] == "websocket-client"
-
-
 def test_install_command_uses_pip_only_when_the_venv_has_it(tmp_path):
     bin_dir = tmp_path / "venv" / "bin"
     bin_dir.mkdir(parents=True)

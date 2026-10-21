@@ -11,10 +11,20 @@ from pathlib import Path
 from .client import DaemonClient
 from .config import Config, PostgresConfig, VersionConfig, load_config
 from .errors import OdooCiError
-from .gitutil import rev_parse, submodules
+from .gitutil import rev_parse, show_file, submodules
 from .project import resolve_project
 from .scope import client_modules
-from .worker import install_command, missing_test_deps
+from .venvcheck import (
+    RUNBOT_IMAGE_PACKAGES,
+    Gap,
+    VenvProbeError,
+    compare,
+    describe,
+    extra_requirements,
+    parse_requirements,
+)
+from .venvcheck import probe as venv_probe
+from .worker import install_command
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 FREE_GB_WARNING = 10  # templates and run databases need room
@@ -78,21 +88,41 @@ def check_version(vc: VersionConfig) -> list[Check]:
                            capture_output=True, text=True)
     if probe.returncode != 0:
         return [*checks, Check(label, FAIL, f"{python} does not run", f"recreate the venv {vc.venv}")]
-    missing = missing_test_deps(python)
-    cannot_start = vc.version == "16.0" and bool(missing_test_deps(python, {"pkg_resources": "setuptools<81"}))
     where = f"{vc.venv} (Python {probe.stdout.strip()})"
-    if cannot_start:
-        others = f"; it also lacks {', '.join(missing)}, which runbot has" if missing else ""
-        checks.append(Check(label, FAIL, f"{where} lacks setuptools<81 (pkg_resources): Odoo 16 cannot start "
-                                         f"without it{others}", install_command(python, ["setuptools<81", *missing])))
-    elif missing:
-        why = (": without websocket-client every tour and JS suite is skipped"
-               if "websocket-client" in missing else "")
-        checks.append(Check(label, WARN, f"{where} lacks {', '.join(missing)}, which runbot has{why}",
-                            install_command(python, missing)))
+    try:
+        info = venv_probe(python)
+    except VenvProbeError as e:
+        return [*checks, Check(label, FAIL, f"{where}: could not list its packages: {e}",
+                               f"recreate the venv {vc.venv}")]
+    gaps = []
+    for name, src in vc.sources.items():
+        text = show_file(src.path, src.branch, "requirements.txt") if (src.path / ".git").exists() else None
+        if text:
+            gaps += compare(info, parse_requirements(text), f"{name}/requirements.txt")
+    gaps += compare(info, extra_requirements(vc.version), "runbot's image")
+    checks.append(_venv_check(label, where, vc.version, python, gaps))
+    image = compare(info, parse_requirements("\n".join(RUNBOT_IMAGE_PACKAGES)), "runbot's image")
+    if image:
+        checks.append(Check(f"{vc.version} image packages", WARN,
+                            f"{vc.venv} {describe(image)} (runbot's image has them: tests needing them are "
+                            "skipped here)", install_command(python, [g.spec for g in image])))
     else:
-        checks.append(Check(label, OK, f"{where}, runbot's test packages installed"))
+        checks.append(Check(f"{vc.version} image packages", OK, "runbot's image packages installed"))
     return checks
+
+
+def _venv_check(label: str, where: str, version: str, python: Path, gaps: list[Gap]) -> Check:
+    if not gaps:
+        return Check(label, OK, f"{where}, matches runbot's requirements and test packages")
+    fix = install_command(python, [g.spec for g in gaps])
+    if version == "16.0" and any(g.name == "setuptools" for g in gaps):
+        others = [g for g in gaps if g.name != "setuptools"]
+        rest = f"; also {describe(others)}, unlike runbot" if others else ""
+        return Check(label, FAIL, f"{where} lacks setuptools<81 (pkg_resources): Odoo 16 cannot start "
+                                  f"without it{rest}", fix)
+    why = (": without websocket-client every tour and JS suite is skipped"
+           if any(g.have is None and g.name == "websocket-client" for g in gaps) else "")
+    return Check(label, WARN, f"{where} {describe(gaps)}, unlike runbot{why}", fix)
 
 
 def check_chrome(which=shutil.which) -> Check:
@@ -167,7 +197,22 @@ def _repo_checks(path: Path, cfg: Config) -> list[Check]:
         else:
             checks.append(Check("submodules", OK, f"not initialized: {', '.join(empty)} (not needed: "
                                                   "runbot does not mount client submodules)"))
-    return checks
+    return [*checks, *_requirements_check(project.root / "requirements.txt", cfg.versions.get(project.version))]
+
+
+def _requirements_check(path: Path, vc: VersionConfig | None) -> list[Check]:
+    """The repo's own requirements.txt, which runbot installs, against its version's venv."""
+    if not path.is_file() or vc is None or not vc.python.exists():
+        return []
+    try:
+        info = venv_probe(vc.python)
+    except VenvProbeError:
+        return []  # `<version> venv` reports it
+    gaps = compare(info, parse_requirements(path.read_text(errors="replace")), "the repo's requirements.txt")
+    if not gaps:
+        return [Check("requirements", OK, f"requirements.txt installed in {vc.venv}")]
+    return [Check("requirements", WARN, f"requirements.txt: {describe(gaps)} in {vc.venv} (runbot installs it)",
+                  install_command(vc.python, [g.spec for g in gaps]))]
 
 
 def _guarded(name: str, check, *args, **kwargs) -> list[Check]:

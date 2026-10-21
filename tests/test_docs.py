@@ -58,6 +58,7 @@ def test_contract_documents_the_queue():
 def test_contract_documents_doctor():
     contract = (ROOT / "docs" / "cli-json.md").read_text()
     assert "odoo-ci doctor" in contract and '"checks"' in contract
+    assert "`<version> image packages`" in contract and "`requirements`" in contract
 
 
 GUIDE_SECTIONS = ("## What it does", "## Install and set up", "## The daily loop", "## Reading results",
@@ -76,7 +77,8 @@ def test_guide_has_its_sections_and_the_readme_points_to_it():
 
 def test_guide_troubleshooting_covers_every_doctor_check():
     troubleshooting = (ROOT / "docs" / "guide.md").read_text().split("## Troubleshooting")[1].split("\n## ")[0]
-    for name in ("config", "postgres", "venv", "chrome", "data", "daemon", "repo", "base branch", "submodules"):
+    for name in ("config", "postgres", "venv", "image packages", "chrome", "data", "daemon", "repo", "base branch",
+                 "submodules", "requirements"):
         assert f"**{name}**" in troubleshooting, name
 
 

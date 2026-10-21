@@ -123,8 +123,9 @@ for a traceback logged below WARNING; null otherwise) and `screenshots` (PNG pat
 ```
 
 `status`: `ok` | `warn` | `fail`; `fix` is `null` for `ok`. Exit code 1 when a check fails, else 0.
-Checks: `config`, `postgres`, `<version> <source>` and `<version> venv` per configured version,
-`chrome`, `data`, `daemon`, and with a repo `repo`, `base branch`, `submodules`.
+Checks: `config`, `postgres`, `<version> <source>` and `<version> venv` per configured version
+(`<version> image packages` too when its venv runs), `chrome`, `data`, `daemon`, and with a repo
+`repo`, `base branch`, `submodules`, and `requirements` when the repo has a `requirements.txt`.
 
 ## Exit codes
 

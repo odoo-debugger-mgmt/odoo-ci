@@ -3,8 +3,7 @@
 Items deferred on purpose, with where they came from. Planned phases (spec "Delivery phases") are not repeated here.
 
 ## Setup and configuration
-- **Broader venv check.** Today only `websocket-client`, `phonenumbers` and `pdfminer.six` are checked. Odoo 16 also needs `setuptools<81` (`pkg_resources`); compare against Odoo's `requirements.txt` plus runbot's extras, and check once per venv rather than per run. (Step 0) Runbot also runs `pip install -r` on the `requirements.txt` of **every** repo in the build, the client repo's included (`build.py` `_make_pip_command`; the real logs show `-r odoo/requirements.txt` and an `odoo_upgrade` install), so check the client's `requirements.txt` too. Its image's extras include `aiosmtpd`, `paramiko`, `xmlsec`, `openssl`, `faketime`, `ocrmypdf` (`runbot/data/dockerfile_data.xml`). (runbot source, 2026-10-13)
-- `venv-18.0` lacks `rl-renderPM` (one extra `base` barcode failure); no check reports it. (2026-10-07)
+- **Venv parity beyond the requirements.** Runs and doctor compare the venv with every `requirements.txt` of the build and runbot's three test packages; doctor also lists `venvcheck.RUNBOT_IMAGE_PACKAGES` (runbot's default image, `dockerfile_data.xml:74`). Left: psxrunbot's own image list may differ from runbot's default (needs a psxrunbot build log); system tools of the image (`faketime`, `ocrmypdf`, `openssl`) are not checked; the venv's Python version is not compared with the image's; `rl-renderPM` (one extra `base` barcode failure in `venv-18.0`) is in neither list. (Step 0; runbot source, 2026-10-13; 2026-10-07; 2026-10-21)
 
 ## Sharding
 - **First-run weights.** The test-count heuristic (`sharding.heuristic_weight`) counts at_install tests, which workers never run (`base` got a worker to itself in the first parity run). Count post_install tests only, or ship per-module seed times. (Step 0, Task 14)

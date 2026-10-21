@@ -1,5 +1,12 @@
-from odoo_ci.gitutil import (changed_paths, content_key, export_tree, fetch, merge_base,
-                             rev_parse)
+from odoo_ci.gitutil import (
+    changed_paths,
+    content_key,
+    export_tree,
+    fetch,
+    merge_base,
+    rev_parse,
+    show_file,
+)
 from tests.helpers import add_origin, commit_all, git, make_repo, manifest, write_files
 
 
@@ -66,3 +73,11 @@ def test_content_key_ignores_top_level_files_but_not_modules(tmp_path):
     write_files(repo, {"a/models.py": "1"})
     k3 = content_key(repo, commit_all(repo, "module"))
     assert k1 == k2 != k3
+
+
+def test_show_file_reads_a_file_at_a_ref(tmp_path):
+    repo = make_repo(tmp_path / "r", {"requirements.txt": "\npolib==1.1.1\n"})
+    write_files(repo, {"requirements.txt": "changed\n"})  # the working tree does not matter
+    assert show_file(repo, "HEAD", "requirements.txt") == "\npolib==1.1.1\n"
+    assert show_file(repo, "HEAD", "missing.txt") is None
+    assert show_file(repo, "origin/nowhere", "requirements.txt") is None

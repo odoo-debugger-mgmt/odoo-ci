@@ -1,20 +1,31 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import psycopg
 import pytest
+from packaging.markers import default_environment
 
 from odoo_ci import doctor
 from odoo_ci.config import SourceRepo, VersionConfig
+from odoo_ci.venvcheck import RUNBOT_IMAGE_PACKAGES
+from odoo_ci.worker import install_command
 from tests.helpers import add_origin, make_config, make_repo, manifest
 
+# runbot's test packages without websocket-client: the venv check warns about that one
+SOME_EXTRAS = {"phonenumbers": "8", "pdfminer.six": "1"}
+ALL_EXTRAS = {**SOME_EXTRAS, "websocket-client": "1"}
 
-def fake_python(venv: Path, missing=("websocket",)) -> Path:
-    """A venv python that answers the version probe and cannot import the `missing` modules."""
+
+def fake_python(venv: Path, packages: dict[str, str] | None = None) -> Path:
+    """A venv python that answers the version probe and lists `packages` to the package probe."""
     python = venv / "bin" / "python"
     python.parent.mkdir(parents=True)
-    cases = "".join(f'  "import {module}") exit 1 ;;\n' for module in missing)
-    python.write_text(f'#!/bin/sh\ncase "$2" in\n  "import sys"*) echo 3.12 ;;\n{cases}  *) exit 0 ;;\nesac\n')
+    probe = venv / "probe.json"
+    probe.write_text(json.dumps({"markers": default_environment(),
+                                 "packages": SOME_EXTRAS if packages is None else packages}))
+    python.write_text(f'#!/bin/sh\ncase "$2" in\n  "import sys"*) echo 3.12 ;;\n'
+                      f'  "import importlib.metadata"*) cat {probe} ;;\n  *) exit 0 ;;\nesac\n')
     python.chmod(0o755)
     return python
 
@@ -77,7 +88,7 @@ def test_version_check_finds_sources_venv_and_runbot_packages(tmp_path):
     assert venv.fix == f"uv pip install --python {python} websocket-client"
 
     old = VersionConfig("16.0", tmp_path / "venv16", {"odoo": SourceRepo("odoo", odoo, "origin/16.0")})
-    fake_python(tmp_path / "venv16", missing=("websocket", "pkg_resources"))
+    fake_python(tmp_path / "venv16")
     checks16 = {c.name: c for c in doctor.check_version(old)}
     assert checks16["16.0 odoo"].status == doctor.FAIL and f"git -C {odoo} fetch" in checks16["16.0 odoo"].fix
     assert "'setuptools<81'" in checks16["16.0 venv"].fix
@@ -134,12 +145,12 @@ def test_every_failing_repo_check_has_a_fix(tmp_path):
 def test_a_16_venv_without_pkg_resources_cannot_start_odoo(tmp_path):
     odoo = make_repo(tmp_path / "odoo", {"README": "x"})
     add_origin(odoo, tmp_path / "odoo.git", ["16.0"])
-    fake_python(tmp_path / "venv16", missing=("pkg_resources",))
+    fake_python(tmp_path / "venv16", ALL_EXTRAS)
     venv = {c.name: c for c in doctor.check_version(VersionConfig("16.0", tmp_path / "venv16", {
         "odoo": SourceRepo("odoo", odoo, "origin/16.0")}))}["16.0 venv"]
     assert venv.status == doctor.FAIL and "Odoo 16 cannot start" in venv.detail and "tour" not in venv.detail
     assert "'setuptools<81'" in venv.fix
-    fake_python(tmp_path / "venv18", missing=("phonenumbers",))
+    fake_python(tmp_path / "venv18", {"websocket-client": "1", "pdfminer.six": "1"})
     only = {c.name: c for c in doctor.check_version(VersionConfig("18.0", tmp_path / "venv18", {
         "odoo": SourceRepo("odoo", odoo, "origin/16.0")}))}["18.0 venv"]
     assert only.status == doctor.WARN and "phonenumbers" in only.detail and "tour" not in only.detail
@@ -177,3 +188,54 @@ def test_a_config_without_versions_points_to_the_folder_detection(tmp_path):
     path.write_text("[general]\n")
     check, _ = doctor.check_config(path)
     assert "--root" in check.fix
+
+
+def test_version_check_compares_the_branchs_requirements(tmp_path):
+    odoo = make_repo(tmp_path / "odoo", {"requirements.txt": "lxml==5.2.1\npolib==1.1.1\n"})
+    add_origin(odoo, tmp_path / "odoo.git", ["18.0"])
+    python = fake_python(tmp_path / "venv", {"lxml": "5.3.0", **ALL_EXTRAS})
+    venv = {c.name: c for c in doctor.check_version(VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", odoo, "origin/18.0")}))}["18.0 venv"]
+    assert venv.status == doctor.WARN
+    assert "lacks polib; lxml 5.3.0 (wants ==5.2.1)" in venv.detail and "tour" not in venv.detail
+    assert venv.fix == f"uv pip install --python {python} lxml==5.2.1 polib==1.1.1"
+
+
+def test_a_matching_venv_is_ok(tmp_path):
+    odoo = make_repo(tmp_path / "odoo", {"requirements.txt": "polib==1.1.1\n"})
+    add_origin(odoo, tmp_path / "odoo.git", ["18.0"])
+    fake_python(tmp_path / "venv", {"polib": "1.1.1", **ALL_EXTRAS})
+    venv = {c.name: c for c in doctor.check_version(VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", odoo, "origin/18.0")}))}["18.0 venv"]
+    assert venv.status == doctor.OK and "matches runbot's requirements" in venv.detail and venv.fix is None
+
+
+def test_image_packages_are_a_separate_doctor_check(tmp_path):
+    odoo = make_repo(tmp_path / "odoo", {"README": "x"})
+    add_origin(odoo, tmp_path / "odoo.git", ["18.0"])
+    python = fake_python(tmp_path / "venv", ALL_EXTRAS)
+    vc = VersionConfig("18.0", tmp_path / "venv", {"odoo": SourceRepo("odoo", odoo, "origin/18.0")})
+    checks = {c.name: c for c in doctor.check_version(vc)}
+    assert checks["18.0 venv"].status == doctor.OK
+    image = checks["18.0 image packages"]
+    assert image.status == doctor.WARN and "lacks aiosmtpd, paramiko" in image.detail and "skipped" in image.detail
+    assert image.fix == install_command(python, RUNBOT_IMAGE_PACKAGES)
+    fake_python(tmp_path / "full", {**ALL_EXTRAS, **{name: "1" for name in RUNBOT_IMAGE_PACKAGES}})
+    full = VersionConfig("18.0", tmp_path / "full", {"odoo": SourceRepo("odoo", odoo, "origin/18.0")})
+    assert {c.name: c for c in doctor.check_version(full)}["18.0 image packages"].status == doctor.OK
+
+
+def test_repo_requirements_are_checked_against_the_versions_venv(tmp_path):
+    files = {"psae_x/__manifest__.py": manifest(), "psae_x/__init__.py": ""}
+    repo = make_repo(tmp_path / "psae-acme", {**files, "requirements.txt": "odoo_upgrade @ git+https://x/u@master\n"},
+                     branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    python = fake_python(tmp_path / "venv", ALL_EXTRAS)
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    check = {c.name: c for c in doctor.check_repo(repo, cfg)}["requirements"]
+    assert check.status == doctor.WARN and "lacks odoo_upgrade" in check.detail
+    assert check.fix == f"uv pip install --python {python} 'odoo_upgrade @ git+https://x/u@master'"
+    plain = make_repo(tmp_path / "psae-plain", files, branch="18.0-x")
+    add_origin(plain, tmp_path / "p.git", ["staging"])
+    assert "requirements" not in {c.name for c in doctor.check_repo(plain, cfg)}

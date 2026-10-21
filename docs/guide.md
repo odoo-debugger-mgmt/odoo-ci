@@ -41,9 +41,14 @@ odoo-ci sources fetch   # fetches the tracked branch (origin/<version>) of odoo,
 - `config init` looks under `~/odoo-dev`, `~/Dev` and `~/src` (`--root PATH` to look elsewhere). It
   never changes a config that exists: re-running it only adds the versions it lacks (`--force`
   rewrites it). The config is `~/.config/odoo-ci/config.toml` (`ODOOCI_CONFIG` to use another).
-- Each venv needs the test packages runbot has: `websocket-client`, `phonenumbers`, `pdfminer.six`
-  (16.0 also `setuptools<81`). Without `websocket-client`, Odoo silently skips every tour and JS
-  suite. `odoo-ci doctor` prints the exact install command for your venv.
+- Each venv should hold what runbot installs: every `requirements.txt` of the build (Odoo's, and
+  your repo's if it has one) at their pinned versions, plus the test packages of runbot's image:
+  `websocket-client`, `phonenumbers`, `pdfminer.six` (16.0 also `setuptools<81`). Without
+  `websocket-client`, Odoo silently skips every tour and JS suite; another `lxml` or `Werkzeug` can
+  change results. Each run warns once about missing packages and other versions, and `odoo-ci
+  doctor` lists them with the exact install command for your venv. Doctor also lists the other
+  packages of runbot's image (`aiosmtpd`, `paramiko`, `xmlsec`, …): without them Odoo skips the
+  tests that need them.
 - After upgrading odoo-ci, run `odoo-ci daemon stop`: the next command starts the new daemon.
 
 ## The daily loop
@@ -119,8 +124,13 @@ Run `odoo-ci doctor` first: each line below is one of its checks.
   `[postgres]` host/port/user, or `ALTER ROLE <you> CREATEDB` as the postgres user.
 - **<version> odoo / enterprise / design-themes**: the path is not a git checkout, or lacks its
   tracked branch. Fix the path, or `git -C <path> fetch origin`.
-- **venv**: missing, broken, or without runbot's test packages. Install them with the command
-  doctor prints (uv venvs have no pip: `uv pip install --python <venv>/bin/python …`).
+- **venv**: missing, broken, or unlike what runbot installs: packages missing from Odoo's
+  `requirements.txt` or runbot's test packages, or at other versions than its pins. Install them
+  with the command doctor prints (uv venvs have no pip: `uv pip install --python <venv>/bin/python …`).
+- **image packages**: other packages of runbot's image (`aiosmtpd`, `paramiko`, `xmlsec`, …); only
+  the tests that need them are skipped here. Runs do not warn about them.
+- **requirements**: your repo's `requirements.txt` is not installed in its version's venv; runbot
+  installs it for every build.
 - **chrome**: without Chrome or Chromium, tours are skipped here but run on runbot.
 - **data**: the data directory (`~/.local/share/odoo-ci`, or `data_dir` in `[general]`) must be
   writable, with room for templates and run databases.

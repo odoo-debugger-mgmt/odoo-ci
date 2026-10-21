@@ -20,6 +20,13 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
     return proc.stdout.strip()
 
 
+def show_file(repo: Path, ref: str, path: str) -> str | None:
+    """The content of `path` at `ref` (unstripped), or None when the ref or the file does not exist."""
+    proc = subprocess.run(["git", "-C", str(repo), "show", f"{ref}:{path}"], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", check=False)
+    return proc.stdout if proc.returncode == 0 else None
+
+
 def repo_root(path: Path) -> Path:
     try:
         return Path(git(path, "rev-parse", "--show-toplevel"))
