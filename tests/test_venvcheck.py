@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 
@@ -5,6 +6,7 @@ import pytest
 from packaging.markers import default_environment
 
 from odoo_ci import venvcheck
+from odoo_ci.sources import Snapshot, SourceRev
 
 
 def info(packages: dict[str, str], python_version: str = "3.12") -> venvcheck.VenvInfo:
@@ -93,3 +95,64 @@ def test_describe_limits_each_kind():
     gaps = [venvcheck.Gap(n, n, None, "x") for n in "abcdefg"]
     assert venvcheck.describe(gaps, limit=5) == "lacks a, b, c, d, e and 2 more"
     assert venvcheck.describe(gaps) == "lacks a, b, c, d, e, f, g"
+
+
+def fake_python(tmp_path: Path, packages: dict[str, str]) -> Path:
+    """A venv python that answers the probe with this machine's markers and `packages`."""
+    out = json.dumps({"markers": default_environment(), "packages": packages})
+    (tmp_path / "probe.json").write_text(out)
+    return script(tmp_path / "python", f"cat {tmp_path / 'probe.json'}")
+
+
+EXTRAS = {"websocket-client": "1", "phonenumbers": "8", "pdfminer.six": "1"}
+
+
+def test_venv_warning_lists_gaps_from_every_file_and_the_extras(tmp_path):
+    odoo_req = tmp_path / "odoo-requirements.txt"
+    odoo_req.write_text("lxml==5.2.1\npolib==1.1.1\n")
+    repo_req = tmp_path / "repo-requirements.txt"
+    repo_req.write_text("odoo_upgrade @ git+https://x/u@master\n")
+    python = fake_python(tmp_path, {"lxml": "5.3.0", "polib": "1.1.1", "phonenumbers": "8", "pdfminer.six": "1"})
+    text = venvcheck.venv_warning(python, [("odoo/requirements.txt", odoo_req),
+                                           ("the repo's requirements.txt", repo_req)], "18.0")
+    assert text.startswith("the project venv differs from what runbot installs: "
+                           "lacks odoo_upgrade, websocket-client; lxml 5.3.0 (wants ==5.2.1).")
+    assert "Without websocket-client every browser test (tours, JS suites) is skipped here." in text
+    assert "Other versions than runbot's can change test results." in text
+    assert text.endswith(f"Install: uv pip install --python {python} lxml==5.2.1 "
+                         "'odoo_upgrade @ git+https://x/u@master' websocket-client")
+    assert "\n" not in text
+
+
+def test_venv_warning_only_explains_what_applies(tmp_path):
+    req = tmp_path / "requirements.txt"
+    req.write_text("polib==1.1.1\n")
+    python = fake_python(tmp_path, EXTRAS)
+    text = venvcheck.venv_warning(python, [("odoo/requirements.txt", req)], "18.0")
+    assert text == ("the project venv differs from what runbot installs: lacks polib. "
+                    f"Install: uv pip install --python {python} polib==1.1.1")
+
+
+def test_venv_warning_is_none_for_a_matching_venv(tmp_path):
+    req = tmp_path / "requirements.txt"
+    req.write_text("polib==1.1.1\npypiwin32 ; sys_platform == 'win32'\n")
+    python = fake_python(tmp_path, {**EXTRAS, "polib": "1.1.1"})
+    assert venvcheck.venv_warning(python, [("odoo/requirements.txt", req)], "18.0") is None
+
+
+def test_venv_warning_when_the_probe_fails(tmp_path):
+    python = script(tmp_path / "python", "exit 3")
+    assert venvcheck.venv_warning(python, [], "18.0").startswith("could not list the project venv's packages: ")
+
+
+def test_requirement_files_finds_each_source_and_the_tree(tmp_path):
+    odoo, enterprise, tree = (tmp_path / name for name in ("odoo", "enterprise", "tree"))
+    for path in (odoo, enterprise, tree):
+        path.mkdir()
+    (odoo / "requirements.txt").write_text("polib\n")
+    (tree / "requirements.txt").write_text("odoo_upgrade\n")
+    snapshot = Snapshot("18.0", {"odoo": SourceRev("odoo", "a" * 40, odoo),
+                                 "enterprise": SourceRev("enterprise", "b" * 40, enterprise)})
+    assert venvcheck.requirement_files(snapshot, tree) == [
+        ("odoo/requirements.txt", odoo / "requirements.txt"),
+        ("the repo's requirements.txt", tree / "requirements.txt")]

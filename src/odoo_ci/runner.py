@@ -29,7 +29,8 @@ from .store import Store
 from .templates import TemplateManager
 from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_modules,
                        specs_for_failures, specs_for_modules, specs_without_modules, worker_tags)
-from .worker import install_command, missing_test_deps, run_odoo, stray_tracebacks, tail_lines
+from .venvcheck import requirement_files, venv_warning
+from .worker import run_odoo, stray_tracebacks, tail_lines
 
 _logger = logging.getLogger(__name__)
 
@@ -273,12 +274,9 @@ class Runner:
         self.store.update_run(run_id, tags_spec=",".join(specs))
         if not specs:
             return "passed"
-        missing = missing_test_deps(env.python)
-        if missing:
-            self.store.add_warning(
-                run_id, f"the project venv lacks {', '.join(missing)}, which runbot has: without "
-                        "websocket-client every browser test (tours, JS suites) is skipped here. "
-                        f"Install: {install_command(env.python, missing)}")
+        warning = venv_warning(env.python, requirement_files(snapshot, tree), project.version)
+        if warning:
+            self.store.add_warning(run_id, warning)
 
         self.store.update_run(run_id, phase="prepare")
         prepared = f"odooci_run_{run_id}"

@@ -72,6 +72,7 @@ def test_module_run_reports_every_outcome_and_cleans_up(stack):
     log_ids = [r["test_id"] for r in stack.store.results(run["id"], ["error"]) if r["test_id"].startswith("log:")]
     assert log_ids == ["log:odoo.addons.odooci_fixture.tests.test_fixture"]
     assert run["tags_spec"] == "/odooci_fixture,/odooci_fixture_two"
+    assert not any("venv" in w for w in run["warnings"]), run["warnings"]  # the suite's venv matches
     assert run["head_sha"] and run["base_sha"] and "odoo" in run["snapshot"]
     failure = stack.store.result(next(r["id"] for r in stack.store.results(run["id"], ["fail"])))
     assert "deliberate failure" in failure["traceback"] and failure["log_tail"]

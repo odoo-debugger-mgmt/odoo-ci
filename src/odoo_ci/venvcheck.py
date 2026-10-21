@@ -10,12 +10,17 @@ import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from .errors import OdooCiError
+from .worker import install_command
+
+if TYPE_CHECKING:
+    from .sources import Snapshot
 
 # Test-only packages runbot's image has but Odoo's requirements.txt does not list (Step 0).
 # Without websocket-client Odoo *skips* every browser test (tours and JS suites).
@@ -158,3 +163,30 @@ def describe(gaps: list[Gap], limit: int | None = None) -> str:
     if differ:
         parts.append(_names(differ, limit))
     return "; ".join(parts)
+
+
+def requirement_files(snapshot: Snapshot, tree: Path) -> list[tuple[str, Path]]:
+    """(label, path) of each requirements.txt runbot would install: at the root of every source
+    export and of the client tree."""
+    found = [(f"{name}/requirements.txt", rev.path / "requirements.txt") for name, rev in snapshot.revs.items()]
+    found.append(("the repo's requirements.txt", tree / "requirements.txt"))
+    return [(label, path) for label, path in found if path.is_file()]
+
+
+def venv_warning(python: Path, files: list[tuple[str, Path]], version: str) -> str | None:
+    """One line for a run's warnings when the venv lacks or differs from what runbot installs."""
+    try:
+        info = probe(python)
+    except VenvProbeError as e:
+        return f"could not list the project venv's packages: {e}"
+    gaps = [gap for label, path in files
+            for gap in compare(info, parse_requirements(path.read_text(errors="replace")), label)]
+    gaps += compare(info, extra_requirements(version), "runbot's image")
+    if not gaps:
+        return None
+    text = f"the project venv differs from what runbot installs: {describe(gaps, limit=5)}."
+    if any(g.have is None and g.name == "websocket-client" for g in gaps):
+        text += " Without websocket-client every browser test (tours, JS suites) is skipped here."
+    if any(g.have is not None for g in gaps):
+        text += " Other versions than runbot's can change test results."
+    return f"{text} Install: {install_command(python, [g.spec for g in gaps])}"
