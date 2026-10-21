@@ -25,7 +25,7 @@ def fake_python(venv: Path, packages: dict[str, str] | None = None) -> Path:
     probe.write_text(json.dumps({"markers": default_environment(),
                                  "packages": SOME_EXTRAS if packages is None else packages}))
     python.write_text(f'#!/bin/sh\ncase "$2" in\n  "import sys"*) echo 3.12 ;;\n'
-                      f'  "import importlib.metadata"*) cat {probe} ;;\n  *) exit 0 ;;\nesac\n')
+                      f'  "import json, os, platform"*) cat {probe} ;;\n  *) exit 0 ;;\nesac\n')
     python.chmod(0o755)
     return python
 
