@@ -19,7 +19,7 @@
   - for a run, the `requirements.txt` at the root of each exported source (`odoo`, and `enterprise`/`design-themes` when they have one; today they do not) and of the client tree the run tests;
   - runbot's image extras that Odoo does not list: `websocket-client`, `phonenumbers`, `pdfminer.six`, checked for presence only;
   - for 16.0, `setuptools<81`, which provides `pkg_resources`.
-  - Runbot's other image extras (`aiosmtpd`, `paramiko`, `xmlsec`, `ocrmypdf`, …) are not checked. They matter to few modules (my call, stated to the user).
+  - Runbot's other image packages are checked by doctor only, never in runs (user's choice, 2026-10-21). The list is `RUNBOT_IMAGE_PACKAGES`: the `python3-*` packages of runbot's default image (`runbot/data/dockerfile_data.xml:74`) that Odoo 18 or enterprise imports and that are neither in Odoo's `requirements.txt` nor in the three test packages: `aiosmtpd`, `paramiko`, `xmlsec`, `dbfread`, `google-auth`, `PyJWT`, `mock`, `suds`. Without them, Odoo skips the tests that need them (e.g. `base` `TestIrMailServerSMTPD` without `aiosmtpd`). psxrunbot's own image may differ; the list comes from runbot's default.
 - **Two outcomes per requirement:**
   - **missing:** not installed;
   - **differs:** installed, but its version is outside the specifier.
@@ -29,6 +29,7 @@
 - **Run: one warning (user's choice).** It is a single line in `run["warnings"]`, listing what is missing and what differs, and ending with the install command. Different versions are reported too, because runbot installs the pins and another `lxml` or `Werkzeug` can change results. There is no new JSON field: `warnings` are already free text.
 - **Doctor:**
   - `<version> venv`: checks the sources' files at their configured branch (`git show <branch>:requirements.txt`, read-only), the extras, and 16.0's setuptools. It lists every gap. It is a WARN, except that 16.0 without `setuptools<81` stays a FAIL ("Odoo 16 cannot start").
+  - A new check `<version> image packages`: presence of `RUNBOT_IMAGE_PACKAGES`. WARN `lacks aiosmtpd, paramiko (runbot's image has them: tests needing them are skipped here)` with the install command; OK `runbot's image packages installed`. Separate from `<version> venv`, so the venv check keeps meaning "what runbot installs for every build".
   - A new check `requirements`, with a repo, only when the repo has a `requirements.txt` at its root. It checks that file against the venv of the repo's version and is a WARN with the full list.
 - **Fix command:** `worker.install_command(python, specs)`: pip when the venv has pip, else `uv pip install --python …`. `specs` is the exact requirement of each gap, without its marker (`lxml==5.2.1`, `websocket-client`, `'odoo_upgrade @ git+https://…'`; `shlex.quote` leaves `==` pins unquoted), so the command works from any directory.
 
@@ -86,6 +87,7 @@
     - versions are compared with `specifier.contains(have, prereleases=True)`;
     - a URL requirement or an empty specifier only needs presence;
     - an `InvalidVersion` counts as satisfying.
+  - `RUNBOT_IMAGE_PACKAGES = ["aiosmtpd", "paramiko", "xmlsec", "dbfread", "google-auth", "PyJWT", "mock", "suds"]` (doctor only, Task 3).
   - `RUNBOT_EXTRAS = ["websocket-client", "phonenumbers", "pdfminer.six"]` and `def extra_requirements(version: str) -> list[Requirement]`: the extras, plus `setuptools<81` for `"16.0"`.
   - `def describe(gaps: list[Gap], limit: int | None = None) -> str`. Example: `lacks websocket-client, phonenumbers; lxml 5.3.0 (wants ==5.2.1)`. Missing packages come first, then differing ones, in requirement order. With `limit`, each kind shows at most `limit` names, then `and N more`.
 
@@ -243,7 +245,7 @@ git commit -m "Runs warn once when the venv lacks or differs from what runbot in
 - Consumes: Task 1's `probe`, `parse_requirements`, `compare`, `extra_requirements`, `describe`, `Gap`; `worker.install_command`.
 - Produces:
   - `gitutil.show_file(repo: Path, ref: str, path: str) -> str | None`: `git show <ref>:<path>`, or `None` when the file or ref does not exist (read-only).
-  - Doctor check names: `<version> venv` (unchanged name) and a new `requirements`.
+  - Doctor check names: `<version> venv` (unchanged name), new `<version> image packages` and `requirements`.
 
 Doctor behaviour:
 - **`check_version`**, after the existing "does it run" probe:
@@ -252,6 +254,7 @@ Doctor behaviour:
   - **WARN**, for any other gap. The detail is `f"{where} {describe(gaps)}, unlike runbot"`, plus the existing websocket-client sentence when it is missing. The fix is `install_command(python, [g.spec for g in gaps])`.
   - **OK** otherwise: `f"{where}, matches runbot's requirements and test packages"`.
   - A probe failure is a FAIL: `could not list its packages: …`, with fix `recreate the venv {vc.venv}`.
+- **`check_version`** also appends `<version> image packages` (see Design decisions) after `<version> venv`, only when the venv runs and can be probed.
 - **`_repo_checks`:** when `project.root / "requirements.txt"` exists and the version's venv python exists, append `requirements`:
   - OK: `requirements.txt installed in {venv}`;
   - WARN: `requirements.txt: {describe(gaps)} in {venv} (runbot installs it)`, with the install command as the fix.
@@ -278,6 +281,11 @@ def test_version_check_compares_the_branchs_requirements(tmp_path):
 
 def test_a_matching_venv_is_ok(tmp_path): ...  # status OK, "matches runbot's requirements" in detail
 
+def test_image_packages_are_a_separate_doctor_check(tmp_path):
+    # venv with the requirements and RUNBOT_EXTRAS but no aiosmtpd/paramiko/…:
+    # "18.0 venv" is OK; "18.0 image packages" is WARN, "lacks aiosmtpd" in detail, "skipped" in detail,
+    # fix == install_command(python, missing names); with every image package installed it is OK
+
 def test_repo_requirements_are_checked_against_the_versions_venv(tmp_path):
     # client repo with requirements.txt "odoo_upgrade @ git+https://x/u@master"; venv without it
     # -> a check named "requirements", WARN, "lacks odoo_upgrade" in detail, fix installs the URL spec
@@ -292,9 +300,9 @@ def test_show_file_reads_a_file_at_a_ref(tmp_path):  # in tests/test_gitutil.py
 - [ ] **Step 3: Implement** `show_file`, then the doctor changes above. Remove the last uses of `missing_test_deps` and `RUNBOT_TEST_DEPS`.
 
 - [ ] **Step 4: Update the docs.**
-  - `docs/cli-json.md`: add `requirements` to the doctor check list ("with a repo that has a `requirements.txt`").
+  - `docs/cli-json.md`: add `<version> image packages` (per configured version with a working venv) and `requirements` to the doctor check list ("with a repo that has a `requirements.txt`").
   - `docs/guide.md`: say that runs and doctor compare the venv with every `requirements.txt` runbot installs (Odoo's, the client repo's) plus its three test packages, and report missing packages and other versions.
-  - `docs/backlog.md`: shrink "Broader venv check" to what is left (the image's other extras; the Python version of runbot's image vs the venv's).
+  - `docs/backlog.md`: shrink "Broader venv check" to what is left (psxrunbot's own image list vs runbot's default; system tools such as `faketime` and `ocrmypdf`; the Python version of runbot's image vs the venv's) and fold the `rl-renderPM` line into it.
 
 - [ ] **Step 5: Run the unit suite and the docs test.** Run: `uv run --extra dev python -m pytest -q`. Expected: all pass, `tests/test_docs.py` included.
 
