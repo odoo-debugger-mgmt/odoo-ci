@@ -77,7 +77,8 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 # Columns added after Phase 2: (table, column, declaration). Applied to existing databases.
 MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TEXT"),
               ("results", "level", "TEXT"), ("runs", "results_version", "INTEGER"),
-              ("results", "occurrences", "INTEGER")]
+              ("results", "occurrences", "INTEGER"), ("runs", "uncommitted_json", "TEXT"),
+              ("runs", "upstream_json", "TEXT")]
 # What a run reports. Bump it when runs start reporting errors older runs did not (2: tracebacks
 # logged at INFO; 3: WARNING records): a baseline recorded with another version is not reused
 # for labels.
@@ -87,10 +88,12 @@ TERMINAL = ("passed", "failed", "error", "cancelled", "aborted")
 BACKGROUND_MODES = ("baseline",)
 HISTORY_MODES = ("full", "changed", "module", "baseline")  # runs of whole modules: their durations feed sharding
 JSON_COLUMNS = {"args_json": "args", "snapshot_json": "snapshot", "warnings_json": "warnings",
-                "installed_json": "installed", "selection_json": "selection"}
+                "installed_json": "installed", "selection_json": "selection",
+                "uncommitted_json": "uncommitted_files", "upstream_json": "upstream"}
 KEY_TO_COLUMN = {key: column for column, key in JSON_COLUMNS.items()}
 RUN_FIELDS = {"status", "phase", "head_sha", "base_sha", "dirty", "snapshot", "tags_spec",
-              "workers", "error", "started_at", "finished_at", "warnings", "selection"}
+              "workers", "error", "started_at", "finished_at", "warnings", "selection",
+              "uncommitted_files", "upstream"}
 RESULT_COLUMNS = ("test_id", "module", "klass", "method", "status", "duration", "message",
                   "traceback", "log_tail", "label", "worker", "logfile", "fingerprint", "level",
                   "occurrences")
@@ -181,6 +184,8 @@ class Store:
                            "WHERE run_id = ? AND status = 'warn' GROUP BY 1", (run["id"],))
         run["log_warnings"] = {r["label"]: r["n"] for r in rows}
         run["queue"] = self.queue_info(run["id"]) if run["status"] == "queued" else None
+        run["uncommitted_files"] = run.get("uncommitted_files") or []
+        run["committed"] = bool((run.get("args") or {}).get("committed"))
         return run
 
     def get_run(self, run_id: int) -> dict | None:

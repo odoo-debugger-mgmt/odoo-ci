@@ -14,7 +14,7 @@ from .changes import analyse_changes
 from .config import Config
 from .errors import OdooCiError, RunCancelled, RunError, ScopeError
 from .fingerprint import last_line, result_fingerprint
-from .gitutil import changed_paths, content_key, is_dirty, merge_base, rev_parse
+from .gitutil import changed_paths, content_key, is_dirty, merge_base, rev_parse, upstream_status
 from .index import ModuleIndex, index_cache_dir, load_index, model_members, orm_members
 from .manifest import ModuleInfo, scan_addons
 from .odoo_cmd import OdooEnv, build_odoo_env, odoo_args
@@ -29,6 +29,7 @@ from .store import Store
 from .templates import TemplateManager
 from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_modules,
                        specs_for_failures, specs_for_modules, specs_without_modules, worker_tags)
+from .uncommitted import find_uncommitted, uncommitted_warning
 from .venvcheck import requirement_files, venv_warning
 from .worker import run_odoo, stray_tracebacks, tail_lines
 
@@ -223,7 +224,8 @@ class Runner:
         base = merge_base(root, "HEAD", project.base_ref)
         on_base = mode in ON_BASE_MODES
         self.store.update_run(run_id, head_sha=base if on_base else rev_parse(root, "HEAD"), base_sha=base,
-                              dirty=0 if on_base else int(is_dirty(root)), phase="sources")
+                              dirty=0 if on_base else int(is_dirty(root)),
+                              upstream=None if on_base else upstream_status(root), phase="sources")
         snapshot = self.sources.current(project.version)
         base_tree, warnings = self.sources.export_client_tree(project, base)
         self.store.update_run(run_id, snapshot=snapshot.shas())
@@ -236,6 +238,8 @@ class Runner:
         env = build_odoo_env(self.cfg, project, snapshot, tree)
         index = scan_addons(env.scan_dirs())
         roots = client_modules(tree, settings.modules, settings.exclude_modules)
+        if not on_base:
+            self._report_uncommitted(run_id, root, roots, index)
         if not settings.submodules:
             found = submodule_only_deps(roots, tree, index)
             if found:
@@ -308,6 +312,19 @@ class Runner:
         self.store.update_run(run_id, phase="tests")
         return self._run_tests(run_id, env, prepared, self._shards(run, specs, index), rdir, cancel, dbs,
                                exclude=exclude, at_install=at_install, found=found)
+
+    def _report_uncommitted(self, run_id: int, root: Path, roots: list[str],
+                            index: dict[str, ModuleInfo]) -> None:
+        """Files in the module folders runbot will not see (it tests the pushed commit)."""
+        try:
+            found = find_uncommitted(root, roots, index)
+        except OdooCiError as e:
+            self.store.add_warning(run_id, f"could not list the files runbot will not see: {e}")
+            return
+        self.store.update_run(run_id, uncommitted_files=[f.to_json() for f in found])
+        warning = uncommitted_warning(found)
+        if warning:
+            self.store.add_warning(run_id, warning)
 
     def _specs(self, run_id: int, mode: str, args: dict, *, available: set[str], roots: list[str],
                changed: list[str], index: dict[str, ModuleInfo]) -> list[str]:

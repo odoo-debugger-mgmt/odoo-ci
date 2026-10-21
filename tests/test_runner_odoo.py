@@ -323,6 +323,7 @@ def test_baseline_runs_the_base_branch_not_the_working_tree(stack):
         test_file.write_text(original)
 
     assert run["head_sha"] == run["base_sha"] and run["dirty"] == 0
+    assert run["upstream"] is None and run["uncommitted_files"] == []
     assert outcomes(stack, run["id"])[("TestFixtureOutcomes", "test_fail")] == "fail"  # base still fails
     assert len(at_install_results(stack, run["id"])) == 1  # a full run: the at_install part ran
     assert stack.store.find_baseline(run["project_id"], run["snapshot"], run["base_sha"])["id"] == run["id"]
@@ -375,3 +376,23 @@ def test_warnings_never_fail_a_run(stack):
 
     assert run["status"] == "passed", run["error"]
     assert any("odooci_unknown" in r["message"] for r in stack.store.results(run["id"], ["warn"]))
+
+
+def test_a_run_names_the_files_runbot_will_not_see(stack):
+    init = stack.repo / "odooci_fixture_two" / "__init__.py"
+    wizard = stack.repo / "odooci_fixture_two" / "wizard.py"
+    original = init.read_text()
+    init.write_text(original + "from . import wizard\n")
+    wizard.write_text("X = 1\n")
+    try:
+        run = start(stack, "module", modules=["odooci_fixture_two"])
+    finally:
+        init.write_text(original)
+        wizard.unlink()
+
+    assert run["status"] == "passed", run["error"]
+    assert run["uncommitted_files"] == [{"path": "odooci_fixture_two/wizard.py", "ignored": False,
+                                         "effect": "install",
+                                         "why": "imported by odooci_fixture_two/__init__.py"}]
+    assert [w for w in run["warnings"] if w.startswith("runbot will not see 1 path that is not committed")]
+    assert run["upstream"] == {"ref": None, "ahead": None, "behind": None}  # only staging is pushed

@@ -380,3 +380,31 @@ def test_a_baseline_recorded_before_warnings_were_reported_is_not_reused(store, 
     store._exec("UPDATE runs SET results_version = 2 WHERE id = ?", (run_id,))
 
     assert store.find_baseline(pid, {"odoo": "1"}, "aaa") is None
+
+
+def test_runs_carry_uncommitted_files_upstream_and_committed(store, tmp_path):
+    pid, rid = new_run(store, tmp_path / "repo")
+    run = store.get_run(rid)
+    assert run["uncommitted_files"] == [] and run["upstream"] is None and run["committed"] is False
+
+    files = [{"path": "m/a.py", "ignored": False, "effect": "install", "why": "x"}]
+    store.update_run(rid, uncommitted_files=files, upstream={"ref": "origin/x", "ahead": 2, "behind": 0})
+    for run in (store.get_run(rid), store.list_runs(tmp_path / "repo")[0]):
+        assert run["uncommitted_files"] == files
+        assert run["upstream"] == {"ref": "origin/x", "ahead": 2, "behind": 0}
+
+    committed = store.create_run(pid, "fast", {"repo": str(tmp_path / "repo"), "committed": True})
+    assert store.get_run(committed)["committed"] is True
+
+
+def test_old_databases_gain_the_uncommitted_and_upstream_columns(tmp_path):
+    path = tmp_path / "old.sqlite"
+    db = sqlite3.connect(path)
+    db.executescript(OLD_SCHEMA)
+    db.close()
+
+    store = Store(path)
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    run_id = store.create_run(pid, "fast", {})
+    store.update_run(run_id, upstream={"ref": None, "ahead": None, "behind": None})
+    assert store.get_run(run_id)["upstream"] == {"ref": None, "ahead": None, "behind": None}
