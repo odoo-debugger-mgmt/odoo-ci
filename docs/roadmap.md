@@ -1,4 +1,4 @@
-# Roadmap — what is left (as of 2026-10-21)
+# Roadmap — what is left (as of 2026-10-21, after row 2)
 
 Planning unit: one **session** = one agent session through design → plan → execution → final
 review, like the venv check (2026-10-20/21). Dates assume about one session per working day and are
@@ -14,7 +14,7 @@ those break the tool's promise. Then full-run fidelity, then speed, then the pla
 |---|--------|------|------|--------|---------------------|
 | **M1** | | **Close the green-here, red-on-runbot holes** | | | |
 | 1 ✓ | Wed 10-21 | Untracked/ignored files in module folders, unpushed commits (done: `uncommitted.py`, `--committed`) | S | gap 1; backlog "Runbot parity" | — |
-| 2 | Fri 10-23 | Refresh the excluded-tests list (18.0; find 16.0/17.0/19.0) + venv minors (BOM, pip-compile lines) | S | gap 4; backlog "From the runbot source"; handoff 2026-10-21 | a recent psxrunbot build per version, read with the sandbox off |
+| 2 ✓ | Wed 10-21 | Refresh the excluded-tests list + venv minors (done: 16.0–19.0 from builds of 2026-10-21; found psxrunbot's new build layout — install_all, a separate JS-suite build, pre-commit: `docs/measurements/runbot-builds-2026-10-21.md`) | S | gap 4; backlog "From the runbot source"; handoff 2026-10-21 | — |
 | 3 | Mon 10-26 | "Baseline, different error": match failures on message fingerprint too | S | gap 5; backlog "Labels and baselines" | name of the new label |
 | 4 | Tue 10-27 | Check template builds for stray tracebacks/warnings; document "no network on runbot" | S | gap 9; backlog "Errors and warnings" | — |
 | **M2** | | **Full-run fidelity** | | | |
@@ -38,7 +38,7 @@ Running total: about 19 sessions, mid-November for M1–M5 and late November for
 
 ## Not scheduled (decide later)
 - psxrunbot configuration for client submodules (backlog "Submodules"): needs the psxrunbot owners.
-- Lint and static checks runbot may run (gap 13): unknown whether psxrunbot enables them.
+- Lint and static checks (gap 13): psxrunbot runs pre-commit when a repo has a config; no local client repo has one (backlog).
 - psxrunbot's own image package list and `.odoorc` defaults (gaps 2, 15): need a psxrunbot build log.
 - Timeouts, log size limit, duplicate module names (gaps 10–12): low importance.
 
