@@ -15,14 +15,20 @@ from .errors import ConfigError
 CONFIG_PATH = Path(os.environ.get("ODOOCI_CONFIG", "~/.config/odoo-ci/config.toml")).expanduser()
 SUPPORTED_VERSION = re.compile(r"^(1[6-9]|[2-9]\d)\.0$")
 SOURCE_PREFIXES = {"enterprise": "enterprise", "design-themes": "design-themes"}
-# Known-broken tests psxrunbot excludes, per version (seen in its build logs, 2026-10-01).
+# Known-broken tests psxrunbot excludes, per version: the `-` tags its known errors add to every
+# test build (`_disabling_tags`), read from build logs (docs/measurements/runbot-builds-2026-10-21.md).
 # Used when a version's config has no `exclude_tests` key; `exclude_tests = []` means none.
 DEFAULT_EXCLUDE_TESTS: dict[str, tuple[str, ...]] = {
-    "18.0": (
+    "16.0": (),  # at_install build 789683, 2026-10-01
+    "17.0": (  # build 806587, 2026-10-21
+        "-/sale_management/tests/test_sale_ui.py:TestUi.test_04_portal_sale_signature_without_name_tour",
+    ),
+    "18.0": (  # builds 789454 (2026-10-01) and 806968 (2026-10-21)
         "-.test_unit_desktop[@html_editor/toolbar/should not close cropper while loading media]",
         "-.test_unit_mobile[@html_editor/toolbar/should not close cropper while loading media]",
         "-/stock/tests/test_report_tours.py:TestStockReportTour.test_context_from_warehouse_filter",
     ),
+    "19.0": (),  # build 806845, 2026-10-21
 }
 
 

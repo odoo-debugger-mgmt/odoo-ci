@@ -18,8 +18,8 @@ Each finding says what it is based on:
 
 | # | Runbot behaviour | odoo-ci | Limits |
 |---|---|---|---|
-| 1 | at_install build: fresh DB, `-i <client modules> --test-tags -post_install,<exclusions>`; each module's at_install tests run right after it installs [L] | `runner.at_install_plan` (full/baseline: every client module), `runner._at_install_part`, `testspec.at_install_tags` | Outside `--full`, only the selected modules and their closure are installed there (documented in `docs/guide.md`) |
-| 2 | post_install build: installed DB, `--test-tags -at_install,<exclusions>`, no `-i`/`-u` [L] | `testspec.worker_tags` (always `-at_install`, in every mode); workers on clones of the prepared DB | The DB is built differently: see Missing 3 |
+| 1 | at_install build: fresh DB, `-i <client modules> --test-tags -post_install,<exclusions>`; each module's at_install tests run right after it installs [L; same on 2026-10-21] | `runner.at_install_plan` (full/baseline: every client module), `runner._at_install_part`, `testspec.at_install_tags` | Outside `--full`, only the selected modules and their closure are installed there (documented in `docs/guide.md`) |
+| 2 | post_install build: installed DB, `--test-tags -at_install,<exclusions>`, no `-i`/`-u` [L]. Since mid-October (17.0–19.0) also `/<every module on the addons path>` (no effect today) and `-:WebSuite.test_unit_desktop`, which runs in a `test_js_suite` build of its own on the same DB [L, `runbot-builds-2026-10-21.md`] | `testspec.worker_tags` (always `-at_install`, in every mode); workers on clones of the prepared DB | The DB is built differently: see Missing 3 |
 | 3 | The post_install DB is installed before its test step [L: the log starts at `loading 119 modules`; how it was installed is not shown] | `templates.TemplateManager._build` (`-i` without `--test-enable`), `runner._prepare` (no tests) | Whether psxrunbot installs it with `--test-enable` is unknown [?] |
 | 4 | `-i` = the repo-root modules [L] | `scope.client_modules` (installable root modules); `.odoo-ci.toml` `modules` / `exclude_modules` | psxrunbot's repo/trigger module filters (`repo.py:124`) are not visible [?]; Step 0 shows every root module |
 | 5 | Odoo pulls in the closure and the auto_install modules [L] | `scope.compute_scope`, `scope.modules_to_install` (auto_install left to Odoo), `runner._execute` drops specs of auto_install modules Odoo skipped | |
@@ -79,7 +79,8 @@ Sorted by importance. "Green where red" means odoo-ci can pass a change psxrunbo
 
 ### 3. post_install DB = base install + `-u`, not a fresh install of the head — high · M
 - runbot: a build only has the head sources, so its post_install DB is the head installed from
-  scratch. [L/S; how psxrunbot installs it exactly is not in the log]
+  scratch. [L/S] On 17.0–19.0, psxrunbot's post_install and JS-suite builds restore the DB of an
+  `install_all` build (`-i <client roots>`, no tests) of the head [L, 2026-10-21: `runbot-builds-2026-10-21.md`].
 - odoo-ci: the template installs the merge base (`templates.TemplateManager._build`), then
   `runner._prepare` runs `-u <changed>` / `-i <new>`. This happens in every mode, `--full` included.
   Only the at_install part is a fresh install of the head.
@@ -92,7 +93,8 @@ Sorted by importance. "Green where red" means odoo-ci can pass a change psxrunbo
 ### 4. Excluded tests are a static snapshot — medium · S (in backlog: "Excluded tests drift")
 - runbot: every known error with `test_tags` adds `-<tag>` within its min/max version, and is dropped
   for a bundle that contains the fixing PR (`build_error.py:662-689`, `build_config.py:829-835`). [S, L]
-- odoo-ci: `DEFAULT_EXCLUDE_TESTS` from 2026-10-01, 18.0 only. Unknown for 16.0/17.0 [?]; 19.0 had none [L].
+- odoo-ci: `DEFAULT_EXCLUDE_TESTS`, a snapshot of 2026-10-21 for 16.0–19.0 (16.0 from 2026-10-01) [L:
+  `runbot-builds-2026-10-21.md`, which also says how to refresh it].
 - why: a test psxrunbot started excluding fails here (red where green; usually labelled `baseline`).
   A test it re-enabled is skipped here: green where red when the PR breaks it.
 
@@ -150,8 +152,11 @@ Sorted by importance. "Green where red" means odoo-ci can pass a change psxrunbo
 - runbot: can run Odoo's `test_lint` module (pylint, eslint, manifest checks; example in
   `documentation/dynamic_config.md`) and semgrep on added lines with commit/file limits
   (`build_config.py:1578-1593`, `1819-1880`). [S]
-- odoo-ci: none. Whether psxrunbot runs either is unknown [?]: Step 0 shows only the at_install and
-  post_install builds, and `test_lint` is not in their module list.
+- psxrunbot: a `precommit` build runs `pre-commit run --all-files` when the client repo has a
+  `.pre-commit-config.yaml`, and skips otherwise (17.0 build 806585, 2026-10-21) [L]. No `test_lint` or
+  semgrep build seen.
+- odoo-ci: none. None of the 18 client repos in `~/Dev/custom` has a pre-commit config (2026-10-21), so
+  nothing is lost today (backlog).
 
 ### 14. Python version and locale — low · S
 - runbot: Python 3.12 [L], `LANG=C.UTF-8` (`dockerfile_data.xml:44-49`) [S].

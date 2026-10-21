@@ -102,7 +102,9 @@ def test_exclude_tests_default_per_version_and_explicit_override(tmp_path):
     assert cfg.versions["18.0"].exclude_tests == DEFAULT_EXCLUDE_TESTS["18.0"]
     assert len(DEFAULT_EXCLUDE_TESTS["18.0"]) == 3
     assert all(t.startswith("-") for t in DEFAULT_EXCLUDE_TESTS["18.0"])
-    assert cfg.versions["17.0"].exclude_tests == ()
+    assert cfg.versions["17.0"].exclude_tests == (
+        "-/sale_management/tests/test_sale_ui.py:TestUi.test_04_portal_sale_signature_without_name_tour",)
+    assert DEFAULT_EXCLUDE_TESTS["16.0"] == () and DEFAULT_EXCLUDE_TESTS["19.0"] == ()
     assert cfg.versions["19.0"].exclude_tests == ("-/x",)
 
     path.write_text('[versions."18.0"]\nvenv = "/v"\nexclude_tests = []\n'
