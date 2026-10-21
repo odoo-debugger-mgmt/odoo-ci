@@ -257,3 +257,19 @@ def test_client_files_check_names_what_runbot_needs(tmp_path):
     commit_all(repo, "add b")
     check = next(c for c in doctor.check_repo(repo, cfg) if c.name == "client files")
     assert (check.status, check.detail) == (doctor.OK, "every file in the module folders is committed")
+
+
+def test_client_files_fix_never_force_adds_a_folder(tmp_path):
+    repo = make_repo(tmp_path / "psae-acme", {".gitignore": "n/\n*.csv\n",
+                                              "m/__manifest__.py": manifest(depends=["n"], data=["d.csv"]),
+                                              "m/__init__.py": ""}, branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    write_files(repo, {"m/d.csv": "", "n/__init__.py": "", "n/__manifest__.py": manifest(), "m/x.py": ""})
+    write_files(repo, {"m/models.py": ""})
+
+    check = next(c for c in doctor.check_repo(repo, cfg) if c.name == "client files")
+    assert check.status == doctor.WARN
+    assert f"git -C {repo} add -f -- m/d.csv" in check.fix
+    assert "-f -- n/" not in check.fix and "n/ is ignored by .gitignore" in check.fix

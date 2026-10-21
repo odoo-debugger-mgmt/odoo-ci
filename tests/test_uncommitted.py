@@ -2,7 +2,8 @@ import pytest
 
 from odoo_ci.manifest import scan_addons
 from odoo_ci.scope import client_modules
-from odoo_ci.uncommitted import Uncommitted, asset_matches, find_uncommitted, uncommitted_warning
+from odoo_ci.uncommitted import (STORED, Uncommitted, asset_matches, find_uncommitted, stored_json,
+                                  uncommitted_warning)
 from tests.helpers import make_repo, manifest, write_files
 
 
@@ -127,3 +128,17 @@ def test_one_path_reads_singular():
 
 def test_no_warning_when_everything_is_committed():
     assert uncommitted_warning([]) is None
+
+
+def test_node_modules_is_noise(tmp_path):
+    repo = module_repo(tmp_path, {".gitignore": "node_modules/\n"})
+    write_files(repo, {f"m/static/node_modules/pkg/f{i}.js": "" for i in range(5)})
+    assert found(repo) == []
+
+
+def test_stored_entries_are_capped_most_important_first():
+    entries = [Uncommitted("m/a.py", False, "install", "x")] + \
+              [Uncommitted(f"m/f{i:03}.txt", False, "other", "") for i in range(150)]
+    stored = stored_json(entries)
+    assert len(stored) == STORED == 100
+    assert stored[0] == {"path": "m/a.py", "ignored": False, "effect": "install", "why": "x"}

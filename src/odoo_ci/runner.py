@@ -30,7 +30,7 @@ from .store import Store
 from .templates import TemplateManager
 from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_modules,
                        specs_for_failures, specs_for_modules, specs_without_modules, worker_tags)
-from .uncommitted import find_uncommitted, uncommitted_warning
+from .uncommitted import find_uncommitted, stored_json, uncommitted_warning
 from .venvcheck import requirement_files, venv_warning
 from .worker import run_odoo, stray_tracebacks, tail_lines
 
@@ -333,7 +333,7 @@ class Runner:
         except OdooCiError as e:
             self.store.add_warning(run_id, f"could not list the files runbot will not see: {e}")
             return
-        self.store.update_run(run_id, uncommitted_files=[f.to_json() for f in found])
+        self.store.update_run(run_id, uncommitted_files=stored_json(found))
         warning = uncommitted_warning(found)
         if warning:
             self.store.add_warning(run_id, warning)

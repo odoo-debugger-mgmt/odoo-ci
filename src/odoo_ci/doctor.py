@@ -212,10 +212,22 @@ def _uncommitted_check(root: Path, roots: list[str]) -> Check:
                                          f"none needed (e.g. {found[0].path})")
     what = "break its install" if any(f.effect == "install" for f in needed) else "change its tests"
     shown = ", ".join(f.path for f in needed[:5]) + (", …" if len(needed) > 5 else "")
-    force = " -f" if any(f.ignored for f in needed) else ""
     return Check("client files", WARN,
                  f"runbot will not see {_plural(len(needed), 'uncommitted path')} that {what}: {shown}",
-                 f"git -C {root} add{force} -- {' '.join(shlex.quote(f.path) for f in needed)}")
+                 _add_command(root, needed))
+
+
+def _add_command(root: Path, needed: list) -> str:
+    """`git add` for what runbot needs; `-f` only for ignored files, never for a folder (it would
+    add the folder's ignored bytecode too): an ignored folder must be un-ignored first."""
+    def add(flag: str, paths: list) -> str:
+        return f"git -C {root} add{flag} -- {' '.join(shlex.quote(f.path) for f in paths)}"
+    plain = [f for f in needed if not f.ignored]
+    forced = [f for f in needed if f.ignored and not f.path.endswith("/")]
+    folders = [f.path for f in needed if f.ignored and f.path.endswith("/")]
+    parts = ([add("", plain)] if plain else []) + ([add(" -f", forced)] if forced else [])
+    parts += [f"{d} is ignored by .gitignore: un-ignore it, then git -C {root} add -- {d}" for d in folders]
+    return "; ".join(parts)
 
 
 def _requirements_check(path: Path, vc: VersionConfig | None) -> list[Check]:

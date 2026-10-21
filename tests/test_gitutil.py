@@ -163,3 +163,13 @@ def test_tracked_dirs_lists_folders_and_submodules(tmp_path):
     commit_all(repo, "add submodule")
     write_files(repo, {"junk/x.py": ""})
     assert tracked_dirs(repo) == (frozenset({"a", "a/b", "vendor"}), frozenset({"vendor/internal"}))
+
+
+def test_upstream_prefers_the_pushed_branch_over_the_base_branch_it_was_cut_from(tmp_path):
+    repo = _pushed(tmp_path)
+    git(repo, "checkout", "-q", "-b", "feat", "--track", "origin/main")  # git's default for checkout -b … origin/main
+    commit_all(repo, "feature")
+    assert upstream_status(repo) == {"ref": None, "ahead": None, "behind": None}  # feat never pushed
+    git(repo, "push", "-q", "origin", "feat")  # without -u: @{u} stays origin/main
+    git(repo, "fetch", "-q", "origin")
+    assert upstream_status(repo) == {"ref": "origin/feat", "ahead": 0, "behind": 0}

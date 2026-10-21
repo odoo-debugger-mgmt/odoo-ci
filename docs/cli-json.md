@@ -54,7 +54,7 @@ meaning.
   commit's export (`odoo-ci run --committed`), as runbot does, not the working tree. `dirty` still
   says whether the checkout had uncommitted changes, which such a run did not test.
 - `upstream`: how far `HEAD` is from the branch runbot builds, from local refs (as of the last
-  `git fetch`): `ref` is the branch's upstream, else `origin/<branch>`; `ahead` = commits runbot has
+  `git fetch`): `ref` is `origin/<branch>`, else an upstream of the same name (see below); `ahead` = commits runbot has
   not seen, `behind` = commits on `ref` not in `HEAD`. `{"ref": null, "ahead": null, "behind": null}`:
   the branch was never pushed. `null` on a detached HEAD and for base-branch runs.
 - `uncommitted_files`: untracked and ignored files in the client's module folders. Runbot tests the
@@ -64,7 +64,12 @@ meaning.
   `assets` glob, a whole module nothing depends on) or `other`. A module whose manifest is not
   committed is one entry, `"<module>/"`. `ignored`: hidden by `.gitignore` (`git add -f`). `why`
   says what needs it (`""` for `other`). `[]` when the run did not check (base-branch and
-  `--committed` runs, older runs). The run's `warnings` list them too.
+  `--committed` runs, older runs). At most 100 entries, `install` first, then `tests`, then `other`;
+  the run's warning counts them all. `node_modules`, `__pycache__`, hidden files and editor leftovers
+  are never listed. The run's `warnings` list them too.
+- `upstream` and runbot: runbot builds the branch of the same name, so `ref` is `origin/<branch>`,
+  or `@{u}` only when it has that name (a branch cut with `git checkout -b feat origin/18.0` tracks
+  the base branch, which says nothing about `feat`).
 - `queue`: `null` unless the run is `queued`; then `{"ahead": N, "running": <run id> | null}`: how many
   queued runs start before it (interactive runs before background baselines, then oldest first) and
   the run in progress.

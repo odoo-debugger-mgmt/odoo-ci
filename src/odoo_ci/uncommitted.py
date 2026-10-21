@@ -19,6 +19,8 @@ from .manifest import MANIFEST, ModuleInfo, read_manifest
 EFFECTS = ("install", "tests", "other")
 GROUP_TITLES = {"install": "breaks runbot's install", "tests": "runbot's tests differ", "other": "not seen"}
 SHOWN = 10  # paths per group in the warning
+STORED = 100  # entries kept on the run (the warning counts them all)
+NOISE_DIRS = ("__pycache__", "node_modules")
 NOISE_SUFFIXES = (".pyc", ".pyo", ".swp", ".swo", "~", ".orig", ".rej")
 ASSET_DIRECTIVES_WITHOUT_PATH = ("include", "remove")
 
@@ -41,7 +43,7 @@ def _plural(n: int, word: str) -> str:
 def is_noise(path: str) -> bool:
     """Bytecode, editor and merge leftovers, hidden files: never part of a module."""
     parts = path.split("/")
-    return any(p == "__pycache__" or p.startswith(".") for p in parts) or path.endswith(NOISE_SUFFIXES)
+    return any(p in NOISE_DIRS or p.startswith(".") for p in parts) or path.endswith(NOISE_SUFFIXES)
 
 
 def asset_matches(pattern: str, path: str) -> bool:
@@ -171,6 +173,11 @@ def find_uncommitted(repo: Path, roots: list[str], index: dict[str, ModuleInfo])
             effect, why = _classify(repo, module, path, refs)
             found.append(Uncommitted(path, path in ignored_set, effect, why))
     return sorted(found, key=lambda f: (EFFECTS.index(f.effect), f.path))
+
+
+def stored_json(found: list[Uncommitted]) -> list[dict]:
+    """What a run keeps: the first STORED entries, which come most important first."""
+    return [f.to_json() for f in found[:STORED]]
 
 
 def _item(f: Uncommitted) -> str:

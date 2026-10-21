@@ -85,16 +85,21 @@ def untracked_files(repo: Path, pathspecs: list[str]) -> tuple[list[str], list[s
 def upstream_status(repo: Path) -> dict | None:
     """How far HEAD is from the branch runbot builds, from local refs only (no fetch).
 
-    None on a detached HEAD; `ref` None when the branch has no upstream and no `origin/<branch>`.
+    Runbot builds the branch of the same name: `origin/<branch>`, else an upstream (`@{u}`) of
+    that name on another remote. `git checkout -b feat origin/18.0` sets `@{u}` to the base
+    branch, which runbot does not build for `feat`. None on a detached HEAD; `ref` None when
+    the branch was never pushed.
     """
     branch = current_branch(repo)
     if branch is None:
         return None
-    ref = git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False) or None
-    if ref is not None and rev_parse(repo, ref) is None:
-        ref = None
-    if ref is None and rev_parse(repo, f"refs/remotes/origin/{branch}") is not None:
+    ref = None
+    if rev_parse(repo, f"refs/remotes/origin/{branch}") is not None:
         ref = f"origin/{branch}"
+    else:
+        upstream = git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False)
+        if upstream.partition("/")[2] == branch and rev_parse(repo, upstream) is not None:
+            ref = upstream
     counts = git(repo, "rev-list", "--left-right", "--count", f"{ref}...HEAD", check=False).split() if ref else []
     if len(counts) != 2:
         return {"ref": None, "ahead": None, "behind": None}
