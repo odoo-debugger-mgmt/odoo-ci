@@ -5,7 +5,8 @@ import ast
 from dataclasses import dataclass
 from pathlib import Path
 
-from .errors import ScopeError
+from .errors import GitError, ScopeError
+from .gitutil import tracked_dirs
 
 MANIFEST = "__manifest__.py"
 
@@ -66,8 +67,23 @@ def module_containers(tree: Path, depth: int = CONTAINER_DEPTH) -> list[Path]:
     Searched down to `depth` levels below `tree`; module directories, hidden directories,
     symlinks (never a submodule; may lead to another Odoo tree) and SKIP_CONTAINER_DIRS are
     not searched, nor are unreadable directories. Sorted, a directory before those inside it.
+    In a git checkout, only folders git tracks something in, and submodules, are searched: an
+    untracked folder does not exist on runbot. An export holds only committed files anyway.
     """
     found: list[Path] = []
+    tracked = None
+    if (tree / ".git").exists():
+        try:
+            tracked = tracked_dirs(tree)
+        except GitError:  # not a repo git can read: search every folder, as for an export
+            pass
+
+    def is_tracked(d: Path) -> bool:
+        if tracked is None:
+            return True
+        rel = d.relative_to(tree).as_posix()
+        dirs, gitlinks = tracked
+        return rel in dirs or any(rel == g or rel.startswith(g + "/") for g in gitlinks)
 
     def readable_module(d: Path) -> bool:
         try:
@@ -79,7 +95,7 @@ def module_containers(tree: Path, depth: int = CONTAINER_DEPTH) -> list[Path]:
         try:
             children = sorted(c for c in d.iterdir()
                               if c.is_dir() and not c.is_symlink() and not c.name.startswith(".")
-                              and c.name not in SKIP_CONTAINER_DIRS)
+                              and c.name not in SKIP_CONTAINER_DIRS and is_tracked(c))
         except OSError:
             return
         modules = [c for c in children if readable_module(c)]

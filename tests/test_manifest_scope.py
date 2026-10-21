@@ -7,6 +7,7 @@ from odoo_ci.errors import ScopeError
 from odoo_ci.manifest import module_containers, read_manifest, scan_addons
 from odoo_ci.scope import (client_modules, compute_scope, dependents, modules_to_install, scope_added,
                            submodule_only_deps)
+from tests.helpers import commit_all, git, make_repo, manifest, write_files
 
 
 def mod(root: Path, name: str, **manifest) -> Path:
@@ -210,3 +211,23 @@ def test_submodule_only_deps_names_a_nested_submodule_by_its_path(tmp_path, std)
     mod(client / "odoo-ps" / "psae-internal", "deep", depends=["base"])
     without = scan_addons([client, std])
     assert submodule_only_deps(["a"], client, without) == [("deep", "a", "odoo-ps/psae-internal")]
+
+
+def test_module_containers_of_a_checkout_skip_untracked_and_ignored_folders(tmp_path):
+    repo = make_repo(tmp_path / "r", {".gitignore": "ignored/\n", "vendor/x/__manifest__.py": manifest()})
+    write_files(repo, {"backup/old/y/__manifest__.py": manifest(), "ignored/z/__manifest__.py": manifest()})
+    assert module_containers(repo) == [repo / "vendor"]
+
+
+def test_module_containers_of_a_checkout_include_submodules(tmp_path):
+    sub = make_repo(tmp_path / "sub", {"m/__manifest__.py": manifest()})
+    repo = make_repo(tmp_path / "r", {"top/__manifest__.py": manifest()})
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "odoo-ps/psae-internal")
+    commit_all(repo, "add submodule")
+    assert repo / "odoo-ps" / "psae-internal" in module_containers(repo)
+
+
+def test_untracked_folder_does_not_trigger_the_submodule_only_check(tmp_path):
+    repo = make_repo(tmp_path / "r", {"a/__init__.py": "", "a/__manifest__.py": manifest(depends=["y"])})
+    write_files(repo, {"backup/old/y/__manifest__.py": manifest()})
+    assert submodule_only_deps(["a"], repo, scan_addons([repo])) == []
