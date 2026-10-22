@@ -27,7 +27,7 @@ those break the tool's promise. Then full-run fidelity, then speed, then the pla
 | 10 ✓ | Thu 11-05 | Narrow rule (b) for views (−10% aimshee selected classes) + `base:TestReports` selection (done 10-22: `view_touched`, `forms`, `reports`) | S–M | backlog "Selection" | — |
 | **M4** | | **Phase 5: invalidation and flaky tests** | | | |
 | 11–12 ✓ | Fri 11-06 → Mon 11-09 | Invalidate templates/baselines when the Odoo snapshot moves (done 10-22: carry-over when the update misses the scope); `flaky` label and retry of failed tours on a fresh clone (also load-induced flakiness, gap 6) | M–L | spec phase 5; backlog "Labels and baselines" | retry policy (how many, which tests) |
-| — | Tue 11-10 | **Minors sweep 2** (selection classification gaps, docs) | S | backlog | — |
+| — | Tue 11-10 | **Minors sweep 2** (partly, 10-22: comment/blank lines in a class, ORM magic fields, imported field classes, the base model's methods) (selection classification gaps, docs) | S | backlog | — |
 | **M5** | | **Phase 4: dashboard and pre-push hook** | | | |
 | 13–14 ✓ | Wed 11-11 → Thu 11-12 | Pre-push hook (fast run, block on `new` failures) and a local dashboard of runs (done 10-22: `hook install/run`, `hook = warn|block`, `odoo-ci dashboard`) | M | spec phase 4 | what the dashboard is for; whether the hook blocks or warns |
 | **M6** | | **Phase 6: traced impact map** | | | |
