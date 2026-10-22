@@ -295,3 +295,60 @@ def test_gc_keeps_base_and_head_templates_apart(tmp_path):
 
     assert sorted(dropped) == ["odooci_tpl_None0", "odooci_tpl_head0"]
     assert {t["key"] for t in store.list_templates()} == {"None1", "None2", "head1", "head2"}
+
+
+def head_manager(tmp_path, monkeypatch, returncode=0):
+    """A TemplateManager whose Odoo runs are faked: each build logs one warning and prints a traceback."""
+    from types import SimpleNamespace
+
+    from odoo_ci import templates
+    from odoo_ci.worker import WorkerResult
+
+    builds = []
+
+    def fake_run_odoo(env, args, events, *, on_event, cancel, timeout, stdout):
+        builds.append(args)
+        on_event(warning_event("odoo.fields", "Field a.b: unknown parameter 'tracking'"))
+        stdout.write_text(STRAY + "\n")
+        return WorkerResult(returncode=returncode)
+
+    monkeypatch.setattr(templates, "run_odoo", fake_run_odoo)
+    monkeypatch.setattr(templates, "odoo_args", lambda env, **kw: ["-i", ",".join(kw["install"])])
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    pg = SimpleNamespace(drop=lambda name: None, installed_modules=lambda name: ["base", "m"],
+                         rename=lambda a, b: None, exists=lambda name: True)
+    tm = TemplateManager(make_config(tmp_path / "data"), store, pg, FakeSources())
+    tree = tmp_path / "repo"
+    module(tree, "m", {"models.py": "x = 1"})
+    kwargs = dict(project_id=pid, env=SimpleNamespace(version="18.0", demo=None),
+                  snapshot=SimpleNamespace(shas=lambda: {"odoo": "a"}, revs={}), tree=tree, roots=["m"],
+                  scope=["base", "m"], index=scan_addons([tree]), logdir=tmp_path, cancel=threading.Event())
+    return tm, store, kwargs, builds
+
+
+def test_ensure_head_builds_once_and_keeps_its_events(tmp_path, monkeypatch):
+    tm, store, kwargs, builds = head_manager(tmp_path, monkeypatch)
+    announced = []
+
+    first = tm.ensure_head(**kwargs, on_build=lambda: announced.append(1))
+    second = tm.ensure_head(**kwargs, on_build=lambda: announced.append(1))
+
+    assert builds == [["-i", "m"]] and announced == [1]
+    assert first.dbname == second.dbname == f"odooci_tpl_{first.key}" and first.installed == ["base", "m"]
+    assert first.events == second.events
+    assert [e["logger"] for e in first.events["events"]] == ["odoo.fields"]
+    assert first.events["strays"] == [STRAY] and first.events["log"] == str(tmp_path / "template.log")
+    assert store.get_template(first.key)["kind"] == "head"
+
+
+def test_a_failing_head_install_leaves_no_ready_template(tmp_path, monkeypatch):
+    tm, store, kwargs, builds = head_manager(tmp_path, monkeypatch, returncode=255)
+
+    head = tm.ensure_head(**kwargs)
+
+    assert head.dbname is None and head.returncode == 255 and not head.timed_out
+    assert head.events["strays"] == [STRAY]
+    assert store.get_template(head.key)["status"] == "failed"
+    tm.ensure_head(**kwargs)
+    assert len(builds) == 2  # a failed install is built again

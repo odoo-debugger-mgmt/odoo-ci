@@ -28,6 +28,18 @@ class Template:
     warnings: list[str]
 
 
+@dataclass(frozen=True)
+class HeadTemplate:
+    """A fresh install of a run's tree (`--full`), as runbot's install build. `dbname` is None when
+    the install failed; `events` are its build's error/warning events, printed tracebacks and log."""
+    key: str
+    dbname: str | None
+    installed: list[str]
+    events: dict
+    returncode: int | None = 0
+    timed_out: bool = False
+
+
 def install_error(events: list[dict]) -> str:
     """First line of the first ERROR/CRITICAL `log_error` event: what made an install fail.
     Tracebacks logged at INFO are reported too (bootstrap.ErrorLogHandler) but rarely say why."""
@@ -120,14 +132,45 @@ class TemplateManager:
             on_build()
         return self._build(key, project_id, env, snapshot, tree, roots, logdir, cancel)
 
-    def _build(self, key, project_id, env, snapshot, tree, roots, logdir, cancel) -> Template:
+    def ensure_head(self, *, project_id: int, env: OdooEnv, snapshot: Snapshot, tree: Path,
+                    roots: list[str], scope: list[str], index: dict[str, ModuleInfo], logdir: Path,
+                    cancel: threading.Event, on_build=None) -> HeadTemplate:
+        """A fresh install of `roots` from `tree` (no tests), reused while the tree's module files
+        stay the same (`on_build()` is called before building). A failed install is not kept."""
+        key = template_key(env.version, snapshot.shas(), tree_key(tree, roots, index), scope, env.demo,
+                           kind="head")
+        row = self.store.get_template(key)
+        if row and row["status"] == "ready" and self.pg.exists(row["dbname"]):
+            self.store.touch_template(key)
+            return HeadTemplate(key, row["dbname"], row["installed"], row["events"])
+        if on_build is not None:
+            on_build()
         tmp, final = f"odooci_tmp_{key}", f"odooci_tpl_{key}"
+        started = time.monotonic()
+        result, events, strays = self._install(tmp, final, env, roots, logdir, cancel)
+        stored = {"events": events, "strays": strays, "log": str(logdir / "template.log")}
+        if result.timed_out or result.returncode != 0:
+            self.pg.drop(tmp)
+            self.store.put_template(key, final, project_id, "failed", kind="head", events=stored,
+                                    error=install_error([e for e in events if e["event"] == "log_error"]))
+            return HeadTemplate(key, None, [], stored, result.returncode, result.timed_out)
+        installed = self.pg.installed_modules(tmp)
+        self.pg.rename(tmp, final)
+        self.store.put_template(key, final, project_id, "ready", installed=installed,
+                                snapshot={name: str(rev.path) for name, rev in snapshot.revs.items()},
+                                tree=str(tree), build_seconds=time.monotonic() - started, kind="head",
+                                events=stored)
+        self.gc()
+        return HeadTemplate(key, final, installed, stored)
+
+    def _install(self, tmp: str, final: str, env: OdooEnv, roots: list[str], logdir: Path,
+                 cancel: threading.Event) -> tuple:
+        """`-i roots` into a new `tmp` database, no tests: (result, error/warning events, printed
+        tracebacks). Cancelling drops `tmp` and raises RunCancelled."""
         self.pg.drop(tmp)
         self.pg.drop(final)
-        log = logdir / "template.log"
         events: list[dict] = []
-        started = time.monotonic()
-        result = run_odoo(env, odoo_args(env, db=tmp, logfile=log, install=roots),
+        result = run_odoo(env, odoo_args(env, db=tmp, logfile=logdir / "template.log", install=roots),
                           logdir / "template.events",
                           on_event=lambda ev: events.append(ev) if ev["event"] in ("log_error", "log_warning")
                           else None,
@@ -135,6 +178,13 @@ class TemplateManager:
         if result.cancelled:
             self.pg.drop(tmp)
             raise RunCancelled()
+        return result, events, stray_tracebacks(logdir / "template.out")
+
+    def _build(self, key, project_id, env, snapshot, tree, roots, logdir, cancel) -> Template:
+        tmp, final = f"odooci_tmp_{key}", f"odooci_tpl_{key}"
+        log = logdir / "template.log"
+        started = time.monotonic()
+        result, events, strays = self._install(tmp, final, env, roots, logdir, cancel)
         if result.timed_out or result.returncode != 0:
             self.pg.drop(tmp)
             first = install_error([ev for ev in events if ev["event"] == "log_error"])
@@ -148,7 +198,7 @@ class TemplateManager:
                                 snapshot={name: str(rev.path) for name, rev in snapshot.revs.items()},
                                 tree=str(tree), build_seconds=time.monotonic() - started)
         self.gc()
-        warnings = install_warnings(events, stray_tracebacks(logdir / "template.out"))
+        warnings = install_warnings(events, strays)
         return Template(key, final, installed, warnings)
 
     def gc(self) -> list[str]:
