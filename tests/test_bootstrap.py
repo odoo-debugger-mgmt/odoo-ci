@@ -235,3 +235,60 @@ def test_warnings_are_reported_as_log_warning_events(harness):
     assert warns[0]["logger"] == "odoo.fields" and warns[0]["traceback"] is None
     assert "ValueError: at warning" in warns[1]["traceback"]
     assert [e["message"] for e in events() if e["event"] == "log_error"] == ["an error"]
+
+
+@pytest.fixture
+def traced(tmp_path):
+    client = tmp_path / "repo" / "psae_x"
+    client.mkdir(parents=True)
+    (client / "logic.py").write_text("def helper():\n    return 1\n\n\nclass Thing:\n    def run(self):\n"
+                                     "        return helper()\n")
+    sys.path.insert(0, str(tmp_path / "repo"))
+    import importlib
+    logic = importlib.import_module("psae_x.logic")
+    path = tmp_path / "events.ndjson"
+    emitter = bootstrap.Emitter(str(path))
+    tracer = bootstrap.Tracer([str(client)])
+    tracer.install()
+    result_cls = type("Result", (FakeResult,), {})
+    bootstrap.install_hooks(result_cls, emitter, tracer)
+    bootstrap.CURRENT[0] = None
+    yield result_cls(), logic, lambda: [json.loads(line) for line in path.read_text().splitlines()
+                                        if json.loads(line)["event"] == "trace"]
+    tracer.uninstall()
+    sys.path.remove(str(tmp_path / "repo"))
+    sys.modules.pop("psae_x.logic", None)
+    sys.modules.pop("psae_x", None)
+
+
+def test_traced_runs_emit_the_client_functions_each_test_reached(traced):
+    result, logic, traces = traced
+    a, b = Sample("test_a"), Sample("test_b")
+    result.startTest(a)
+    logic.Thing().run()
+    result.stopTest(a)
+    result.startTest(b)
+    logic.helper()  # reached again in another test: recorded again
+    result.stopTest(b)
+
+    assert [(t["test"], t["functions"]) for t in traces()] == [
+        (A_ID, [["psae_x/logic.py", "Thing.run"], ["psae_x/logic.py", "helper"]]),
+        ("odoo.addons.acme.tests.test_sample.Sample.test_b", [["psae_x/logic.py", "helper"]])]
+
+
+def test_hits_before_any_test_go_to_the_next_test(traced):
+    result, logic, traces = traced
+    logic.helper()  # setUpClass
+    a = Sample("test_a")
+    result.startTest(a)
+    result.stopTest(a)
+
+    assert traces()[0]["functions"] == [["psae_x/logic.py", "helper"]]
+
+
+def test_no_trace_without_a_tracer(harness):
+    result, _, events = harness
+    a = Sample("test_a")
+    result.startTest(a)
+    result.stopTest(a)
+    assert not [e for e in events() if e["event"] == "trace"]

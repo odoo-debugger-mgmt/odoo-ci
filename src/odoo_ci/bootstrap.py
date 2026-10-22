@@ -13,6 +13,8 @@ Writes one JSON object per line to FILE:
    "test": id|null}   (ERROR/CRITICAL records, and records below WARNING with a traceback)
   {"event": "log_warning", "logger": str, "level": str, "message": str, "traceback": str|null,
    "test": id|null}   (WARNING records: runbot turns the build yellow on any)
+  {"event": "trace", "test": id, "functions": [[path, qualname], ...]}   (with ODOOCI_TRACE_ROOTS: the client
+   functions the test reached, path relative to its root's parent; Python 3.12+)
   {"event": "exit", "code": int}
 
 Standard library only: this file must not import odoo_ci or any third-party package at
@@ -81,7 +83,50 @@ def _message(err) -> str:
     return traceback.format_exception_only(err[0], err[1])[-1].strip()
 
 
-def install_hooks(result_cls, emitter: Emitter) -> None:
+class Tracer:
+    """Which client functions each test reaches (spec §8): a `sys.monitoring` PY_START callback that
+    records code under `roots` and disables itself per code object, re-armed at each test start.
+    Calls made outside any test (setUpClass) count toward the next test; threads (an HttpCase
+    server) toward the running one."""
+    TOOL = 4  # 0-2 and 5 are named by sys.monitoring (debugger, coverage, profiler, optimizer)
+
+    def __init__(self, roots: list[str]):
+        self.roots = {os.path.abspath(r).rstrip(os.sep) + os.sep: os.path.dirname(os.path.abspath(r).rstrip(os.sep))
+                      for r in roots}
+        self.hits: set[tuple[str, str]] = set()
+        self._lock = threading.Lock()
+
+    def install(self) -> None:
+        mon = sys.monitoring
+        mon.use_tool_id(self.TOOL, "odoo-ci")
+        mon.register_callback(self.TOOL, mon.events.PY_START, self._on_start)
+        mon.set_events(self.TOOL, mon.events.PY_START)
+
+    def uninstall(self) -> None:
+        mon = sys.monitoring
+        mon.set_events(self.TOOL, 0)
+        mon.register_callback(self.TOOL, mon.events.PY_START, None)
+        mon.free_tool_id(self.TOOL)
+
+    def _on_start(self, code, offset):
+        filename = code.co_filename
+        for root, base in self.roots.items():
+            if filename.startswith(root):
+                with self._lock:
+                    self.hits.add((os.path.relpath(filename, base), code.co_qualname))
+                break
+        return sys.monitoring.DISABLE
+
+    def begin(self) -> None:
+        sys.monitoring.restart_events()
+
+    def end(self) -> list[list[str]]:
+        with self._lock:
+            hits, self.hits = sorted(self.hits), set()
+        return [list(hit) for hit in hits]
+
+
+def install_hooks(result_cls, emitter: Emitter, tracer: Tracer | None = None) -> None:
     state: dict[str, dict] = {}
     orig = {name: getattr(result_cls, name)
             for name in ("startTest", "stopTest", "addError", "addFailure", "addSkip")}
@@ -113,6 +158,8 @@ def install_hooks(result_cls, emitter: Emitter) -> None:
                           "result": self}
         CURRENT[0] = test_id
         emitter.emit(event="start", test=test_id, ts=time.time())
+        if tracer is not None:
+            tracer.begin()
         return orig["startTest"](self, test)
 
     def stopTest(self, test):
@@ -122,6 +169,8 @@ def install_hooks(result_cls, emitter: Emitter) -> None:
             emitter.emit(event="result", test=test_id, status=entry["status"],
                          duration=round(time.time() - entry["t0"], 3), message=entry["message"],
                          traceback=entry["traceback"], **parse_test_id(test_id))
+            if tracer is not None:
+                emitter.emit(event="trace", test=test_id, functions=tracer.end())
         CURRENT[0] = None
         return orig["stopTest"](self, test)
 
@@ -191,7 +240,11 @@ def main(argv: list[str] | None = None) -> int:
         import odoo.cli
         from odoo.tests import result as odoo_result
 
-        install_hooks(odoo_result.OdooTestResult, emitter)
+        roots = [r for r in os.environ.get("ODOOCI_TRACE_ROOTS", "").split(os.pathsep) if r]
+        tracer = Tracer(roots) if roots and hasattr(sys, "monitoring") else None
+        if tracer is not None:
+            tracer.install()
+        install_hooks(odoo_result.OdooTestResult, emitter, tracer)
         logging.getLogger().addHandler(ErrorLogHandler(emitter))
         sys.argv = [os.path.join(ns.odoo_src, "odoo-bin"), *rest]
         odoo.cli.main()
