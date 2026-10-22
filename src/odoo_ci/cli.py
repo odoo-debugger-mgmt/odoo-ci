@@ -127,12 +127,12 @@ def _fail(message: str, code: int = 2, hint: str | None = None):
     raise typer.Exit(code)
 
 
-def _get_client() -> DaemonClient:
+def _get_client(warn_stale: bool = True) -> DaemonClient:
     try:
         client = _client()
     except OdooCiError as e:
         _fail(str(e), hint=e.hint)
-    if client.stale_daemon():
+    if warn_stale and client.stale_daemon():
         typer.echo("odoo-ci: the daemon runs older odoo-ci code than this command\n"
                    "  fix: odoo-ci daemon stop (the next command starts the new one)", err=True)
     return client
@@ -412,7 +412,7 @@ def daemon_start():
 @daemon_app.command("stop", epilog=_examples("daemon stop"))
 def daemon_stop():
     """Stop the daemon; a running run is cancelled."""
-    client = _get_client()
+    client = _get_client(warn_stale=False)  # stopping it is the fix the warning would suggest
     if not client.healthy():
         typer.echo("daemon not running")
         return

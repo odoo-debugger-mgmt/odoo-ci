@@ -617,3 +617,14 @@ def test_flaky_failures_are_counted_and_collapsed():
     detail = render(ui.render_failure, FAIL_FLAKY, root=None)
     assert "flaky: failed, then passed when retried on a fresh database" in detail
     assert ui.run_result(run(labels={"new": 1, "flaky": 2})) == "1 new · 2 flaky"
+
+
+def test_a_run_with_only_warnings_does_not_read_zero_passed():
+    assert ui.run_result(run(status="passed", counts={"warn": 3}, labels={}, log_warnings={"baseline": 3})) == \
+        "3 warnings"
+
+
+def test_the_results_table_shows_how_often_a_warning_was_logged():
+    warn = {**FAIL_NEW, "id": 350, "status": "warn", "label": "new", "occurrences": 4, "duration": None,
+            "test_id": "log:odoo.fields", "message": "Field a.b: unknown parameter"}
+    assert "logged 4 times" in render(ui.render_results, [warn])

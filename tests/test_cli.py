@@ -669,3 +669,10 @@ def test_run_no_reuse_sends_reuse_false(fake, tmp_path):
     runner.invoke(cli.app, ["run", "--repo", str(tmp_path), "--json", "--no-reuse"])
     bodies = [kwargs["json"] for method, path, kwargs in fake.calls if (method, path) == ("POST", "/runs")]
     assert [b.get("reuse") for b in bodies] == [True, False]
+
+
+def test_daemon_stop_does_not_warn_about_the_daemon_it_stops(fake, monkeypatch):
+    monkeypatch.setattr(fake, "stale_daemon", lambda: True)
+    fake.responses[("POST", "/shutdown")] = {}
+    result = runner.invoke(cli.app, ["daemon", "stop"])
+    assert result.exit_code == 0 and "older odoo-ci code" not in result.output

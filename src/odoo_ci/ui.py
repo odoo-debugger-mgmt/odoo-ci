@@ -420,6 +420,8 @@ def run_result(run: dict) -> str:
         parts.append(plural(new_warnings, "new warning"))
     if parts:
         return f" {DOT} ".join(parts)
+    if counts and not any(n for key, n in counts.items() if key != "warn"):
+        return plural(counts["warn"], "warning")
     return f"{counts.get('pass', 0)} passed" if counts else "no results"
 
 
@@ -493,7 +495,8 @@ def render_results(con: Console, results: list[dict]) -> None:
         took = duration(r["duration"]) if r.get("duration") is not None else "-"
         con.print(Text.assemble(f"{r['id']:>7}  ", (f"{r['status']:<5}", RESULT_STYLE.get(r["status"], "")),
                                 f"  {r.get('label') or '-':<9}  ", test_name(r),
-                                f"  {took}  {first_line(r.get('message'))}"))
+                                f"  {took}  {first_line(r.get('message'))}",
+                                f"  (logged {r['occurrences']} times)" if (r.get("occurrences") or 0) > 1 else ""))
 
 
 def frame_style(line: str, root: str | None) -> str:
