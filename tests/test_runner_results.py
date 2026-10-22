@@ -262,3 +262,8 @@ def test_an_install_failure_prefers_a_record_with_a_traceback():
     errors = [{"level": "ERROR", "traceback": "TB registry"}, {"level": "ERROR", "traceback": None},
               {"level": "INFO", "traceback": "TB info"}]
     assert install_traceback(errors) == "TB registry"
+
+
+def test_an_install_failure_never_shows_an_info_traceback_over_an_error():
+    from odoo_ci.runner import install_traceback
+    assert install_traceback([{"level": "INFO", "traceback": "TB info"}, {"level": "ERROR", "traceback": None}]) is None

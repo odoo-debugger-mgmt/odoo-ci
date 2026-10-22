@@ -71,3 +71,4 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 - Row 9: first full run indexes every module without history (27 s cold); non-full modes parse client modules twice; `_leaves` makes leaves of `setUpClass` rows.
 - Row 10: `additive` lists models whose views changed; `scripts/replay_prs.py` `rule_of` counts them as rule b; `explain` groups a class by its first reason.
 - Rows 13–14: no progress output while the hook waits; `uninstall` does not restore the backup; dashboard requests are not sequenced.
+- Minors sweep 3 review: `hook install` prints `warn` when config.toml exists but is invalid; the dashboard's "not updated since" shows the failure time, its "other labels" group hides the label values, and it retries non-transient errors; `/runs?repo=` matches stored roots exactly (normalize the path); `tree_key` docstring and the redundant `.git` in `SKIPPED_DIRS`.

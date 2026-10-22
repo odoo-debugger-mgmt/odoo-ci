@@ -149,9 +149,9 @@ def _config_from(raw: dict, path: Path) -> Config:
 
 
 def _positive(value, name: str, where) -> int:
-    if not isinstance(value, int) or value <= 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
         raise ConfigError(f"{where}: {name} must be a positive number of seconds, not {value!r}")
-    return value
+    return int(value)
 
 
 def _hook_mode(value, where) -> str:

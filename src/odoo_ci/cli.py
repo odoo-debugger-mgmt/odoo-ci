@@ -481,9 +481,13 @@ def hook_install(
     root = _repo_root(repo)
     try:
         path = install_hook(root, force=force)
-        mode = load_settings(root).hook
     except OdooCiError as e:
         _fail(str(e), hint=e.hint)
+    try:
+        mode = load_settings(root).hook
+    except OdooCiError as e:  # installed anyway: say what it will do until the settings are fixed
+        typer.echo(f"installed {path}, but {e}: the hook skips pushes until it is fixed")
+        return
     if mode is None:
         try:
             mode = load_config().hook

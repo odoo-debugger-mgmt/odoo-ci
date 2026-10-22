@@ -692,4 +692,15 @@ def test_hook_install_says_which_mode_applies(tmp_path):
 
 def test_tag_only_pushes_are_skipped():
     from odoo_ci.hooks import read_push_refs
-    assert read_push_refs(f"refs/tags/v1 {'a' * 40} refs/tags/v1 {'0' * 40}\n", "b" * 40) == (False, None)
+    head = "b" * 40
+    assert read_push_refs(f"refs/tags/v1 {'a' * 40} refs/tags/v1 {'0' * 40}\n", head) == (False, None)
+    assert read_push_refs(f"HEAD {head} refs/tags/x {'0' * 40}\n", head) == (False, None)  # push HEAD:refs/tags/x
+    assert read_push_refs(f"refs/tags/light {head} refs/heads/new {'0' * 40}\n", head) == (True, None)  # a branch
+    assert read_push_refs(f"HEAD {head} refs/heads/main {'c' * 40}\nrefs/tags/v2 {'d' * 40} refs/tags/v2 {'0' * 40}\n",
+                          head) == (True, None)  # --follow-tags
+
+
+def test_hook_install_with_invalid_settings_says_the_hook_is_installed(tmp_path):
+    repo = make_repo(tmp_path / "psae-x", {"README.md": "x\n", ".odoo-ci.toml": 'hook = "blok"\n'}, branch="18.0-x")
+    result = runner.invoke(cli.app, ["hook", "install", "--repo", str(repo)])
+    assert result.exit_code == 0 and "installed" in result.output and "blok" in result.output
