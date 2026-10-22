@@ -36,6 +36,14 @@ those break the tool's promise. Then full-run fidelity, then speed, then the pla
 
 Running total: about 19 sessions, mid-November for M1–M5 and late November for M6.
 
+## Decisions taken on 2026-10-22 (user: "finish everything", autonomous)
+- `--full` always builds its post_install DB from a fresh install of the head tree (rows 5–6).
+- Retries (rows 11–12): failed tours/JS suites (HttpCase) rerun once on a fresh clone; pass on retry → `flaky`.
+- Pre-push hook (rows 13–14): whether it blocks or warns is a user setting.
+- After each item: merge to `main` and push. Executor's calls are listed in each handoff.
+- Executor's calls: the dashboard is for browsing run history and failures; go/no-go after row 15 is decided
+  from its numbers.
+
 ## Not scheduled (decide later)
 - psxrunbot configuration for client submodules (backlog "Submodules"): needs the psxrunbot owners.
 - Lint and static checks (gap 13): psxrunbot runs pre-commit when a repo has a config; no local client repo has one (backlog).
