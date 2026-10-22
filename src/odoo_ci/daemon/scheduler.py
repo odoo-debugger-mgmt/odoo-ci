@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 
 from ..config import Config
@@ -12,6 +13,7 @@ from ..testspec import spec_modules
 
 _logger = logging.getLogger(__name__)
 FINISHED = ("passed", "failed", "error")
+BASELINE_RETRY_HOURS = 6  # an errored or cancelled baseline on the same key is tried again after this
 
 
 def label_against(store: Store, run_id: int, base_run_id: int, *, rerun_only: bool = False) -> None:
@@ -104,6 +106,10 @@ class Scheduler:
         if (find_reference(self.cfg, self.store, project_id, version, snapshot, base_sha)
                 or self.store.pending_baseline(project_id)):
             return None
+        last = self.store.last_baseline(project_id, snapshot, base_sha)
+        if (last is not None and last["status"] in ("error", "cancelled")
+                and time.time() - (last["finished_at"] or 0) < BASELINE_RETRY_HOURS * 3600):
+            return None  # it just failed or was stopped: no queue loop after every run and fetch
         return self._queue(project_id, "baseline", root)
 
     def _label_waiting(self, baseline: dict) -> None:

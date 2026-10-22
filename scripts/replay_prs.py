@@ -70,7 +70,12 @@ def main() -> int:
     parser.add_argument("addons", type=Path, nargs="*")
     parser.add_argument("--cache", type=Path, default=None)
     parser.add_argument("--version", default="18.0")
+    parser.add_argument("--i-know-it-is-a-scratch-clone", dest="scratch", action="store_true",
+                        help="REPO is a clone this script may reset (checkout -f, clean -fdx)")
     args = parser.parse_args()
+    if not args.scratch and not (args.repo / ".odoo-ci-scratch").exists():
+        parser.error(f"{args.repo}: this script resets the repo (checkout -f, clean -fdx); pass a scratch clone with "
+                     "a .odoo-ci-scratch file in it, or --i-know-it-is-a-scratch-clone")
 
     std = [*args.addons, args.odoo / "addons", args.odoo / "odoo" / "addons"]
     orm = orm_members(args.odoo)

@@ -33,7 +33,6 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - **Labels after a basecheck that left `stderr`/`install` results** (final review, 2026-10-13): `odoo-ci watch` waits up to 15 min for the full baseline; with background baselines off, the warning's "next baseline" never comes on its own (mention `odoo-ci baseline run`). A basecheck that printed the same stray traceback could label it `baseline` directly.
 - Warnings whose text varies per run (`Killing chrome descendants-or-self of <pid>`, `A child process was found, terminating it: psutil.Process(pid=…, started=…)`) read `new`; seen in 2 of ~40 of the user's runs. No cap on distinct warnings per logger. (2026-10-15)
 - Preemption races (`daemon/executor.py`): an interactive run queued between `next_queued()` and setting `_current` does not preempt; a background run that finishes just as it is preempted is requeued anyway and its labels wait for the duplicate; `ensure_baseline` from the executor and fetcher threads can queue two baselines (check-then-insert). (2026-10-07)
-- An errored or user-cancelled baseline is queued again after every run and fetch (`find_baseline` and `pending_baseline` ignore error/cancelled; no backoff). (2026-10-07)
 - `GET /baseline` has side effects: it bumps the project's `last_used_at` and may export sources. (2026-10-07)
 - Fetcher hook: a non-`OdooCiError` from `ensure_baseline` aborts `tick` before `last_fetch` is saved; an `OdooCiError` there overwrites the project's successful fetch result. (2026-10-07)
 
@@ -42,20 +41,14 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - WARNING lines are not collected from runs that stop before their tests (prepare failed, nothing to run, cancelled), nor when printed outside logging. (2026-10-15)
 - Two tracebacks printed back to back: a multi-line exception message's continuation line can become the next block's header (`worker.stray_tracebacks`; display only). (2026-10-14)
 - `fingerprint.FILESYSTEM_ROOTS` is fixed: sources under `/workspaces`, `/app`, `/code` keep their directories. Derive roots from the configured paths. (2026-10-14)
-- The `install` result (prepare and the at_install part) takes `errors[-1]`'s traceback, which may be an INFO traceback. (2026-10-14)
 - `_logger.info(..., exc_info=<unraised exception>)` is reported, though no `Traceback` line is printed. (2026-10-14)
 - `bootstrap` cuts messages at 4,000 chars: a long py.warnings stack loses the client call site at its end (`log_tail` partly makes up for it). (2026-10-15)
 
 ## CLI polish
 - `explain` lists specs dropped later because their module is not installed; they differ from `tags_spec`. (2026-10-07)
-- A run whose only results are warnings reads "0 passed" in the run table (`ui.run_result`). (2026-10-15)
-- `odoo-ci results N --status warn` (human view) does not show `occurrences`. (2026-10-15)
-- `odoo-ci daemon stop` itself prints "the daemon runs older odoo-ci code than this command / fix: odoo-ci daemon stop" before stopping it: `cli._get_client` warns on every command when `client.stale_daemon()`. Skip the warning for `daemon stop` (e.g. a `warn_stale=False` parameter). Seen after reinstalling with `uv tool install --reinstall`. (2026-10-21)
 
 ## Docs and housekeeping
-- `docs/guide.md` ("Baselines") says a preempted baseline is "paused"; it is cancelled and restarts from zero. (2026-10-07)
 - `docs/cli-json.md`: say that runs stored before 2026-10-08 have no `selection.additive`, and that a result with `worker == run.workers` comes from the at_install part. (2026-10-08, 2026-10-15)
-- `scripts/replay_prs.py` runs `checkout -f`/`clean -fdx` on its REPO argument and should refuse non-scratch paths. (2026-10-08)
 - `test_overrides_of_other_modules_mixins_and_the_orm_touch` only uses `super()`-calling overrides, so the references net hides the `Members` path (add a super-less one). (2026-10-08)
 - Starlette deprecation warning from `fastapi.testclient` in the test suite (third-party; revisit when upgrading). (Task 10)
 

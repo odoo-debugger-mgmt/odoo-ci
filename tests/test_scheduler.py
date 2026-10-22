@@ -382,3 +382,16 @@ def test_a_baseline_does_not_carry_over_an_update_in_its_scope(env, monkeypatch)
     assert labels(store, run) == {"test_a": None}
     assert ("basecheck", run) in queued(store, pid) and ("baseline", None) in queued(store, pid)
     assert scheduler_mod.find_reference(scheduler.cfg, store, pid, "18.0", SNAP2, "b1") is None
+
+
+def test_an_errored_or_cancelled_baseline_is_not_queued_again_at_once(env):
+    store, pid, scheduler, _ = env
+    failed_baseline = finished(store, pid, "baseline", status="error")
+    run = finished(store, pid, "fast", fails=["test_a"])
+
+    scheduler.after_run(run)
+
+    assert ("baseline", None) not in queued(store, pid)  # it failed minutes ago: no retry loop
+    store.update_run(failed_baseline, finished_at=time.time() - 7 * 3600)
+    scheduler.after_run(finished(store, pid, "fast", fails=["test_a"]))
+    assert ("baseline", None) in queued(store, pid)  # hours later it is tried again
