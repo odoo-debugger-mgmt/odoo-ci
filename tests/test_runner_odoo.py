@@ -35,10 +35,13 @@ def stack(odoo_cfg, tmp_path_factory):
 
 
 def start(stack, mode, cancel_after=None, **args):
+    """Run `mode` now. Runs never reuse an earlier identical run unless `reuse=True`: each test checks
+    what Odoo does."""
     pid = stack.store.upsert_project(stack.repo, stack.repo.name, stack.version)
-    payload = {"repo": str(stack.repo), "mode": mode, "modules": [], "tags": None, "from_run": None}
+    payload = {"repo": str(stack.repo), "mode": mode, "modules": [], "tags": None, "from_run": None, "reuse": False}
     payload.update(args)
     run_id = stack.store.create_run(pid, mode, payload)
+    shutil.rmtree(stack.runner.cfg.data_dir / "runs" / str(run_id), ignore_errors=True)  # ids restart per store
     cancel = threading.Event()
     if cancel_after is not None:
         threading.Timer(cancel_after, cancel.set).start()
@@ -455,7 +458,7 @@ def fresh_repo(stack, tmp_path):
 def start_in(stack, repo, mode):
     pid = stack.store.upsert_project(repo, repo.name, stack.version)
     run_id = stack.store.create_run(pid, mode, {"repo": str(repo), "mode": mode, "modules": [], "tags": None,
-                                                "from_run": None})
+                                                "from_run": None, "reuse": False})
     rdir = stack.runner.cfg.data_dir / "runs" / str(run_id)
     shutil.rmtree(rdir, ignore_errors=True)  # run ids restart with each test session's store
     stack.runner.execute(run_id, threading.Event())
@@ -499,8 +502,8 @@ def test_a_failing_head_install_is_an_install_error(stack, tmp_path):
 
 def test_an_identical_second_run_reuses_the_results(stack):
     first = start(stack, "module", modules=["odooci_fixture_two"])
-    second = start(stack, "module", modules=["odooci_fixture_two"])
-    third = start(stack, "module", modules=["odooci_fixture_two"], reuse=False)
+    second = start(stack, "module", modules=["odooci_fixture_two"], reuse=True)
+    third = start(stack, "module", modules=["odooci_fixture_two"])
 
     assert second["reused_from"] == first["id"] and second["status"] == first["status"]
     assert outcomes(stack, second["id"]) == outcomes(stack, first["id"])

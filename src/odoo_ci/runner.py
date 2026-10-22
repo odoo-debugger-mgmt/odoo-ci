@@ -34,7 +34,7 @@ from .templates import HeadTemplate, TemplateManager, tree_key
 from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_modules,
                        specs_for_failures, specs_for_modules, specs_without_modules, worker_tags)
 from .uncommitted import find_uncommitted, stored_json, uncommitted_warning
-from .venvcheck import requirement_files, venv_warning
+from .venvcheck import probe, requirement_files, venv_warning
 from .worker import run_odoo, stray_tracebacks, tail_lines
 
 _logger = logging.getLogger(__name__)
@@ -115,13 +115,17 @@ def code_key() -> str:
 
 
 def inputs_key(*, mode: str, tree_key: str, base_sha: str, snapshot: dict, specs: list[str],
-               exclude: tuple[str, ...], python: str, demo: bool | None) -> str:
+               exclude: tuple[str, ...], python: str, demo: bool | None, packages: dict[str, str],
+               chrome: bool) -> str:
     """What a run's results depend on (runbot's build fingerprint): a run with the same key would
     get the same results. `full` prepares its database apart (fresh install), every other mode alike.
-    The at_install plan follows from these (tree, base commit and sources decide what is installed)."""
-    data = {"family": "full" if mode == "full" else "base", "tree": tree_key, "base": base_sha,
-            "snapshot": snapshot, "specs": sorted(specs), "exclude": list(exclude), "python": python,
-            "demo": demo, "results_version": RESULTS_VERSION, "code": code_key()}
+    `tags` plans its at_install part apart (the spec's own tests). The at_install plan follows from
+    the rest (tree, base commit and sources decide what is installed). `packages`: the venv's
+    installed versions; `chrome`: whether tours can run at all."""
+    family = "full" if mode == "full" else "exact" if mode == "tags" else "base"
+    data = {"family": family, "tree": tree_key, "base": base_sha, "snapshot": snapshot, "specs": sorted(specs),
+            "exclude": list(exclude), "python": python, "demo": demo, "packages": sorted(packages.items()),
+            "chrome": chrome, "results_version": RESULTS_VERSION, "code": code_key()}
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -223,7 +227,9 @@ def head_results(events: dict, found: WarningCollector) -> list[dict]:
 
 
 def screenshots_for(cfg: Config, result: dict) -> list[str]:
-    shots = cfg.data_dir / "runs" / str(result["run_id"]) / "screenshots"
+    # the run folder of its log: a reused result keeps the run that took the screenshots
+    folder = Path(result["logfile"]).parent if result.get("logfile") else cfg.data_dir / "runs" / str(result["run_id"])
+    shots = folder / "screenshots"
     if not shots.is_dir() or not result.get("method"):
         return []
     return sorted(str(p) for p in shots.rglob("*.png") if result["method"] in p.name)
@@ -354,11 +360,13 @@ class Runner:
         warning = venv_warning(env.python, requirement_files(snapshot, tree), project.version)
         if warning:
             self.store.add_warning(run_id, warning)
-        if mode in REUSABLE_MODES:
+        packages = self._packages(env.python) if mode in REUSABLE_MODES else None
+        if packages is not None:
             in_tree = sorted(m for m in set(roots) | set(scope) if m in index and index[m].path.is_relative_to(tree))
             key = inputs_key(mode=mode, tree_key=tree_key(tree, in_tree, index), base_sha=base,
                              snapshot=snapshot.shas(), specs=specs, exclude=exclude, python=str(env.python),
-                             demo=env.demo)
+                             demo=env.demo, packages=packages,
+                             chrome=any(shutil.which(b) for b in CHROME_BINARIES))
             self.store.update_run(run_id, inputs_key=key)
             source = self.store.find_reusable(run["project_id"], key, before=run_id) if args.get("reuse", True) \
                 else None
@@ -400,6 +408,14 @@ class Runner:
                               lambda modules: self._test_index(modules, index, project, snapshot, tree))
         return self._run_tests(run_id, env, prepared, shards, rdir, cancel, dbs,
                                exclude=exclude, at_install=at_install, found=found, known=known)
+
+    @staticmethod
+    def _packages(python: Path) -> dict[str, str] | None:
+        """The venv's installed versions, for the inputs key; None (no reuse) when they cannot be read."""
+        try:
+            return probe(python).packages
+        except OdooCiError:
+            return None
 
     def _reuse(self, run_id: int, source: dict) -> str:
         """Same inputs as `source`: its results, unlabelled (the scheduler labels them as usual)."""

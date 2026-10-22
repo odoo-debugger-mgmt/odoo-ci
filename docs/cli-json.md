@@ -31,8 +31,11 @@ meaning.
 ```
 
 - `status`: `queued` → `running` → `passed` | `failed` | `error` | `cancelled` | `aborted`.
-- `reused_from`: the id of an earlier run with the same `inputs_key` (same tree files, Odoo sources,
-  base commit, tests, exclusions, venv and odoo-ci version) whose results this run copied instead of
+- `inputs_key`: a hash of what the run's results depend on: the files of the tree's modules, Odoo
+  sources, base commit, tests and exclusions, the venv's installed packages, whether Chrome is there,
+  demo data, how the database is prepared (`full`, `tags` and the other modes apart) and odoo-ci's
+  version. `null` for modes that never reuse.
+- `reused_from`: the id of an earlier run with the same `inputs_key` whose results this run copied instead of
   running Odoo; `null` when it ran. Its results are unlabelled copies, labelled again as usual.
   `fast`, `changed`, `module`, `tags` and `full` runs reuse; `failed`, `baseline` and `basecheck` never
   do. `--no-reuse` (`"reuse": false` in `POST /runs`) always runs.

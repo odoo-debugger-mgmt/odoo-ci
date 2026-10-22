@@ -144,7 +144,8 @@ def test_results_the_head_install_already_reported_are_dropped():
 
 def key_args(**overrides):
     args = dict(mode="fast", tree_key="t1", base_sha="b1", snapshot={"odoo": "o1"}, specs=["/a", "/b"],
-                exclude=("-/x:Y",), python="/v/python", demo=None)
+                exclude=("-/x:Y",), python="/v/python", demo=None, packages={"websocket-client": "1.8.0"},
+                chrome=True)
     args.update(overrides)
     return args
 
@@ -156,6 +157,22 @@ def test_inputs_key_follows_every_input():
     assert key == inputs_key(**key_args(specs=["/b", "/a"]))
     assert key == inputs_key(**key_args(mode="changed"))  # same database preparation as fast
     for change in (dict(mode="full"), dict(tree_key="t2"), dict(base_sha="b2"), dict(snapshot={"odoo": "o2"}),
-                   dict(specs=["/a"]), dict(exclude=()), dict(python="/w/python"), dict(demo=False)):
+                   dict(specs=["/a"]), dict(exclude=()), dict(python="/w/python"), dict(demo=False),
+                   dict(mode="tags"), dict(packages={}), dict(packages={"websocket-client": "1.9.0"}),
+                   dict(chrome=False)):
         assert inputs_key(**key_args(**change)) != key, change
     assert len(key) == 16
+
+
+def test_screenshots_of_a_reused_result_come_from_the_run_that_took_them(tmp_path):
+    from odoo_ci.runner import screenshots_for
+    from tests.helpers import make_config
+
+    cfg = make_config(tmp_path / "data")
+    shots = cfg.data_dir / "runs" / "3" / "screenshots" / "x"
+    shots.mkdir(parents=True)
+    (shots / "test_tour_failure.png").write_bytes(b"png")
+    reused = {"run_id": 9, "method": "test_tour", "logfile": str(cfg.data_dir / "runs" / "3" / "worker-0.log")}
+
+    assert screenshots_for(cfg, reused) == [str(shots / "test_tour_failure.png")]
+    assert screenshots_for(cfg, {**reused, "logfile": None}) == []
