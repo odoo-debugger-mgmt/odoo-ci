@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .bootstrap import parse_test_id
 from .changes import ChangeSet
 from .index import ModuleIndex, TestClass
 from .manifest import ModuleInfo
@@ -48,8 +49,9 @@ class Selection:
 
 def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[str],
                  roots: list[str], index: dict[str, ModuleInfo], version: str,
-                 base_scope: list[str] | None = None) -> Selection:
-    """`base_scope`: the scope before the change; without it every added dependency counts as new."""
+                 base_scope: list[str] | None = None, impact=None) -> Selection:
+    """`base_scope`: the scope before the change; without it every added dependency counts as new.
+    `impact(functions)`: the traced impact map, (path, qualname) -> test ids that reached it."""
     in_scope = set(scope)
     before = set(base_scope) if base_scope is not None else set()
     reasons: dict[str, list[str]] = {}
@@ -75,8 +77,27 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
     whole = {spec[1:] for spec in reasons}
     others = sorted(in_scope - whole)
 
+    # (t) traced: a model changed only in methods that the baseline's tests all reached selects the
+    # classes of those tests instead of rules (b) and (c) (spec §5 traced map)
+    traced: set[str] = set()
+    for model in sorted(set(changes.touched) | set(changes.blast)) if impact is not None else ():
+        functions = changes.functions.get(model)
+        if not functions or model in changes.static_models:
+            continue
+        reached = impact(sorted(functions))
+        if not all(function in reached for function in functions):
+            continue  # new or never-run code: the static rules decide
+        traced.add(model)
+        for (path, qualname), test_ids in sorted(reached.items()):
+            for test_id in sorted(test_ids):
+                parsed = parse_test_id(test_id)
+                if parsed["module"] in in_scope and parsed["klass"]:
+                    add(f"/{parsed['module']}:{parsed['klass']}", f"ran {qualname}, changed in {path}")
+
     # (b) touched models: classes using them, in modules that define or extend them
     for model, why in sorted(changes.touched.items()):
+        if model in traced:
+            continue
         for module in others:
             if module in tests and model in tests[module].models:
                 for test in classes(module):
@@ -98,6 +119,8 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
 
     # (c) high-impact changes: every class in the scope using the model
     for model, why in sorted(changes.blast.items()):
+        if model in traced:
+            continue
         for module in others:
             for test in classes(module):
                 if model in test.models:

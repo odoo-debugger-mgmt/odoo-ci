@@ -34,6 +34,10 @@ class ChangeSet:
     views: list[str] = field(default_factory=list)
     view_touched: dict[str, list[str]] = field(default_factory=dict)  # models changed only in their views
     reports: list[str] = field(default_factory=list)  # report actions and templates
+    # per model, the client functions changed in its classes (path from the module's parent, qualname),
+    # for the traced impact map; static_models: models also changed outside functions (fields, attributes)
+    functions: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
+    static_models: set[str] = field(default_factory=set)
     assets: list[str] = field(default_factory=list)
     patched: dict[str, list[str]] = field(default_factory=dict)
     added_deps: dict[str, list[str]] = field(default_factory=dict)
@@ -84,7 +88,8 @@ def analyse_changes(repo: Path, base_sha: str, paths: list[str], index: dict[str
             elif name == "__manifest__.py":
                 _manifest(changes, path, old, new)
             elif name.endswith(".py") and not NOT_MODEL_CODE & set(inner[:-1]):
-                _python(changes, repo, base_sha, path, old, new, module, ctx, head=head)
+                _python(changes, repo, base_sha, path, old, new, module, ctx, head=head,
+                        traced_path="/".join((module, *inner)))
             elif name == "ir.model.access.csv":
                 _access(changes, path, old, new, by_flat)
             elif name.endswith(".xml"):
@@ -302,7 +307,7 @@ def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
 
 def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str | None,
             new: str | None, module: str | None = None, ctx: ModelContext | None = None, *,
-            head: str | None = None) -> None:
+            head: str | None = None, traced_path: str | None = None) -> None:
     old_lines, new_lines = _changed_lines(repo, base_sha, path, old, new, head)
     trees: dict[str, ast.Module | None] = {}
     for text, lines, side in ((old, old_lines, "before"), (new, new_lines, "after")):
@@ -332,6 +337,23 @@ def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str |
                 source = (old if side == "before" else new or "").splitlines()
                 for kind, reason in _classify(node, lines, module or "", model, ctx, side == "before", source):
                     changes.add(kind, model, f"{path}: {reason}")
+                _record_functions(changes, node, lines, model, traced_path or path, source)
+
+
+def _record_functions(changes: ChangeSet, node: ast.ClassDef, lines: set[int], model: str, path: str,
+                      source: list[str]) -> None:
+    """The class's changed methods, as the tracer names them; a changed statement outside a method
+    (a field, an attribute) makes the model static: tracing cannot tell who depends on it."""
+    for stmt in node.body:
+        if not _overlaps(stmt, lines):
+            continue
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            changes.functions.setdefault(model, set()).add((path, f"{node.name}.{stmt.name}"))
+            continue
+        start, end = _span(stmt)
+        if any(start <= line <= end and 0 < line <= len(source) and source[line - 1].strip()
+               and not source[line - 1].strip().startswith("#") for line in lines):
+            changes.static_models.add(model)
 
 
 def _retargeted(old_tree: ast.Module, new_tree: ast.Module, old_lines: set[int], new_lines: set[int]) -> None:

@@ -628,3 +628,13 @@ def test_the_results_table_shows_how_often_a_warning_was_logged():
     warn = {**FAIL_NEW, "id": 350, "status": "warn", "label": "new", "occurrences": 4, "duration": None,
             "test_id": "log:odoo.fields", "message": "Field a.b: unknown parameter"}
     assert "logged 4 times" in render(ui.render_results, [warn])
+
+
+def test_explain_groups_traced_reasons():
+    sel = {"specs": ["/sale:TestA", "/sale:TestB"], "selected_classes": 2, "total_classes": 100, "coverage": 0.02,
+           "additive": {}, "reasons": {"/sale:TestA": ["ran SaleOrder.write, changed in psae_x/models/sale.py"],
+                                       "/sale:TestB": ["ran SaleOrder.write, changed in psae_x/models/sale.py"]}}
+    lines = squash(render(ui.render_explain, {"run_id": 9, "mode": "fast", "tags_spec": "…", "selection": sel},
+                          show_all=False))
+    assert "classes that ran a changed method 2" in lines
+    assert "SaleOrder.write 2 ← psae_x/models/sale.py" in lines

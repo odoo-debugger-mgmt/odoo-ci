@@ -558,8 +558,12 @@ class Runner:
         members = model_members(tests, orm_members(snapshot.odoo_src))
         changes = analyse_changes(repo, base, changed_paths(repo, base, head=head), index, known,
                                   members=members, tree=tree, head=head)
+        baseline = self.store.find_baseline(self.store.get_run(run_id)["project_id"], snapshot.shas(), base)
+        impact = None
+        if baseline is not None and self.store.has_impact(baseline["id"]):  # a traced baseline (trace = true)
+            impact = functools.partial(self.store.impact_tests, baseline["id"])
         selection = select_tests(changes, tests, scope, roots, index, project.version,
-                                 base_scope=base_scope)
+                                 base_scope=base_scope, impact=impact)
         self.store.update_run(run_id, selection=selection.to_json())
         for note in changes.notes:
             self.store.add_warning(run_id, note)

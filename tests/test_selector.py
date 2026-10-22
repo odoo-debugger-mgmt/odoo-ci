@@ -177,3 +177,33 @@ def test_a_view_change_selects_classes_opening_a_form_through_a_helper():
              "web": ModuleIndex("web", (), TESTS["web"].tests, form_helpers=("init_order",))}
     sel = select_tests(ChangeSet(modules=["psae_a"], view_touched=VIEW), tests, SCOPE, ROOTS, INDEX, "18.0")
     assert "/sale:TestViaHelper" in sel.specs and "/sale:TestPlain" not in sel.specs
+
+
+SALE_CHANGE = ChangeSet(modules=["psae_a"], touched={"sale.order": ["psae_a/models/sale.py: action_x() override in SaleOrder"]},
+                        functions={"sale.order": {("psae_a/models/sale.py", "SaleOrder.action_x")}})
+
+
+def test_a_traced_function_selects_the_tests_that_ran_it():
+    impact = lambda functions: {("psae_a/models/sale.py", "SaleOrder.action_x"): {
+        "odoo.addons.sale_stock.tests.t.TestSaleStock.test_x"}}
+    sel = select_tests(SALE_CHANGE, TESTS, SCOPE, ROOTS, INDEX, "18.0", impact=impact)
+    assert "/sale_stock:TestSaleStock" in sel.specs and "/sale:TestSale" not in sel.specs
+    assert sel.reasons["/sale_stock:TestSaleStock"] == ["ran SaleOrder.action_x, changed in psae_a/models/sale.py"]
+
+
+def test_an_untraced_function_falls_back_to_the_static_rule():
+    sel = select_tests(SALE_CHANGE, TESTS, SCOPE, ROOTS, INDEX, "18.0", impact=lambda functions: {})
+    assert "/sale:TestSale" in sel.specs  # never reached by any test (new code): static rule (b)
+
+
+def test_without_impact_data_selection_is_unchanged():
+    assert select_tests(SALE_CHANGE, TESTS, SCOPE, ROOTS, INDEX, "18.0").specs == \
+        select_tests(ChangeSet(modules=SALE_CHANGE.modules, touched=SALE_CHANGE.touched), TESTS, SCOPE, ROOTS,
+                     INDEX, "18.0").specs
+
+
+def test_a_model_also_changed_outside_functions_keeps_the_static_rule():
+    change = ChangeSet(modules=["psae_a"], touched=SALE_CHANGE.touched, functions=SALE_CHANGE.functions,
+                       static_models={"sale.order"})
+    impact = lambda functions: {("psae_a/models/sale.py", "SaleOrder.action_x"): {"odoo.addons.sale_stock.tests.t.TestSaleStock.test_x"}}
+    assert "/sale:TestSale" in select_tests(change, TESTS, SCOPE, ROOTS, INDEX, "18.0", impact=impact).specs

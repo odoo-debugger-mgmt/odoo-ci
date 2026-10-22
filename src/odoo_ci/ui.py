@@ -554,7 +554,7 @@ def render_failure(con: Console, r: dict, *, root: str | None, on_base: bool = F
                        style="bold"))
 
 
-USES = re.compile(r"^(?:uses|opens a form or runs a browser on) (\S+?)"
+USES = re.compile(r"^(?:uses|opens a form or runs a browser on|ran) (\S+?)"
                   r"(?:, changed in |; high-impact change: |, view changed in )(.*)$")
 CHECK_KINDS = (("checks every settings model", "settings"), ("checks every model", "models"),
                ("checks every view", "views"), ("renders every report", "reports"))
@@ -573,6 +573,8 @@ def reason_rule(reason: str) -> str:
         return "checks"
     if reason.startswith("opens a form or runs a browser"):
         return "view"
+    if reason.startswith("ran "):
+        return "traced"
     if reason.startswith("browser test"):
         return "browser"
     if "high-impact change" in reason:
@@ -601,7 +603,8 @@ def _explain_groups(con: Console, sel: dict) -> None:
         if groups.get(rule):
             row(title, ", ".join(spec.lstrip("/") for spec, _ in groups[rule]))
     for rule, title in (("model", "classes using a changed model"), ("impact", "high-impact changes"),
-                        ("view", "forms and tours on changed views")):
+                        ("view", "forms and tours on changed views"),
+                        ("traced", "classes that ran a changed method")):
         items = groups.get(rule)
         if not items:
             continue
