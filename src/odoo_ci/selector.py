@@ -25,6 +25,7 @@ MODEL_CHECKS: dict[str, tuple[str, str]] = {
     "res.config.settings": ("/base:TestResConfigExecute", "checks every settings model"),
 }
 JS_SUITES_MODULE = "web"  # its browser tests run every installed module's JS unit tests
+REPORTS_TEST = "/base:TestReports"  # renders every installed QWeb report, client ones included
 
 
 @dataclass
@@ -82,6 +83,17 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
                     if model in test.models:
                         add(f"/{module}:{test.klass}", f"uses {model}, changed in {why[0]}")
 
+    # (b') models changed only in their views: the classes that open a form or run a browser on them
+    for model, why in sorted(changes.view_touched.items()):
+        if model in changes.touched or model in changes.blast:
+            continue
+        for module in others:
+            if module in tests and model in tests[module].models:
+                for test in classes(module):
+                    if model in test.models and (test.forms or test.browser):
+                        add(f"/{module}:{test.klass}",
+                            f"opens a form or runs a browser on {model}, view changed in {why[0]}")
+
     # (c) high-impact changes: every class in the scope using the model
     for model, why in sorted(changes.blast.items()):
         for module in others:
@@ -97,16 +109,22 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
                 add(spec, f"checks every view; changed: {changes.views[0]}{more}")
 
     # (f) models: the tests that check every installed model
-    changed_models = sorted(set(changes.touched) | set(changes.blast) | set(changes.additive))
+    changed_models = sorted(set(changes.touched) | set(changes.blast) | set(changes.additive)
+                            | set(changes.view_touched))
     if changed_models:
         more = f" (+{len(changed_models) - 1} more)" if len(changed_models) > 1 else ""
         for spec in MODEL_WIDE_TESTS.get(version, ()):
             if spec.split(":")[0][1:] in in_scope:
                 add(spec, f"checks every model; changed: {changed_models[0]}{more}")
     for model, (spec, what) in MODEL_CHECKS.items():
-        why = changes.touched.get(model) or changes.blast.get(model) or changes.additive.get(model)
+        why = (changes.touched.get(model) or changes.blast.get(model) or changes.additive.get(model)
+               or changes.view_touched.get(model))
         if why and spec.split(":")[0][1:] in in_scope:
             add(spec, f"{what}; changed: {why[0]}")
+
+    # (g) reports: the test that renders every report
+    if changes.reports and REPORTS_TEST.split(":")[0][1:] in in_scope:
+        add(REPORTS_TEST, f"renders every report; changed: {changes.reports[0]}")
 
     # (e) assets: browser tests of web (JS suites), the client modules and patched modules
     if changes.assets:

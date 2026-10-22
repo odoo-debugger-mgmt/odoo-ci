@@ -587,3 +587,18 @@ def test_a_changed_failure_without_base_message():
 
 def test_the_run_table_counts_changed_failures():
     assert ui.run_result(run(labels={"new": 1, "changed": 2, "baseline": 3})) == "1 new · 2 changed · 3 baseline"
+
+
+def test_explain_groups_view_and_report_reasons():
+    sel = {"specs": ["/base:TestReports", "/sale:TestForm", "/sale:TestTour"], "selected_classes": 3,
+           "total_classes": 300, "coverage": 0.01, "additive": {},
+           "reasons": {"/base:TestReports": ["renders every report; changed: psae_x/r.xml: report_x"],
+                       "/sale:TestForm": ["opens a form or runs a browser on sale.order, view changed in "
+                                          "psae_x/views/sale.xml: view v1"],
+                       "/sale:TestTour": ["opens a form or runs a browser on sale.order, view changed in "
+                                          "psae_x/views/sale.xml: view v1"]}}
+    lines = squash(render(ui.render_explain, {"run_id": 9, "mode": "fast", "tags_spec": "…", "selection": sel},
+                          show_all=False))
+    assert "forms and tours on changed views 2" in lines
+    assert "sale.order 2 ← psae_x/views/sale.xml: view v1" in lines
+    assert "standard checks TestReports (reports)" in lines
