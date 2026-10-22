@@ -242,7 +242,9 @@ def test_failures_can_be_filtered_by_label_and_show_it(fake):
     assert result.exit_code == 0 and "yours (new) 1" in result.stdout
     assert results_call(fake)["params"] == {"status": "fail,error", "label": "new"}
     result = runner.invoke(cli.app, ["failures", "8", "--label", "mine"])
-    assert result.exit_code == 2 and "new, baseline or unlabelled" in result.output
+    assert result.exit_code == 2 and "new, changed, baseline or unlabelled" in result.output
+    result = runner.invoke(cli.app, ["failures", "8", "--label", "changed"])
+    assert result.exit_code == 0 and results_call(fake)["params"] == {"status": "fail,error", "label": "changed"}
 
 
 def test_status_shows_the_run_summary_with_its_failures(fake):

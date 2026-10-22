@@ -37,7 +37,9 @@ meaning.
   (the failures of another run, rerun on the base branch).
 - `labels`: failing results (fail + error) by label; only the labels that have failures appear
   (`{}` when nothing failed). `new`: does not fail on the base branch —
-  yours. `baseline`: also fails on the base branch with the same sources — not yours.
+  yours. `changed`: the same test also fails on the base branch, but with another error (another
+  fingerprint) — this change may have caused it; the result's `base_message` has the base branch's
+  error. `baseline`: also fails on the base branch with the same error and sources — not yours.
   `unlabelled`: no baseline yet; a `basecheck` run is labelling them. Results a basecheck cannot
   rerun (no `module`: `install`, `stderr`) wait for the next baseline.
 - `log_warnings`: the run's `warn` results (WARNING log lines, one per distinct warning) by label,
@@ -83,7 +85,8 @@ id prints `{"runs": [<run>, …]}` (newest first).
 {"results": [{"id": 345, "run_id": 12, "test_id": "odoo.addons.sale.tests.test_sale.TestSale.test_x",
               "module": "sale", "klass": "TestSale", "method": "test_x", "status": "fail",
               "duration": 1.2, "message": "AssertionError: 1 != 2", "label": null, "worker": 0,
-              "fingerprint": null, "level": null, "occurrences": null}]}
+              "fingerprint": "3f1c0a9b2d4e5f60", "level": null, "occurrences": null,
+              "base_message": null}]}
 ```
 
 - `status`: `pass` | `fail` | `error` | `skip` | `warn`.
@@ -95,11 +98,14 @@ id prints `{"runs": [<run>, …]}` (newest first).
   when it repeated; `logfile` is the worker's stdout/stderr file; `traceback` starts with the
   line printed before it ("Exception in thread …") when there is one; no `module`, `klass` or
   `method`.
-- `label`: `new` | `baseline` | `null` (not labelled yet). Filter with
-  `odoo-ci failures N --label new|baseline|unlabelled` (`?label=` on the API).
-- `fingerprint`: for `log:` (and `stderr`) results, a hash of the cleaned error message and
-  exception; the same error on the base branch has the same fingerprint, a different error from
-  the same logger in the same test does not. `null` for test results.
+- `label`: `new` | `changed` | `baseline` | `null` (not labelled yet). Filter with
+  `odoo-ci failures N --label new|changed|baseline|unlabelled` (`?label=` on the API).
+- `fingerprint`: for every `fail`/`error` result (and `warn`), a hash of the cleaned error message
+  and exception; the same error on the base branch has the same fingerprint, another error in the
+  same test (or from the same logger in the same test) does not. `null` for passed and skipped
+  results, and for failures stored before 2026-10-22 until the daemon restarts (it fills them in).
+- `base_message`: for a `changed` result, the message of the base branch's failure of the same
+  test (or `null` if it had none); `null` for every other result.
 - `warn`: a WARNING log line (`test_id` `log:<logger>`, `level` `WARNING`): runbot turns the build
   yellow, never red. One result per distinct warning in the run; `klass`/`method`/`worker` say where
   it was first logged. `occurrences`: how many times it was logged in the run (prepare, workers and

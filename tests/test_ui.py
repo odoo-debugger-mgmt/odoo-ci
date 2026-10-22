@@ -531,3 +531,59 @@ def test_summary_base_line_uses_the_same_text():
                                              upstream={"ref": "origin/x", "ahead": 2, "behind": 0}),
                           [], now=NOW))
     assert "base @ 1a2b3c4 · committed files only · 2 commits not pushed (origin/x)" in lines
+
+
+FAIL_CHANGED = {**FAIL_NEW, "id": 348, "klass": "TestChanged", "message": "AssertionError: -21.0 != 3",
+                "label": "changed", "base_message": "NameError: name 'date' is not defined"}
+
+
+def test_a_run_with_changed_failures_counts_them_apart():
+    lines = squash(render(ui.render_run, run(labels={"new": 1, "changed": 1, "baseline": 1}),
+                          [FAIL_NEW, FAIL_CHANGED, FAIL_BASE], now=NOW))
+    assert lines[0].startswith("✗ run 42 failed in 6m40s (1 yours, 1 changed, 1 not yours) ·")
+    header = lines.index("changed (fails on the base branch with another error) 1")
+    assert lines[header + 1] == "✗ 348 psae_x:TestChanged.test_bar AssertionError: -21.0 != 3"
+    assert lines.index("yours (new) 1") < header < next(i for i, line in enumerate(lines)
+                                                         if line.startswith("not yours"))
+    assert lines[-1] == "next: odoo-ci failure 345, fix, then odoo-ci rerun-failed 42"
+
+
+def test_a_run_with_only_changed_failures():
+    many = [{**FAIL_CHANGED, "id": 348 + i} for i in range(12)]
+    lines = squash(render(ui.render_run, run(labels={"changed": 12}), many, now=NOW))
+    assert lines[0].startswith("✗ run 42 failed in 6m40s (0 yours, 12 changed) ·")
+    assert not any("nothing of yours failed" in line for line in lines)
+    assert "… 2 more: odoo-ci failures 42 --label changed" in lines
+    assert lines[-1] == "next: odoo-ci failure 348 (compare with the base branch's error)"
+    with_base = squash(render(ui.render_run, run(labels={"changed": 1, "baseline": 1}),
+                              [FAIL_CHANGED, FAIL_BASE], now=NOW))
+    assert not any("nothing of yours failed" in line for line in with_base)
+
+
+def test_failures_list_changed_after_yours():
+    lines = squash(render(ui.render_failures, [FAIL_BASE, FAIL_CHANGED, FAIL_NEW], run_id=42,
+                          show_baseline=False))
+    assert lines == [
+        "yours (new) 1",
+        "✗ 345 psae_x:TestFoo.test_bar 1.0s AssertionError: 1 != 2",
+        "changed (fails on the base branch with another error) 1",
+        "✗ 348 psae_x:TestChanged.test_bar 1.0s AssertionError: -21.0 != 3",
+        "not yours (baseline: also failing on the base branch) 1 · odoo-ci failures 42 --label baseline",
+        "next: odoo-ci failure 345",
+    ]
+
+
+def test_a_changed_failure_shows_the_base_error():
+    lines = render(ui.render_failure, FAIL_CHANGED, root=None).splitlines()
+    assert lines[1] == ("  changed: fails on the base branch too, with another error "
+                        "(check whether this change caused it)")
+    assert lines[2] == "  on the base branch: NameError: name 'date' is not defined"
+
+
+def test_a_changed_failure_without_base_message():
+    out = render(ui.render_failure, {**FAIL_CHANGED, "base_message": None}, root=None)
+    assert "changed: fails on the base branch too" in out and "on the base branch:" not in out
+
+
+def test_the_run_table_counts_changed_failures():
+    assert ui.run_result(run(labels={"new": 1, "changed": 2, "baseline": 3})) == "1 new · 2 changed · 3 baseline"

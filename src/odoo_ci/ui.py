@@ -225,8 +225,10 @@ def yours_text(run: dict) -> str:
     labels = run.get("labels") or {}
     if run["mode"] in ON_BASE or not any(labels.values()):
         return ""
-    new, unlabelled, baseline = (labels.get(key, 0) for key in ("new", "unlabelled", "baseline"))
+    new, changed, unlabelled, baseline = (labels.get(key, 0)
+                                          for key in ("new", "changed", "unlabelled", "baseline"))
     parts = [f"{new} yours" if new or not unlabelled else "",
+             f"{changed} changed" if changed else "",
              f"{unlabelled} not labelled yet" if unlabelled else "",
              f"{baseline} not yours" if baseline else ""]
     return ", ".join(p for p in parts if p)
@@ -291,6 +293,9 @@ def next_step(run: dict, failures: list[dict]) -> str | None:
     new = [r for r in failures if r.get("label") == "new"]
     if new:
         return f"odoo-ci failure {new[0]['id']}, fix, then odoo-ci rerun-failed {rid}"
+    changed = [r for r in failures if r.get("label") == "changed"]
+    if changed:
+        return f"odoo-ci failure {changed[0]['id']} (compare with the base branch's error)"
     if labels.get("unlabelled"):
         if labels_pending(run):
             return f"odoo-ci watch {rid} (labels arrive in a few minutes)"
@@ -303,12 +308,14 @@ def next_step(run: dict, failures: list[dict]) -> str | None:
 
 def _label_groups(con: Console, run: dict, failures: list[dict]) -> None:
     rid, labels = run["id"], run.get("labels") or {}
-    if labels.get("new"):
-        con.print(Text(f"  yours (new) {labels['new']}", style="bold red"))
-        for r in [r for r in failures if r.get("label") == "new"][:NEW_SHOWN]:
+    for label, title, style in (("new", "yours (new)", "bold red"), ("changed", CHANGED_TITLE, "bold")):
+        if not labels.get(label):
+            continue
+        con.print(Text(f"  {title} {labels[label]}", style=style))
+        for r in [r for r in failures if r.get("label") == label][:NEW_SHOWN]:
             con.print(failure_line(r, indent=4))
-        if labels["new"] > NEW_SHOWN:
-            con.print(f"    … {labels['new'] - NEW_SHOWN} more: odoo-ci failures {rid} --label new")
+        if labels[label] > NEW_SHOWN:
+            con.print(f"    … {labels[label] - NEW_SHOWN} more: odoo-ci failures {rid} --label {label}")
     if labels.get("unlabelled"):
         n = labels["unlabelled"]
         if run["status"] in ("queued", "running"):
@@ -326,7 +333,7 @@ def _label_groups(con: Console, run: dict, failures: list[dict]) -> None:
     if labels.get("baseline"):
         con.print(f"  not yours (baseline: also failing on the base branch) {labels['baseline']} "
                   f"{DOT} odoo-ci failures {rid} --label baseline")
-        if not labels.get("new") and not labels.get("unlabelled"):
+        if not labels.get("new") and not labels.get("changed") and not labels.get("unlabelled"):
             con.print(Text(f"  {OK} nothing of yours failed: every failure also fails on the base branch",
                            style="green"))
 
@@ -402,7 +409,7 @@ def run_result(run: dict) -> str:
     failing = counts.get("fail", 0) + counts.get("error", 0)
     if run["mode"] in ON_BASE:
         return f"base branch: {failing} failing" if failing else "base branch: all passed"
-    parts = [f"{labels[key]} {key}" for key in ("new", "unlabelled", "baseline") if labels.get(key)]
+    parts = [f"{labels[key]} {key}" for key in ("new", "changed", "unlabelled", "baseline") if labels.get(key)]
     new_warnings = (run.get("log_warnings") or {}).get("new")
     if new_warnings:
         parts.append(plural(new_warnings, "new warning"))
@@ -427,9 +434,12 @@ def render_runs(con: Console, runs: list[dict], *, now: float) -> None:
             f"  {duration(took) if took is not None else '-':<7}  {run_result(run)}"))
 
 
-LABEL_GROUPS = (("new", "yours (new)"), (None, "not labelled yet"),
+CHANGED_TITLE = "changed (fails on the base branch with another error)"
+LABEL_GROUPS = (("new", "yours (new)"), ("changed", CHANGED_TITLE), (None, "not labelled yet"),
                 ("baseline", "not yours (baseline: also failing on the base branch)"))
 LABEL_MEANING = {"new": "yours: does not fail on the base branch",
+                 "changed": "changed: fails on the base branch too, with another error "
+                            "(check whether this change caused it)",
                  "baseline": "not yours: also fails on the base branch with the same sources",
                  None: "not labelled yet: being checked against the base branch"}
 WARN_LABEL_MEANING = {"new": "yours: the base branch does not log it",
@@ -500,6 +510,8 @@ def render_failure(con: Console, r: dict, *, root: str | None, on_base: bool = F
         con.print("  fails on the base branch: this run tests the base branch, not your changes")
     elif failed:
         con.print(f"  {LABEL_MEANING.get(r.get('label'), LABEL_MEANING[None])}")
+        if r.get("label") == "changed" and r.get("base_message"):
+            con.print(Text(f"  on the base branch: {r['base_message']}"))
     elif r["status"] == "warn" and not on_base:
         con.print(f"  {WARN_LABEL_MEANING.get(r.get('label'), WARN_LABEL_MEANING[None])}")
     if kind_text(r):

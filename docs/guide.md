@@ -72,11 +72,14 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
   (the failures of this repo's latest run).
 
 ## Reading results
-- **Labels.** Each failure is `new` (yours: it does not fail on the base branch), `baseline` (not
-  yours: it also fails on the base branch with the same Odoo sources) or not labelled yet (a quick
-  check on the base branch is running; the summary says so). `odoo-ci failures 42` lists yours
-  first; `--label baseline` or `--all` lists the others. The first line of a summary already says
-  it: `✗ run 42 failed in 6m40s (1 yours, 3 not yours)`.
+- **Labels.** Each failure is `new` (yours: it does not fail on the base branch), `changed` (the
+  same test fails on the base branch, but with another error: check whether your change caused it;
+  `odoo-ci failure ID` shows the base branch's error under "on the base branch"), `baseline` (not
+  yours: it also fails on the base branch with the same error and the same Odoo sources) or not
+  labelled yet (a quick check on the base branch is running; the summary says so).
+  `odoo-ci failures 42` lists yours and the changed ones first; `--label baseline` or `--all` lists
+  the others. The first line of a summary already says it:
+  `✗ run 42 failed in 6m40s (1 yours, 2 changed, 3 not yours)`.
 - **Why these tests.** `odoo-ci explain 42` groups the selection by rule: your changed modules and
   the client modules depending on them (whole), test classes using a model you changed, every class
   using a model after a high-impact change (create/write/unlink overrides, stored computes, required

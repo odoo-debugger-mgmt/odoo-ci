@@ -20,14 +20,17 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 3. `failed`: read the run's `labels`. Labels arrive after the run: while `labels` has
    `unlabelled`, a quick check on the base branch is still running; poll `odoo-ci status N
    --json` until it is gone, or treat unlabelled failures as yours. Then
-   `odoo-ci failures N --label new --json` lists the failures that are yours, and
+   `odoo-ci failures N --label new --json` lists the failures that are yours,
+   `odoo-ci failures N --label changed --json` the tests that fail on the base branch with
+   another error (compare `message` with `base_message`), and
    `odoo-ci failure <result id> --json` gives each one: `message`, `traceback`, `log_tail`,
    `screenshots` (for a tour, open the PNG).
 4. Fix the code, then `odoo-ci rerun-failed N --json`: only the failures, a few minutes. Repeat
-   until there is no `new` failure.
+   until there is no `new` failure and every `changed` failure is fixed or explained.
 5. Before saying the work is ready for review: `odoo-ci run --full --json` (same scope as
    runbot, long) must end with no `new` and no `unlabelled` failure, and every `baseline`
-   failure must be reported to the user as "already failing on the base branch".
+   failure must be reported to the user as "already failing on the base branch". Report each
+   `changed` failure with both errors (`message` here, `base_message` on the base branch).
    If the run's `uncommitted_files` has an `install` or `tests` entry, runbot will not see that
    file: tell the user to commit it (or commit it if that is your job), or check with
    `odoo-ci run --committed --json`, which tests the `HEAD` commit as runbot does.
@@ -43,7 +46,10 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 - Read the run's `warnings`: uninitialized submodules, errors logged by the base install,
   nothing to run.
 - Labels: `new` = yours to fix. `baseline` = the same test fails on the base branch with the
-  same Odoo sources: not caused by this change; report it, do not fix it here. `unlabelled` =
+  same error and Odoo sources: not caused by this change; report it, do not fix it here.
+  `changed` = the same test fails on the base branch with another error (`base_message`): this
+  change may have caused the difference; treat it as yours unless the two errors are clearly
+  unrelated to it. `unlabelled` =
   no baseline yet (results without a module, `install` or `stderr`, wait for a full baseline);
   wait a few minutes (`odoo-ci status N --json` shows `labels`) or treat it as yours.
 - `log_warnings` on the run, results with `status` `warn`: WARNING lines. Runbot turns the build
