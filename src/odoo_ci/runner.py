@@ -27,7 +27,7 @@ from .selector import select_tests
 from .sharding import plan_shards
 from .sources import Snapshot, SourceManager
 from .store import Store
-from .templates import TemplateManager
+from .templates import HeadTemplate, TemplateManager
 from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_modules,
                        specs_for_failures, specs_for_modules, specs_without_modules, worker_tags)
 from .uncommitted import find_uncommitted, stored_json, uncommitted_warning
@@ -156,20 +156,37 @@ class WarningCollector:
 def stray_traceback_results(out: Path, worker: int | None) -> list[dict]:
     """Tracebacks Odoo printed without logging them (see worker.stray_tracebacks): one `stderr`
     error per distinct fingerprint, saying how many times it was printed."""
+    return stray_results(stray_tracebacks(out), worker, out)
+
+
+def stray_results(blocks: list[str], worker: int | None, logfile: Path) -> list[dict]:
+    """`stderr` results for printed traceback `blocks` read from `logfile`."""
     found: dict[str, dict] = {}
     counts: dict[str, int] = {}
-    for block in stray_tracebacks(out):
+    for block in blocks:
         exception = last_line(block)
         fp = result_fingerprint("stderr", None, block)
         counts[fp] = counts.get(fp, 0) + 1
         found.setdefault(fp, {"test_id": "stderr", "module": None, "klass": None, "method": None,
                               "status": "error", "duration": None, "message": exception,
                               "traceback": block, "log_tail": None, "worker": worker,
-                              "logfile": str(out), "fingerprint": fp})
+                              "logfile": str(logfile), "fingerprint": fp})
     for fp, result in found.items():
         if counts[fp] > 1:
             result["message"] += f" (printed {counts[fp]} times)"
     return list(found.values())
+
+
+def head_results(events: dict, found: WarningCollector) -> list[dict]:
+    """What the fresh install of the head tree (`--full`) logged and printed, as this run's results:
+    runbot's install build fails on errors and printed tracebacks and turns yellow on warnings.
+    Every run using that install reports them, the one that built it and the later ones."""
+    log = Path(events["log"])
+    for event in events["events"]:
+        if event["event"] == "log_warning":
+            found.add(event, None, log)
+    return ([log_error_result(e, None, log) for e in events["events"] if e["event"] == "log_error"]
+            + stray_results(events["strays"], None, log.with_name("template.out")))
 
 
 def screenshots_for(cfg: Config, result: dict) -> list[str]:
@@ -258,26 +275,37 @@ class Runner:
                     f"{sub}, which runbot does not mount; set submodules = true in .odoo-ci.toml "
                     "if your runbot provides it" for dep, module, sub in found))
 
-        base_env = build_odoo_env(self.cfg, project, snapshot, base_tree)
-        base_roots = client_modules(base_tree, settings.modules, settings.exclude_modules)
-        base_scope = compute_scope(base_roots, scan_addons(base_env.scan_dirs()))
-        template = self.templates.ensure(
-            project_id=run["project_id"], env=base_env, snapshot=snapshot,
-            content_key=content_key(root, base), tree=base_tree, roots=base_roots,
-            scope=base_scope,
-            logdir=rdir, cancel=cancel,
-            on_build=lambda: self.store.update_run(run_id, phase="template"))  # only when building
-        for warning in template.warnings:
-            self.store.add_warning(run_id, warning)
-        self._check(cancel)
-
         scope = compute_scope(roots, index)
         diff_head = head if committed else None
         changed = [] if on_base else changed_modules(changed_paths(root, base, head=diff_head), tree, index)
-        installed = set(template.installed)
-        may_install = scope_added(scope, base_scope, installed)  # with auto_install modules Odoo may skip
-        to_install = modules_to_install(roots, index, installed)
-        to_update = sorted(m for m in changed if m in installed)
+        if mode == "full":  # as runbot: the post_install tests run on a fresh install of this tree
+            fresh = self.templates.ensure_head(
+                project_id=run["project_id"], env=env, snapshot=snapshot, tree=tree, roots=roots,
+                scope=scope, index=index, logdir=rdir, cancel=cancel,
+                on_build=lambda: self.store.update_run(run_id, phase="template"))  # only when building
+            self._check(cancel)
+            if fresh.dbname is None:
+                return self._head_install_failed(run_id, fresh, roots)
+            source_db, base_scope = fresh.dbname, scope
+            installed, may_install, to_install, to_update = set(fresh.installed), [], [], []
+        else:
+            base_env = build_odoo_env(self.cfg, project, snapshot, base_tree)
+            base_roots = client_modules(base_tree, settings.modules, settings.exclude_modules)
+            base_scope = compute_scope(base_roots, scan_addons(base_env.scan_dirs()))
+            template = self.templates.ensure(
+                project_id=run["project_id"], env=base_env, snapshot=snapshot,
+                content_key=content_key(root, base), tree=base_tree, roots=base_roots,
+                scope=base_scope,
+                logdir=rdir, cancel=cancel,
+                on_build=lambda: self.store.update_run(run_id, phase="template"))  # only when building
+            for warning in template.warnings:
+                self.store.add_warning(run_id, warning)
+            self._check(cancel)
+            fresh, source_db = None, template.dbname
+            installed = set(template.installed)
+            may_install = scope_added(scope, base_scope, installed)  # with auto_install modules Odoo may skip
+            to_install = modules_to_install(roots, index, installed)
+            to_update = sorted(m for m in changed if m in installed)
         available = installed | set(may_install) | set(to_install)
 
         if mode == "fast":
@@ -297,8 +325,11 @@ class Runner:
         self.store.update_run(run_id, phase="prepare")
         prepared = f"odooci_run_{run_id}"
         dbs.append(prepared)
-        self.pg.clone(template.dbname, prepared)
+        self.pg.clone(source_db, prepared)
         found = WarningCollector()
+        if fresh is not None:
+            for result in head_results(fresh.events, found):
+                self.store.add_result(run_id, result)
         if (to_install or to_update) and not self._prepare(run_id, env, prepared, to_install,
                                                             to_update, rdir, cancel, found):
             return "error"
@@ -324,6 +355,22 @@ class Runner:
         self.store.update_run(run_id, phase="tests")
         return self._run_tests(run_id, env, prepared, self._shards(run, specs, index), rdir, cancel, dbs,
                                exclude=exclude, at_install=at_install, found=found)
+
+    def _head_install_failed(self, run_id: int, fresh: HeadTemplate, roots: list[str]) -> str:
+        """The fresh install of the head tree failed: what it logged and printed, and an `install`
+        result, as when `_prepare` fails (runbot's install build is red)."""
+        for result in head_results(fresh.events, WarningCollector()):
+            self.store.add_result(run_id, result)
+        errors = [e for e in fresh.events["events"] if e["event"] == "log_error"]
+        log = Path(fresh.events["log"])
+        reason = "timed out" if fresh.timed_out else f"exit {fresh.returncode}"
+        self.store.add_result(run_id, {
+            "test_id": "install", "module": None, "klass": None, "method": None, "status": "error",
+            "duration": None, "message": f"installing {', '.join(roots)} failed ({reason})",
+            "traceback": errors[-1]["traceback"] if errors else None,
+            "log_tail": tail_lines(log, 60), "worker": None, "logfile": str(log)})
+        self.store.update_run(run_id, error="module install/update failed; see the 'install' result")
+        return "error"
 
     def _report_uncommitted(self, run_id: int, root: Path, roots: list[str],
                             index: dict[str, ModuleInfo]) -> None:

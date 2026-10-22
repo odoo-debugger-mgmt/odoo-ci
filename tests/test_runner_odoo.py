@@ -424,3 +424,70 @@ def test_committed_export_is_removed_even_when_the_run_errors(stack):
     run = start(stack, "module", modules=["not_a_module"], committed=True)
     assert run["status"] == "error"
     assert not committed_tree(stack, run["id"]).exists()
+
+
+FRESH_DATA = ("<odoo><data noupdate='1'><record id='partner' model='res.partner'>"
+              "<field name='name'>{name}</field></record></data></odoo>")
+
+
+def fresh_repo(stack, tmp_path):
+    """A module whose `noupdate` record the branch changes: `-u` keeps the old value, a fresh install
+    (runbot's) loads the new one. Committed with "old" at the base; the working tree says "new"."""
+    files = {
+        "psae_fresh/__init__.py": "",
+        "psae_fresh/__manifest__.py": manifest(data=["data.xml"], license="LGPL-3"),
+        "psae_fresh/data.xml": FRESH_DATA.format(name="old"),
+        "psae_fresh/tests/__init__.py": "from . import test_fresh\n",
+        "psae_fresh/tests/test_fresh.py": (
+            "from odoo.tests import TransactionCase, tagged\n\n\n"
+            "@tagged('post_install', '-at_install')\n"
+            "class TestFresh(TransactionCase):\n"
+            "    def test_the_record_has_the_new_name(self):\n"
+            "        self.assertEqual(self.env.ref('psae_fresh.partner').name, 'new')\n"),
+    }
+    repo = make_repo(tmp_path / "psae-fresh", files, branch=f"{stack.version}-fresh")
+    add_origin(repo, tmp_path / "psae-fresh-origin.git", ["staging"])
+    write_files(repo, {"psae_fresh/data.xml": FRESH_DATA.format(name="new")})
+    return repo
+
+
+def start_in(stack, repo, mode):
+    pid = stack.store.upsert_project(repo, repo.name, stack.version)
+    run_id = stack.store.create_run(pid, mode, {"repo": str(repo), "mode": mode, "modules": [], "tags": None,
+                                                "from_run": None})
+    rdir = stack.runner.cfg.data_dir / "runs" / str(run_id)
+    shutil.rmtree(rdir, ignore_errors=True)  # run ids restart with each test session's store
+    stack.runner.execute(run_id, threading.Event())
+    return stack.store.get_run(run_id), rdir
+
+
+def test_a_full_run_installs_the_head_tree_fresh_and_reuses_it(stack, tmp_path):
+    repo = fresh_repo(stack, tmp_path)
+
+    first, first_dir = start_in(stack, repo, "full")
+    second, second_dir = start_in(stack, repo, "full")
+
+    for run in (first, second):  # Odoo's own tests run too, and some fail on any machine: no status check
+        assert run["status"] in ("passed", "failed") and run["error"] is None, run["error"]
+        got = outcomes(stack, run["id"])
+        assert got[("TestFresh", "test_the_record_has_the_new_name")] == "pass"
+    assert (first_dir / "template.log").exists() and not (first_dir / "prepare.log").exists()
+    assert not (second_dir / "template.log").exists()  # the same tree: the fresh install is reused
+    install_time = lambda run: sorted((r["test_id"], r["message"]) for r in stack.store.results(run["id"])
+                                      if r["klass"] is None and r["test_id"] != "install")
+    assert install_time(first) == install_time(second)
+
+
+def test_a_failing_head_install_is_an_install_error(stack, tmp_path):
+    repo = fresh_repo(stack, tmp_path)
+    write_files(repo, {"psae_fresh/data.xml": "<odoo><record id='x' model='res.partner'>"
+                                              "<field name='no_such_field'>1</field></record></odoo>"})
+
+    run, _ = start_in(stack, repo, "full")
+
+    assert run["status"] == "error"
+    [install] = [r for r in stack.store.results(run["id"]) if r["test_id"] == "install"]
+    assert "psae_fresh" in install["message"] and stack.store.result(install["id"])["log_tail"]
+    assert not [t for t in stack.store.list_templates() if t["kind"] == "head" and t["status"] == "ready"
+                and t["tree"] == str(repo)]
+    assert run_databases(stack, run["id"]) == []

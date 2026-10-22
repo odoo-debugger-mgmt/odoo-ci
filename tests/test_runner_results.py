@@ -1,5 +1,6 @@
 from odoo_ci.fingerprint import fingerprint
-from odoo_ci.runner import WarningCollector, log_error_result, stray_traceback_results
+from odoo_ci.runner import WarningCollector, head_results, log_error_result, stray_results, stray_traceback_results
+from odoo_ci.worker import stray_tracebacks
 
 
 def test_log_errors_carry_the_fingerprint_of_their_message(tmp_path):
@@ -101,3 +102,29 @@ def test_a_warning_has_the_same_fingerprint_in_the_working_tree_and_the_base_exp
                            "DeprecationWarning: x", logger="py.warnings"), 0, tmp_path / "w.log")
 
     assert branch.results()[0]["fingerprint"] == base.results()[0]["fingerprint"]
+
+
+def test_stray_results_from_blocks_match_the_file_reader(tmp_path):
+    out = tmp_path / "template.out"
+    tb = 'Traceback (most recent call last):\n  File "/x.py", line 1, in f\nRuntimeError: boom\n'
+    out.write_text(tb + tb + 'Traceback (most recent call last):\n  File "/y.py", line 1, in g\nKeyError: k\n')
+
+    assert stray_results(stray_tracebacks(out), None, out) == stray_traceback_results(out, None)
+
+
+def test_head_template_events_become_results(tmp_path):
+    log = tmp_path / "template.log"
+    events = {"events": [{"event": "log_error", "logger": "odoo.addons.m.models", "level": "ERROR",
+                          "message": "boom", "traceback": None, "test": None},
+                         {"event": "log_warning", "logger": "odoo.fields", "level": "WARNING",
+                          "message": "Field a.b: unknown parameter", "traceback": None, "test": None}],
+              "strays": ["Traceback (most recent call last):\n  File \"/y.py\", line 1, in g\nKeyError: k"],
+              "log": str(log)}
+    found = WarningCollector()
+
+    got = head_results(events, found)
+
+    assert [(r["test_id"], r["message"], r["worker"]) for r in got] == [
+        ("log:odoo.addons.m.models", "boom", None), ("stderr", "KeyError: k", None)]
+    assert got[0]["logfile"] == str(log) and got[1]["logfile"] == str(tmp_path / "template.out")
+    assert [(r["test_id"], r["message"]) for r in found.results()] == [("log:odoo.fields", "Field a.b: unknown parameter")]
