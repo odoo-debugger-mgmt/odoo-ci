@@ -400,3 +400,29 @@ def test_report_templates_and_actions_are_report_changes(tmp_path):
     assert changes.reports == ["psae_x/views/report.xml: action_report_x",
                                "psae_x/views/report.xml: report_x_document"]
     assert "psae_x/views/report.xml: website_x" in changes.views
+
+
+def test_inherited_report_templates_are_report_changes(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    (repo / "psae_x/views/report_inherit.xml").write_text(
+        '<odoo>\n'
+        '    <template id="layout_x" inherit_id="web.external_layout_standard">\n'
+        '        <xpath expr="//div" position="inside"><span>x</span></xpath>\n'
+        '    </template>\n'
+        '    <template id="so_x" inherit_id="sale.report_saleorder_document">\n'
+        '        <xpath expr="//div" position="inside"><span>x</span></xpath>\n'
+        '    </template>\n'
+        '    <record id="view_report_x" model="ir.ui.view">\n'
+        '        <field name="inherit_id" ref="account.report_invoice_document"/>\n'
+        '        <field name="arch" type="xml"><xpath expr="//div" position="inside"><span>x</span></xpath></field>\n'
+        '    </record>\n'
+        '    <template id="portal_x" inherit_id="portal.portal_my_home">\n'
+        '        <xpath expr="//div" position="inside"><span>x</span></xpath>\n'
+        '    </template>\n'
+        '</odoo>\n')
+    base = commit_all(repo, "report inherits")
+    text = (repo / "psae_x/views/report_inherit.xml").read_text().replace("<span>x</span>", "<span>y</span>")
+    (repo / "psae_x/views/report_inherit.xml").write_text(text)
+    changes = analyse(repo, base)
+    assert changes.reports == ["psae_x/views/report_inherit.xml: layout_x", "psae_x/views/report_inherit.xml: so_x",
+                               "psae_x/views/report_inherit.xml: view_report_x"]

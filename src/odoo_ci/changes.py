@@ -401,6 +401,11 @@ REPORT_LAYOUTS = tuple(name.encode() for name in ("web.html_container", "web.ext
                                                   "web.internal_layout", "web.basic_layout"))
 
 
+# an inherited view of one of these renders a report: a standard report document
+# (`account.report_invoice_document`, `sale.report_saleorder_document`) or a layout
+REPORT_PARENT = re.compile(r"(?:^|\.)(?:report_\w*|\w+_document|(?:external|internal|basic)_layout\w*|html_container)$")
+
+
 def _xml(changes: ChangeSet, path: str, old: str | None, new: str | None,
          by_flat: dict[str, list[str]]) -> None:
     before, after = _records(old), _records(new)
@@ -412,7 +417,8 @@ def _xml(changes: ChangeSet, path: str, old: str | None, new: str | None,
             changes.views.append(f"{path}: {rid}")
             if record["fields"].get("model"):
                 changes.add("view_touched", record["fields"]["model"], f"{path}: view {rid}")
-            if any(layout in record["raw"] for layout in REPORT_LAYOUTS):
+            if (any(layout in record["raw"] for layout in REPORT_LAYOUTS)
+                    or REPORT_PARENT.search(record["fields"].get("inherit_id", ""))):
                 changes.reports.append(f"{path}: {rid}")
         elif record["kind"] == "ir.actions.report":
             changes.reports.append(f"{path}: {rid}")
