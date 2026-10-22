@@ -9,6 +9,7 @@ from odoo_ci.index import (
     model_members,
     orm_members,
 )
+from odoo_ci.index import MAGIC_FIELDS
 from odoo_ci.manifest import module_info
 from tests.helpers import manifest, write_files
 
@@ -176,7 +177,12 @@ def test_orm_members_reads_basemodel_and_its_subclasses(tmp_path):
         "    def copy(self, default=None):\n        pass\n\n\nclass Helper:\n    def not_orm(self):\n        pass\n")
     (tmp_path / "odoo" / "orm" / "models_transient.py").write_text(
         "class TransientModel(BaseModel):\n    def _transient_vacuum(self):\n        pass\n")
-    assert orm_members(tmp_path) == {"display_name", "copy", "_transient_vacuum"}
+    assert orm_members(tmp_path) == {"display_name", "copy", "_transient_vacuum", *MAGIC_FIELDS}
+
+
+def test_the_fields_the_orm_adds_to_every_model_are_orm_members(tmp_path):
+    # Odoo's metaclass adds them (_add_magic_fields): `id` or `create_uid` on a client model is an override
+    assert {"id", "display_name", "create_uid", "create_date", "write_uid", "write_date"} <= orm_members(tmp_path)
 
 
 def test_members_tell_overrides_from_own_names():

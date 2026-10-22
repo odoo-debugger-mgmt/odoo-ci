@@ -119,9 +119,13 @@ def _model_decls(node: ast.ClassDef) -> list[ModelDecl]:
             for model in model_names(node)]
 
 
+# fields the ORM's metaclass adds to every model (`_add_magic_fields`), not declared in BaseModel's body
+MAGIC_FIELDS = frozenset({"id", "display_name", "create_uid", "create_date", "write_uid", "write_date"})
+
+
 def orm_members(odoo_src: Path) -> frozenset[str]:
     """Names every model inherits from the ORM: overriding one is never an own addition."""
-    names: set[str] = set()
+    names: set[str] = set(MAGIC_FIELDS)
     for path in [odoo_src / "odoo" / "models.py", *sorted((odoo_src / "odoo" / "orm").glob("*.py"))]:
         if not path.is_file():
             continue
