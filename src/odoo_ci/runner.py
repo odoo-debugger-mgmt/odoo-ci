@@ -30,7 +30,7 @@ from .selector import select_tests
 from .sharding import plan_shards
 from .sources import Snapshot, SourceManager
 from .store import RESULTS_VERSION, Store
-from .templates import HeadTemplate, TemplateManager
+from .templates import HeadTemplate, TemplateManager, tree_key
 from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_modules,
                        specs_for_failures, specs_for_modules, specs_without_modules, worker_tags)
 from .uncommitted import find_uncommitted, stored_json, uncommitted_warning
@@ -354,6 +354,16 @@ class Runner:
         warning = venv_warning(env.python, requirement_files(snapshot, tree), project.version)
         if warning:
             self.store.add_warning(run_id, warning)
+        if mode in REUSABLE_MODES:
+            in_tree = sorted(m for m in set(roots) | set(scope) if m in index and index[m].path.is_relative_to(tree))
+            key = inputs_key(mode=mode, tree_key=tree_key(tree, in_tree, index), base_sha=base,
+                             snapshot=snapshot.shas(), specs=specs, exclude=exclude, python=str(env.python),
+                             demo=env.demo)
+            self.store.update_run(run_id, inputs_key=key)
+            source = self.store.find_reusable(run["project_id"], key, before=run_id) if args.get("reuse", True) \
+                else None
+            if source is not None:
+                return self._reuse(run_id, source)
 
         self.store.update_run(run_id, phase="prepare")
         prepared = f"odooci_run_{run_id}"
@@ -390,6 +400,17 @@ class Runner:
                               lambda modules: self._test_index(modules, index, project, snapshot, tree))
         return self._run_tests(run_id, env, prepared, shards, rdir, cancel, dbs,
                                exclude=exclude, at_install=at_install, found=found, known=known)
+
+    def _reuse(self, run_id: int, source: dict) -> str:
+        """Same inputs as `source`: its results, unlabelled (the scheduler labels them as usual)."""
+        self.store.copy_results(source["id"], run_id)
+        fields = {"reused_from": source["id"], "workers": source["workers"]}
+        if self.store.get_run(run_id)["selection"] is None and source.get("selection"):
+            fields["selection"] = source["selection"]
+        self.store.update_run(run_id, **fields)
+        self.store.add_warning(run_id, f"results reused from run {source['id']} (same tree, sources, base commit "
+                                       "and tests; odoo-ci run --no-reuse to run again)")
+        return source["status"]
 
     def _head_install_failed(self, run_id: int, fresh: HeadTemplate, roots: list[str]) -> str:
         """The fresh install of the head tree failed: what it logged and printed, and an `install`

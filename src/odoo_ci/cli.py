@@ -214,6 +214,8 @@ def run(
     failed: bool = typer.Option(False, "--failed", help="Rerun the failures of this repo's latest finished run."),
     committed: bool = typer.Option(False, "--committed", help="Test the last commit (HEAD) as runbot "
                                    "will, ignoring uncommitted and untracked files."),
+    no_reuse: bool = typer.Option(False, "--no-reuse", help="Run even when an earlier run had the same "
+                                  "tree, sources and tests (its results are reused otherwise)."),
     repo: Path = typer.Option(Path("."), "--repo", help="Any path inside the client repo."),
     wait: bool = typer.Option(False, "--wait", help="Block until the run finishes."),
     detach: bool = typer.Option(False, "--detach", help="Return at once instead of following the run."),
@@ -228,7 +230,7 @@ def run(
     mode = chosen[0] if chosen else "fast"
     client = _get_client()
     body = {"repo": str(repo.resolve()), "mode": mode, "modules": module or [], "tags": tags,
-            "from_run": None, "committed": committed}
+            "from_run": None, "committed": committed, "reuse": not no_reuse}
     if mode == "failed":
         runs = _call(client, "GET", "/runs", params={"repo": body["repo"], "limit": 50})["runs"]
         finished = [r for r in runs if r["status"] in FINISHED and r.get("mode") not in ON_BASE_MODES]

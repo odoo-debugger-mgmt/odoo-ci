@@ -68,7 +68,7 @@ def test_run_defaults_to_fast_mode_and_returns_the_run_id(fake, tmp_path):
     assert json.loads(result.stdout) == {"run_id": 7}
     _, _, kwargs = fake.calls[0]
     assert kwargs["json"] == {"repo": str(tmp_path.resolve()), "mode": "fast", "modules": [],
-                              "tags": None, "from_run": None, "committed": False}
+                              "tags": None, "from_run": None, "committed": False, "reuse": True}
     assert runner.invoke(cli.app, ["run", "--fast", "--full"]).exit_code == 2  # still one mode only
 
 
@@ -662,3 +662,10 @@ def test_hook_run_skips_a_repo_odoo_ci_cannot_resolve(fake, tmp_path):
 
     assert result.exit_code == 0 and json.loads(result.stdout)["decision"] == "skip"
     assert not [c for c in fake.calls if c[0] == "POST"]
+
+
+def test_run_no_reuse_sends_reuse_false(fake, tmp_path):
+    runner.invoke(cli.app, ["run", "--repo", str(tmp_path), "--json"])
+    runner.invoke(cli.app, ["run", "--repo", str(tmp_path), "--json", "--no-reuse"])
+    bodies = [kwargs["json"] for method, path, kwargs in fake.calls if (method, path) == ("POST", "/runs")]
+    assert [b.get("reuse") for b in bodies] == [True, False]

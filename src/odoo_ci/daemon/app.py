@@ -30,6 +30,7 @@ class RunCreate(BaseModel):
     tags: str | None = None
     from_run: int | None = None
     committed: bool = False
+    reuse: bool = True  # False: run even when an earlier run had the same inputs
 
 
 def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:

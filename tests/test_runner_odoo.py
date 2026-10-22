@@ -495,3 +495,16 @@ def test_a_failing_head_install_is_an_install_error(stack, tmp_path):
     assert not [t for t in stack.store.list_templates() if t["kind"] == "head" and t["status"] == "ready"
                 and t["tree"] == str(repo)]
     assert run_databases(stack, run["id"]) == []
+
+
+def test_an_identical_second_run_reuses_the_results(stack):
+    first = start(stack, "module", modules=["odooci_fixture_two"])
+    second = start(stack, "module", modules=["odooci_fixture_two"])
+    third = start(stack, "module", modules=["odooci_fixture_two"], reuse=False)
+
+    assert second["reused_from"] == first["id"] and second["status"] == first["status"]
+    assert outcomes(stack, second["id"]) == outcomes(stack, first["id"])
+    assert any(f"results reused from run {first['id']}" in w for w in second["warnings"])
+    rdir = stack.runner.cfg.data_dir / "runs"
+    assert not list((rdir / str(second["id"])).glob("worker-*.log"))
+    assert third["reused_from"] is None and list((rdir / str(third["id"])).glob("worker-*.log"))
