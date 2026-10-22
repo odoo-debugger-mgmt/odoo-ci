@@ -1,12 +1,15 @@
 """Executes one run end to end: resolve → sources → template → prepare → tests."""
 from __future__ import annotations
 
+import functools
+import hashlib
+import json
 import logging
 import re
 import shutil
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .bootstrap import parse_test_id
@@ -26,7 +29,7 @@ from .scope import (client_modules, compute_scope, dependents, modules_to_instal
 from .selector import select_tests
 from .sharding import plan_shards
 from .sources import Snapshot, SourceManager
-from .store import Store
+from .store import RESULTS_VERSION, Store
 from .templates import HeadTemplate, TemplateManager
 from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_modules,
                        specs_for_failures, specs_for_modules, specs_without_modules, worker_tags)
@@ -97,6 +100,29 @@ def at_install_plan(mode: str, specs: list[str], *, roots: list[str], to_install
     tested = sorted((set(to_install) | set(may_install) | set(to_update)) - skipped)
     kept = at_install_specs(specs_for_modules(tested), tests)
     return AtInstall(install, kept) if kept and install else None
+
+
+REUSABLE_MODES = ("fast", "changed", "module", "tags", "full")  # not failed/basecheck/baseline
+
+
+@functools.cache
+def code_key() -> str:
+    """odoo-ci's own code: a new version never reuses results the old one produced."""
+    digest = hashlib.sha256()
+    for path in sorted(Path(__file__).parent.rglob("*.py")):
+        digest.update(path.name.encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def inputs_key(*, mode: str, tree_key: str, base_sha: str, snapshot: dict, specs: list[str],
+               exclude: tuple[str, ...], at_install: AtInstall | None, python: str, demo: bool | None) -> str:
+    """What a run's results depend on (runbot's build fingerprint): a run with the same key would
+    get the same results. `full` prepares its database apart (fresh install), every other mode alike."""
+    data = {"family": "full" if mode == "full" else "base", "tree": tree_key, "base": base_sha,
+            "snapshot": snapshot, "specs": sorted(specs), "exclude": list(exclude),
+            "at_install": asdict(at_install) if at_install is not None else None, "python": python,
+            "demo": demo, "results_version": RESULTS_VERSION, "code": code_key()}
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def result_from_event(event: dict, worker: int | None, logfile: Path) -> dict:

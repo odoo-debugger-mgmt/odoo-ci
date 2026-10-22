@@ -532,3 +532,37 @@ def test_duration_history_leaves_out_the_at_install_part(store, tmp_path):
 
     assert store.module_durations(pid) == {"stock": 8.0}  # worker 2 is the at_install part, never a worker's job
     assert store.test_durations(pid) == {("stock", "TestPost", "test_x"): 5.0, ("stock", "TestPost2", "test_x"): 3.0}
+
+
+def test_find_reusable_skips_unfinished_and_other_modes(store, tmp_path):
+    pid, _ = new_run(store, tmp_path / "repo", "fast")
+
+    def run(mode, status, key="k1"):
+        run_id = store.create_run(pid, mode, {})
+        store.update_run(run_id, status=status, inputs_key=key)
+        return run_id
+
+    run("fast", "cancelled")
+    run("fast", "error")
+    run("failed", "failed")
+    fast = run("fast", "passed")
+    run("fast", "passed", key="other")
+    assert store.find_reusable(pid, "k1", before=10_000)["id"] == fast
+    full = run("full", "failed")
+    current = run("fast", "running")
+    assert store.find_reusable(pid, "k1", before=current)["id"] == full
+    assert store.find_reusable(pid, "k1", before=fast) is None
+
+
+def test_reused_results_are_unlabelled_copies(store, tmp_path):
+    _, source = new_run(store, tmp_path / "repo", "fast")
+    ids = [store.add_result(source, fail_result(message=f"m{i}")) for i in range(3)]
+    store.set_labels({i: "changed" for i in ids}, {i: "old" for i in ids})
+    target = store.create_run(store.get_run(source)["project_id"], "fast", {})
+
+    assert store.copy_results(source, target) == 3
+
+    copies = store.results(target)
+    assert [(r["message"], r["status"], r["label"], r["base_message"]) for r in copies] == [
+        ("m0", "fail", None, None), ("m1", "fail", None, None), ("m2", "fail", None, None)]
+    assert [r["fingerprint"] for r in copies] == [r["fingerprint"] for r in store.results(source)]

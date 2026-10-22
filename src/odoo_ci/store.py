@@ -83,7 +83,8 @@ MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TE
               ("results", "level", "TEXT"), ("runs", "results_version", "INTEGER"),
               ("results", "occurrences", "INTEGER"), ("runs", "uncommitted_json", "TEXT"),
               ("runs", "upstream_json", "TEXT"), ("results", "base_message", "TEXT"),
-              ("templates", "kind", "TEXT"), ("templates", "events_json", "TEXT")]
+              ("templates", "kind", "TEXT"), ("templates", "events_json", "TEXT"),
+              ("runs", "inputs_key", "TEXT"), ("runs", "reused_from", "INTEGER")]
 # What a run reports. Bump it when runs start reporting errors older runs did not (2: tracebacks
 # logged at INFO; 3: WARNING records): a baseline recorded with another version is not reused
 # for labels.
@@ -99,7 +100,7 @@ JSON_COLUMNS = {"args_json": "args", "snapshot_json": "snapshot", "warnings_json
 KEY_TO_COLUMN = {key: column for column, key in JSON_COLUMNS.items()}
 RUN_FIELDS = {"status", "phase", "head_sha", "base_sha", "dirty", "snapshot", "tags_spec",
               "workers", "error", "started_at", "finished_at", "warnings", "selection",
-              "uncommitted_files", "upstream"}
+              "uncommitted_files", "upstream", "inputs_key", "reused_from"}
 RESULT_COLUMNS = ("test_id", "module", "klass", "method", "status", "duration", "message",
                   "traceback", "log_tail", "label", "worker", "logfile", "fingerprint", "level",
                   "occurrences", "base_message")
@@ -351,6 +352,24 @@ class Store:
     def result(self, result_id: int) -> dict | None:
         rows = self._query("SELECT * FROM results WHERE id = ?", (result_id,))
         return rows[0] if rows else None
+
+    def find_reusable(self, project_id: int, key: str, before: int) -> dict | None:
+        """The latest passed/failed run before `before` whose inputs were these (runner.inputs_key)."""
+        rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.inputs_key = ? AND r.id < ? "
+                           "AND r.status IN ('passed', 'failed') "
+                           "AND r.mode IN ('fast', 'changed', 'module', 'tags', 'full') ORDER BY r.id DESC LIMIT 1",
+                           (project_id, key, before))
+        return self._with_counts(rows[0]) if rows else None
+
+    def copy_results(self, source_run: int, run_id: int) -> int:
+        """Copy `source_run`'s results into `run_id`, unlabelled (labelled again against the current
+        baseline). Rows copied."""
+        columns = [c for c in RESULT_COLUMNS if c not in ("label", "base_message")]
+        listed = ", ".join(columns)
+        with self._lock:
+            cursor = self._db.execute(f"INSERT INTO results (run_id, {listed}) SELECT ?, {listed} FROM results "
+                                      "WHERE run_id = ? ORDER BY id", (run_id, source_run))
+        return cursor.rowcount
 
     def module_durations(self, project_id: int) -> dict[str, float]:
         """Total test time per module in the latest full/changed/module run that ran it, in its

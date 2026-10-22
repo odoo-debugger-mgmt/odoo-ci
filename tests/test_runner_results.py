@@ -140,3 +140,24 @@ def test_results_the_head_install_already_reported_are_dropped():
 
     assert without_known(again, head) == [again[1]]
     assert without_known(again, []) == again
+
+
+def key_args(**overrides):
+    from odoo_ci.runner import AtInstall
+    args = dict(mode="fast", tree_key="t1", base_sha="b1", snapshot={"odoo": "o1"}, specs=["/a", "/b"],
+                exclude=("-/x:Y",), at_install=AtInstall(["a"], ["/a"]), python="/v/python", demo=None)
+    args.update(overrides)
+    return args
+
+
+def test_inputs_key_follows_every_input():
+    from odoo_ci.runner import AtInstall, inputs_key
+
+    key = inputs_key(**key_args())
+    assert key == inputs_key(**key_args(specs=["/b", "/a"]))
+    assert key == inputs_key(**key_args(mode="changed"))  # same database preparation as fast
+    for change in (dict(mode="full"), dict(tree_key="t2"), dict(base_sha="b2"), dict(snapshot={"odoo": "o2"}),
+                   dict(specs=["/a"]), dict(exclude=()), dict(at_install=None),
+                   dict(at_install=AtInstall(["a", "c"], ["/a"])), dict(python="/w/python"), dict(demo=False)):
+        assert inputs_key(**key_args(**change)) != key, change
+    assert len(key) == 16
