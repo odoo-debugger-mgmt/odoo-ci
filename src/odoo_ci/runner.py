@@ -9,7 +9,7 @@ import re
 import shutil
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 from .bootstrap import parse_test_id
@@ -115,12 +115,12 @@ def code_key() -> str:
 
 
 def inputs_key(*, mode: str, tree_key: str, base_sha: str, snapshot: dict, specs: list[str],
-               exclude: tuple[str, ...], at_install: AtInstall | None, python: str, demo: bool | None) -> str:
+               exclude: tuple[str, ...], python: str, demo: bool | None) -> str:
     """What a run's results depend on (runbot's build fingerprint): a run with the same key would
-    get the same results. `full` prepares its database apart (fresh install), every other mode alike."""
+    get the same results. `full` prepares its database apart (fresh install), every other mode alike.
+    The at_install plan follows from these (tree, base commit and sources decide what is installed)."""
     data = {"family": "full" if mode == "full" else "base", "tree": tree_key, "base": base_sha,
-            "snapshot": snapshot, "specs": sorted(specs), "exclude": list(exclude),
-            "at_install": asdict(at_install) if at_install is not None else None, "python": python,
+            "snapshot": snapshot, "specs": sorted(specs), "exclude": list(exclude), "python": python,
             "demo": demo, "results_version": RESULTS_VERSION, "code": code_key()}
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
 
