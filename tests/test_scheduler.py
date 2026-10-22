@@ -18,12 +18,15 @@ def env(tmp_path):
     return store, pid, scheduler, woken
 
 
-def finished(store, pid, mode, fails=(), status="failed", snapshot=SNAP, base="b1", from_run=None):
+def finished(store, pid, mode, fails=(), status="failed", snapshot=SNAP, base="b1", from_run=None,
+             messages=None):
+    """`messages`: method -> the failure's message (its fingerprint is computed when it is stored)."""
     run_id = store.create_run(pid, mode, {"repo": "/repo", "mode": mode, "modules": [], "tags": None,
                                           "from_run": from_run})
     for name in fails:
         store.add_result(run_id, {"test_id": f"odoo.addons.m.tests.t.C.{name}", "module": "m",
-                                  "klass": "C", "method": name, "status": "fail"})
+                                  "klass": "C", "method": name, "status": "fail",
+                                  "message": (messages or {}).get(name)})
     store.update_run(run_id, status=status, snapshot=snapshot, base_sha=base, finished_at=time.time())
     return run_id
 
@@ -54,7 +57,7 @@ def log_error(store, run_id, message, fingerprint):
                               "fingerprint": fingerprint})
 
 
-def test_log_errors_match_the_baseline_only_with_the_same_fingerprint(env):
+def test_log_errors_match_the_baseline_with_the_same_fingerprint_and_another_error_is_changed(env):
     store, pid, scheduler, _ = env
     baseline = finished(store, pid, "baseline")
     log_error(store, baseline, "known", "f1")
@@ -65,7 +68,71 @@ def test_log_errors_match_the_baseline_only_with_the_same_fingerprint(env):
     scheduler.after_run(run)
 
     assert {r["message"]: r["label"] for r in store.results(run, ["fail", "error"])} == \
-        {"known": "baseline", "other": "new"}
+        {"known": "baseline", "other": "changed"}
+
+
+def base_messages(store, run_id):
+    return {r["method"]: r["base_message"] for r in store.results(run_id, ["fail", "error"])}
+
+
+def test_a_test_failing_on_base_with_another_error_is_changed(env):
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", fails=["test_a", "test_b"],
+             messages={"test_a": "NameError: name 'date' is not defined", "test_b": "AssertionError: 1 != 2"})
+    run = finished(store, pid, "fast", fails=["test_a", "test_b", "test_c"],
+                   messages={"test_a": "AssertionError: -21.0 != 3", "test_b": "AssertionError: 1 != 2"})
+
+    scheduler.after_run(run)
+
+    assert labels(store, run) == {"test_a": "changed", "test_b": "baseline", "test_c": "new"}
+    assert base_messages(store, run) == {"test_a": "NameError: name 'date' is not defined",
+                                         "test_b": None, "test_c": None}
+
+
+def test_any_matching_base_failure_of_a_test_makes_it_baseline(env):
+    store, pid, scheduler, _ = env
+    baseline = finished(store, pid, "baseline", fails=["test_a"], messages={"test_a": "e1"})
+    store.add_result(baseline, {"test_id": "odoo.addons.m.tests.t.C.test_a", "module": "m", "klass": "C",
+                                "method": "test_a", "status": "fail", "message": "e2"})  # another subtest
+    run = finished(store, pid, "fast", fails=["test_a"], messages={"test_a": "e2"})
+
+    scheduler.after_run(run)
+
+    assert labels(store, run) == {"test_a": "baseline"}
+
+
+def test_the_same_error_from_other_paths_and_lines_is_baseline(env):
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", fails=["test_a"],
+             messages={"test_a": 'File "/home/odoo/a/x.py", line 3: boom'})
+    run = finished(store, pid, "fast", fails=["test_a"], messages={"test_a": 'File "/tmp/b/x.py", line 9: boom'})
+
+    scheduler.after_run(run)
+
+    assert labels(store, run) == {"test_a": "baseline"}
+
+
+def test_a_base_failure_without_fingerprint_still_matches_on_identity(env):
+    store, pid, scheduler, _ = env
+    baseline = finished(store, pid, "baseline")
+    store.add_result(baseline, {"test_id": "odoo.addons.m.tests.t.C.test_a", "module": "m", "klass": "C",
+                                "method": "test_a", "status": "fail", "message": "old", "fingerprint": None})
+    run = finished(store, pid, "fast", fails=["test_a"], messages={"test_a": "anything"})
+
+    scheduler.after_run(run)
+
+    assert labels(store, run) == {"test_a": "baseline"}
+
+
+def test_a_basecheck_labels_changed_too(env):
+    store, pid, scheduler, _ = env
+    source = finished(store, pid, "fast", fails=["test_a"], messages={"test_a": "new error"})
+    check = finished(store, pid, "basecheck", fails=["test_a"], from_run=source, messages={"test_a": "old error"})
+
+    scheduler.after_run(check)
+
+    assert labels(store, source) == {"test_a": "changed"}
+    assert base_messages(store, source) == {"test_a": "old error"}
 
 
 def test_a_baseline_stored_before_fingerprints_matches_log_errors_like_before(env):

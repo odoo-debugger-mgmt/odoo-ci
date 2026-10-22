@@ -12,23 +12,30 @@ _logger = logging.getLogger(__name__)
 FINISHED = ("passed", "failed", "error")
 
 
-def label_against(store: Store, run_id: int, base_keys: set[tuple], *, rerun_only: bool = False) -> None:
-    """Label `run_id`'s unlabelled failures: `baseline` when the same failure is in `base_keys`.
-
-    Log errors and stray tracebacks also match on their fingerprint. A key or a result without
-    one (stored before fingerprints existed) matches on test identity alone. With `rerun_only`
-    (a basecheck's keys), results it could not rerun (no module) stay unlabelled.
+def label_against(store: Store, run_id: int, base_run_id: int, *, rerun_only: bool = False) -> None:
+    """Label `run_id`'s unlabelled failures against the failures of `base_run_id` (a baseline or a
+    basecheck): `baseline` when the base run has the same failure (same test, same fingerprint),
+    `changed` when the same test fails there with another error (its message is kept as
+    `base_message`), `new` otherwise. A key or a result without a fingerprint (stored before
+    fingerprints existed) matches on test identity alone. With `rerun_only` (a basecheck), results
+    it could not rerun (no module) stay unlabelled.
     """
-    identities = {key[:3] for key in base_keys}
-    labels = {}
+    base_keys = store.failing_keys(base_run_id)
+    base_messages = store.failing_messages(base_run_id)
+    labels, changed = {}, {}
     for r in store.results(run_id, ["fail", "error"], label="unlabelled"):
         if rerun_only and r["module"] is None:
             continue
         identity = (r["test_id"], r["klass"], r["method"])
         known = ((*identity, r["fingerprint"]) in base_keys or (*identity, None) in base_keys
-                 or (r["fingerprint"] is None and identity in identities))
-        labels[r["id"]] = "baseline" if known else "new"
-    store.set_labels(labels)
+                 or (r["fingerprint"] is None and identity in base_messages))
+        if known:
+            labels[r["id"]] = "baseline"
+        elif identity in base_messages:
+            labels[r["id"]], changed[r["id"]] = "changed", base_messages[identity]
+        else:
+            labels[r["id"]] = "new"
+    store.set_labels(labels, changed)
 
 
 def label_warnings(store: Store, run_id: int, base_keys: set[tuple[str, str]]) -> None:
@@ -57,7 +64,7 @@ class Scheduler:
         elif run["snapshot"] and run["base_sha"]:
             baseline = self.store.find_baseline(run["project_id"], run["snapshot"], run["base_sha"])
             if baseline is not None:
-                label_against(self.store, run_id, self.store.failing_keys(baseline["id"]))
+                label_against(self.store, run_id, baseline["id"])
                 label_warnings(self.store, run_id, self.store.warning_keys(baseline["id"]))
             elif self.store.failing_keys(run_id):
                 self._queue(run["project_id"], "basecheck", run["project_root"], from_run=run_id)
@@ -73,10 +80,10 @@ class Scheduler:
     def _label_waiting(self, baseline: dict) -> None:
         if baseline["status"] == "error" or not baseline["snapshot"]:
             return  # an errored baseline is not a reference: runs keep waiting or use their basecheck
-        keys, warning_keys = self.store.failing_keys(baseline["id"]), self.store.warning_keys(baseline["id"])
+        warning_keys = self.store.warning_keys(baseline["id"])
         for run_id in self.store.runs_awaiting_labels(baseline["project_id"], baseline["snapshot"],
                                                       baseline["base_sha"]):
-            label_against(self.store, run_id, keys)
+            label_against(self.store, run_id, baseline["id"])
             label_warnings(self.store, run_id, warning_keys)
 
     def _label_from_check(self, check: dict) -> None:
@@ -93,7 +100,7 @@ class Scheduler:
                                            "commit or sources; the failures stay unlabelled until a baseline "
                                            "for this run's key exists")
             return
-        label_against(self.store, source, self.store.failing_keys(check["id"]), rerun_only=True)
+        label_against(self.store, source, check["id"], rerun_only=True)
         left = len(self.store.results(source, ["fail", "error"], label="unlabelled"))
         if left:
             self.store.add_warning(source, f"{left} failure{'' if left == 1 else 's'} could not be rerun "
