@@ -21,7 +21,7 @@
   - no network enforcement.
 - **Tests:**
   - unit: 457 passed, 28 skipped;
-  - real-Odoo suite (18.0): REAL_ODOO_RESULT.
+  - real-Odoo suite (18.0): 484 passed in 20 min (on dbf671f; the review fix after it only changes warning wording, which no real-Odoo test asserts).
 - **Final review** (fresh reviewer, Opus 5.5): 0 Critical, 1 Important (fixed: the "red" wording was wrong in
   builds with WARNINGs, which is nearly every template build; the user's builds log 2–3 distinct ones), 5 Minor.
   - Deferred minors:
