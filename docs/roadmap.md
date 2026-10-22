@@ -29,7 +29,7 @@ those break the tool's promise. Then full-run fidelity, then speed, then the pla
 | 11–12 | Fri 11-06 → Mon 11-09 | Invalidate templates/baselines when the Odoo snapshot moves; `flaky` label and retry of failed tours on a fresh clone (also load-induced flakiness, gap 6) | M–L | spec phase 5; backlog "Labels and baselines" | retry policy (how many, which tests) |
 | — | Tue 11-10 | **Minors sweep 2** (selection classification gaps, docs) | S | backlog | — |
 | **M5** | | **Phase 4: dashboard and pre-push hook** | | | |
-| 13–14 | Wed 11-11 → Thu 11-12 | Pre-push hook (fast run, block on `new` failures) and a local dashboard of runs | M | spec phase 4 | what the dashboard is for; whether the hook blocks or warns |
+| 13–14 ✓ | Wed 11-11 → Thu 11-12 | Pre-push hook (fast run, block on `new` failures) and a local dashboard of runs (done 10-22: `hook install/run`, `hook = warn|block`, `odoo-ci dashboard`) | M | spec phase 4 | what the dashboard is for; whether the hook blocks or warns |
 | **M6** | | **Phase 6: traced impact map** | | | |
 | 15 | Fri 11-13 | Measure the overhead of a coverage-traced baseline run (`COVERAGE_DYNAMIC_CONTEXT=test_function`) | S | spec phase 6; backlog "Selection" | — |
 | 16–19 | Mon 11-16 → Thu 11-19 | Impact map from coverage contexts → hybrid selection (traced + static rules), replay measurement | L | spec phase 6 | go/no-go after session 15's numbers |

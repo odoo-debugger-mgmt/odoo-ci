@@ -527,3 +527,138 @@ def test_failure_in_a_red_run_does_not_say_runbot_would_show_the_traceback_as_ye
 
     assert result.exit_code == 0, result.output
     assert "shows only as yellow" not in result.output
+
+
+def test_hook_install_and_uninstall(tmp_path):
+    repo = make_repo(tmp_path / "psae-x", {"README.md": "x\n"}, branch="18.0-x")
+
+    installed = runner.invoke(cli.app, ["hook", "install", "--repo", str(repo)])
+    assert installed.exit_code == 0, installed.output
+    assert "pre-push" in installed.stdout and (repo / ".git/hooks/pre-push").exists()
+
+    (repo / ".git/hooks/pre-push").write_text("#!/bin/sh\necho mine\n")
+    refused = runner.invoke(cli.app, ["hook", "install", "--repo", str(repo)])
+    assert refused.exit_code == 2 and "--force" in refused.output
+
+    assert runner.invoke(cli.app, ["hook", "uninstall", "--repo", str(repo)]).exit_code == 0
+    assert (repo / ".git/hooks/pre-push").exists()  # not ours: kept
+
+
+def hook_cfg(tmp_path, **overrides):
+    from odoo_ci.config import SourceRepo, VersionConfig
+    from tests.helpers import make_config
+    return make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})}, **overrides)
+
+
+def hook_repo(tmp_path, settings=None):
+    from tests.helpers import add_origin
+    repo = make_repo(tmp_path / "psae-x", {"README.md": "x\n", **({".odoo-ci.toml": settings} if settings else {})},
+                     branch="18.0-x")
+    add_origin(repo, tmp_path / "psae-x-origin.git", ["staging"])
+    head = __import__("odoo_ci.gitutil", fromlist=["rev_parse"]).rev_parse(repo, "HEAD")
+    return repo, f"refs/heads/18.0-x {head} refs/heads/18.0-x {'0' * 40}\n"
+
+
+def test_hook_run_blocks_or_warns_on_new_failures(fake, tmp_path):
+    repo, refs = hook_repo(tmp_path)
+    fake.responses[("GET", "/runs/7")] = run_obj("failed", labels={"new": 1}, counts={"fail": 1})
+    fake.final = fake.responses[("GET", "/runs/7")]
+    fake.cfg = hook_cfg(tmp_path, hook="block", hook_timeout=5)
+
+    blocked = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"], input=refs)
+    assert blocked.exit_code == 1, blocked.output
+    assert json.loads(blocked.stdout)["decision"] == "block"
+    _, _, kwargs = [c for c in fake.calls if c[:2] == ("POST", "/runs")][0]
+    assert kwargs["json"]["mode"] == "fast" and kwargs["json"]["committed"] is True
+
+    fake.cfg = hook_cfg(tmp_path, hook="warn", hook_timeout=5)
+    warned = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"], input=refs)
+    assert warned.exit_code == 0 and json.loads(warned.stdout)["decision"] == "warn"
+
+
+def test_hook_setting_repo_overrides_config(fake, tmp_path):
+    repo, refs = hook_repo(tmp_path, settings='hook = "block"\n')
+    fake.final = run_obj("failed", labels={"new": 1}, counts={"fail": 1})
+    fake.responses[("GET", "/runs/7")] = fake.final
+    fake.cfg = hook_cfg(tmp_path, hook="warn", hook_timeout=5)
+
+    assert runner.invoke(cli.app, ["hook", "run", "--repo", str(repo)], input=refs).exit_code == 1
+
+
+def test_hook_run_skips_deletions(fake, tmp_path):
+    repo, _ = hook_repo(tmp_path)
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"],
+                           input=f"refs/heads/x {'0' * 40} refs/heads/x {'b' * 40}\n")
+    assert result.exit_code == 0 and json.loads(result.stdout)["decision"] == "skip"
+    assert not [c for c in fake.calls if c[0] == "POST"]
+
+
+def test_hook_run_never_blocks_when_odoo_ci_cannot_run(fake, tmp_path):
+    repo, refs = hook_repo(tmp_path)
+    fake.responses[("POST", "/runs")] = DaemonError("daemon did not start")
+    fake.cfg = hook_cfg(tmp_path, hook="block", hook_timeout=5)
+
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo)], input=refs)
+
+    assert result.exit_code == 0 and "daemon did not start" in result.output
+
+
+def test_dashboard_prints_its_url(fake, monkeypatch):
+    opened = []
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+    fake.cfg = SimpleNamespace(daemon_port=8975)
+    fake.responses[("GET", "/health")] = {"ok": True}
+
+    result = runner.invoke(cli.app, ["dashboard", "--no-open"])
+    assert result.exit_code == 0 and "http://127.0.0.1:8975/" in result.stdout and opened == []
+    runner.invoke(cli.app, ["dashboard"])
+    assert opened == ["http://127.0.0.1:8975/"]
+
+
+def test_hook_run_does_not_block_a_push_of_another_branch(fake, tmp_path):
+    repo, _ = hook_repo(tmp_path)
+    fake.final = run_obj("failed", labels={"new": 1}, counts={"fail": 1})
+    fake.responses[("GET", "/runs/7")] = fake.final
+    fake.cfg = hook_cfg(tmp_path, hook="block", hook_timeout=5)
+
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"],
+                           input=f"refs/heads/other {'c' * 40} refs/heads/other {'0' * 40}\n")
+
+    assert result.exit_code == 0 and json.loads(result.stdout)["decision"] == "warn"
+
+
+def test_hook_run_warns_when_labels_are_still_pending(fake, tmp_path, monkeypatch):
+    repo, refs = hook_repo(tmp_path)
+    fake.final = run_obj("failed", mode="fast", labels={"unlabelled": 1}, counts={"fail": 1})
+    fake.responses[("GET", "/runs/7")] = fake.final
+    fake.cfg = hook_cfg(tmp_path, hook="block", hook_timeout=0)
+
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"], input=refs)
+
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["decision"] == "warn" and "label" in json.loads(result.stdout)["reason"]
+
+
+def test_hook_run_never_fails_after_the_run(fake, tmp_path):
+    repo, refs = hook_repo(tmp_path)
+    fake.final = run_obj("failed", labels={"baseline": 1}, counts={"fail": 1})
+    fake.responses[("GET", "/runs/7")] = fake.final
+    fake.responses[("GET", "/runs/7/results")] = DaemonError("daemon went away")
+    fake.cfg = hook_cfg(tmp_path, hook="warn", hook_timeout=5)
+
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo)], input=refs)
+
+    assert result.exit_code == 0, result.output
+
+
+def test_hook_run_skips_a_repo_odoo_ci_cannot_resolve(fake, tmp_path):
+    repo = make_repo(tmp_path / "not-odoo", {"README.md": "x\n"}, branch="main")  # no Odoo version anywhere
+    head = __import__("odoo_ci.gitutil", fromlist=["rev_parse"]).rev_parse(repo, "HEAD")
+    fake.cfg = hook_cfg(tmp_path, hook="block")
+
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"],
+                           input=f"refs/heads/main {head} refs/heads/main {'0' * 40}\n")
+
+    assert result.exit_code == 0 and json.loads(result.stdout)["decision"] == "skip"
+    assert not [c for c in fake.calls if c[0] == "POST"]

@@ -164,6 +164,9 @@ class Store:
                    (str(root), name, version, time.time()))
         return self._query("SELECT id FROM projects WHERE root = ?", (str(root),))[0]["id"]
 
+    def list_projects(self) -> list[dict]:
+        return self._query("SELECT id, name, root, version, last_used_at FROM projects ORDER BY last_used_at DESC")
+
     def active_projects(self, days: int = 14) -> list[dict]:
         return self._query("SELECT * FROM projects WHERE last_used_at >= ? ORDER BY last_used_at DESC",
                            (time.time() - days * 86400,))

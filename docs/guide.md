@@ -140,7 +140,30 @@ modules = ["psae_x", "psae_y"]  # default: installable modules at the repo root
 exclude_modules = []
 demo = false                    # default: the Odoo version's own default
 submodules = false              # runbot does not mount client submodules; true if yours does (found up to 3 levels deep, e.g. odoo-ps/psae-internal)
+hook = "warn"                   # pre-push hook: "block" refuses a push with failures of yours; default: config.toml's [general] hook, else "warn"
 ```
+
+## Pre-push hook and dashboard
+- `odoo-ci hook install` adds a git pre-push hook to the repo (in `core.hooksPath` if you set one).
+  Each `git push` then runs a fast run of `HEAD`, as runbot will build it, and waits for its labels.
+  - With `hook = "warn"` (the default) it prints the summary and the push goes.
+  - With `hook = "block"` (in `.odoo-ci.toml`, or `[general] hook` in `config.toml`), failures that
+    are yours or may be (`new`, `changed`, not labelled yet) stop the push, and so does a run in
+    error that has failing results (e.g. a module that does not install).
+  - Failures of the base branch and warnings never block. Neither does odoo-ci being down or failing
+    itself, a run (or its labels) still going after `hook_timeout` (`[general]`, 1800 s), nor a push
+    of another branch than the checked-out one (odoo-ci tests `HEAD`): the push goes, with a warning.
+    A repo odoo-ci does not know (no Odoo version, no base branch) is skipped.
+  - Skip it once: `git push --no-verify` or `ODOOCI_HOOK=off git push`.
+  - `odoo-ci hook uninstall` removes it. An existing pre-push hook is never replaced without
+    `--force`, which keeps a copy as `pre-push.odoo-ci-backup`. A `core.hooksPath` set in your
+    global git config also needs `--force`: a hook there runs in every repository.
+- `odoo-ci dashboard` opens `http://127.0.0.1:<daemon port>/`:
+  - every project's runs, newest first;
+  - a run's failures grouped by label, and its WARNING lines;
+  - one failure, with the base branch's error for a `changed` one.
+
+  It refreshes while a run is going. It only reads.
 
 ## Troubleshooting
 Run `odoo-ci doctor` first: each line below is one of its checks.

@@ -291,3 +291,16 @@ def test_a_daemon_started_before_the_code_changed_is_stale(api, monkeypatch):
     assert not api.client.stale_daemon()
     monkeypatch.setattr(client_mod, "code_mtime", lambda: started + 1)
     assert api.client.stale_daemon()
+
+
+def test_dashboard_page_is_served(api):
+    page = api.http.get("/")
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    assert "<title>odoo-ci</title>" in page.text and "/runs" in page.text
+
+
+def test_projects_are_listed(api):
+    create(api)
+    projects = api.http.get("/projects").json()["projects"]
+    assert [(p["name"], p["root"]) for p in projects] == [("psae-acme", str(api.repo))]
+    assert {"id", "version", "last_used_at"} <= set(projects[0])

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from .. import __version__
@@ -19,6 +19,8 @@ from ..gitutil import merge_base, repo_root
 from ..project import resolve_project
 from ..runner import MODES, ON_BASE_MODES, screenshots_for
 from ..store import Store
+
+DASHBOARD = Path(__file__).parent.parent / "dashboard.html"  # served at /: odoo-ci dashboard
 
 
 class RunCreate(BaseModel):
@@ -71,6 +73,14 @@ def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
         run_id = store.create_run(project_id, body.mode, args)
         executor.wake()
         return {"run_id": run_id}
+
+    @app.get("/", response_class=HTMLResponse)
+    def dashboard():
+        return HTMLResponse(DASHBOARD.read_text())
+
+    @app.get("/projects")
+    def list_projects():
+        return {"projects": store.list_projects()}
 
     @app.get("/runs")
     def list_runs(repo: str | None = None, limit: int = 20):

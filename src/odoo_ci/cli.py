@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
+import webbrowser
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -17,9 +19,11 @@ from .client import DaemonClient, WaitTimeout
 from .config import load_config
 from .doctor import check_config, run_checks
 from .errors import OdooCiError
-from .gitutil import repo_root
+from .gitutil import repo_root, rev_parse
 from . import ui
 from .follow import Detached, follow
+from .hooks import decide, install_hook, read_push_refs, uninstall_hook
+from .project import load_settings, resolve_project
 
 HELP = {"help_option_names": ["-h", "--help"]}
 EXAMPLES: dict[str, list[tuple[str, str]]] = {
@@ -47,6 +51,10 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
     "daemon status": [("odoo-ci daemon status", "is it running?")],
     "config init": [("odoo-ci config init", "from ~/Dev/odools.toml, or from the Odoo folders it finds"),
                     ("odoo-ci config init --root ~/work", "look for odoo-<v>, enterprise-<v>, venv-<v> there")],
+    "hook install": [("odoo-ci hook install", "test each push of this repo (pre-push hook)")],
+    "hook uninstall": [("odoo-ci hook uninstall", "remove odoo-ci's pre-push hook")],
+    "hook run": [("odoo-ci hook run < refs", "what the hook runs; reads git's pushed refs on stdin")],
+    "dashboard": [("odoo-ci dashboard", "open the runs, failures and details in your browser")],
     "doctor": [("odoo-ci doctor", "check the setup; every problem comes with its fix"),
                ("odoo-ci doctor --repo ~/Dev/custom/psae-acme", "also check a client repo")],
 }
@@ -72,6 +80,9 @@ app.add_typer(config_app, name="config")
 baseline_app = typer.Typer(no_args_is_help=True, context_settings=HELP,
                            help="Full runs of the base branch; failures that also fail there are 'baseline'.")
 app.add_typer(baseline_app, name="baseline")
+hook_app = typer.Typer(no_args_is_help=True, context_settings=HELP,
+                       help="The git pre-push hook: test the commit you push.")
+app.add_typer(hook_app, name="hook")
 
 EXIT_BY_STATUS = {"passed": 0, "failed": 1}
 FINISHED = ("passed", "failed", "error")
@@ -425,6 +436,17 @@ def _git_repo_or_none(path: Path) -> Path | None:
         return None
 
 
+@app.command("dashboard", epilog=_examples("dashboard"))
+def dashboard(no_open: bool = typer.Option(False, "--no-open", help="Only print the address.")):
+    """The local dashboard: every project's runs, a run's failures by label, one failure."""
+    client = _get_client()
+    _call(client, "GET", "/health")  # starts the daemon when it is not running
+    url = f"http://127.0.0.1:{client.cfg.daemon_port}/"
+    typer.echo(url)
+    if not no_open:
+        webbrowser.open(url)
+
+
 @app.command("doctor", epilog=_examples("doctor"))
 def doctor_command(
     repo: Optional[Path] = typer.Option(None, "--repo", help="Also check this client repo (default: the "
@@ -437,6 +459,95 @@ def doctor_command(
     ok = all(c["status"] != "fail" for c in checks)
     _emit({"ok": ok, "checks": checks}, as_json, lambda d: ui.render_checks(_console(), d["checks"]))
     raise typer.Exit(0 if ok else 1)
+
+
+def _repo_root(repo: Path) -> Path:
+    try:
+        return repo_root(repo.resolve())
+    except OdooCiError as e:
+        _fail(str(e), hint=e.hint)
+
+
+@hook_app.command("install", epilog=_examples("hook install"))
+def hook_install(
+    repo: Path = typer.Option(Path("."), "--repo", help="Any path inside the client repo."),
+    force: bool = typer.Option(False, "--force", help="Replace another pre-push hook (a copy is kept)."),
+):
+    """Install the pre-push hook: each push runs the tests of the pushed commit. Whether `new`
+    failures block the push or only warn: `hook = "block"` or `"warn"` (default) in the repo's
+    .odoo-ci.toml or in config.toml's [general]."""
+    try:
+        path = install_hook(_repo_root(repo), force=force)
+    except OdooCiError as e:
+        _fail(str(e), hint=e.hint)
+    typer.echo(f"installed {path} {ui.DOT} skip it once: git push --no-verify")
+
+
+@hook_app.command("run", epilog=_examples("hook run"))
+def hook_run(
+    repo: Path = typer.Option(Path("."), "--repo", help="Any path inside the client repo."),
+    as_json: bool = _json_option(),
+):
+    """What the pre-push hook runs: a fast run of HEAD, then pass, warn or block. Reads the pushed
+    refs on stdin. Only failures that are yours block (with `hook = "block"`): odoo-ci being
+    unable to run, a timeout or a push of another branch than HEAD never do."""
+    run_id = None
+
+    def finish(decision: str, reason: str) -> None:
+        _emit({"run_id": run_id, "decision": decision, "reason": reason}, as_json,
+              lambda d: typer.echo(f"odoo-ci pre-push: {decision}: {reason}", err=True))
+        raise typer.Exit(1 if decision == "block" else 0)
+
+    try:
+        root = repo_root(repo.resolve())
+        refs = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+        run_it, note = read_push_refs(refs, rev_parse(root, "HEAD") or "")
+        if not run_it:
+            finish("skip", "no pushed commit to test (no refs on stdin, or only deletions)")
+        if note:
+            typer.echo(f"odoo-ci pre-push: {note}", err=True)
+        client = _client()
+        cfg = client.cfg
+        try:
+            resolve_project(root, cfg)
+        except OdooCiError as e:
+            finish("skip", f"not an odoo-ci project ({e})")
+        mode = load_settings(root).hook or cfg.hook
+        body = {"repo": str(root), "mode": "fast", "modules": [], "tags": None, "from_run": None,
+                "committed": True}
+        run_id = client.call("POST", "/runs", json=body)["run_id"]
+        typer.echo(f"odoo-ci pre-push: testing HEAD in run {run_id} {ui.DOT} skip: git push --no-verify",
+                   err=True)
+        deadline = time.monotonic() + cfg.hook_timeout
+        run = client.wait(run_id, cfg.hook_timeout)
+        while ui.labels_pending(run) and time.monotonic() < deadline:
+            time.sleep(5)
+            run = client.call("GET", f"/runs/{run_id}")
+        if not as_json and run["status"] != "passed":
+            try:
+                _show_run(client, run)
+            except (Exception, typer.Exit):  # the summary is a courtesy: never a reason to refuse a push
+                pass
+        if ui.labels_pending(run):
+            finish("warn", f"run {run_id} is still being labelled after the hook's timeout: odoo-ci status {run_id}")
+        decision, reason = decide(run, mode)
+        if decision == "block" and note:
+            decision, reason = "warn", f"{reason} (HEAD, not the commit you push)"
+        finish(decision, reason)
+    except typer.Exit:
+        raise
+    except WaitTimeout:
+        finish("warn", f"run {run_id} is still running after the hook's timeout: odoo-ci watch {run_id}")
+    except Exception as e:  # odoo-ci being unable to test a push never blocks it
+        hint = f" (fix: {e.hint})" if isinstance(e, OdooCiError) and e.hint else ""
+        finish("warn", f"odoo-ci could not test this push: {e}{hint}; the push goes on")
+
+
+@hook_app.command("uninstall", epilog=_examples("hook uninstall"))
+def hook_uninstall(repo: Path = typer.Option(Path("."), "--repo", help="Any path inside the client repo.")):
+    """Remove odoo-ci's pre-push hook (another hook is left alone)."""
+    removed = uninstall_hook(_repo_root(repo))
+    typer.echo("removed the pre-push hook" if removed else "no odoo-ci pre-push hook here")
 
 
 @config_app.command("init", epilog=_examples("config init"))

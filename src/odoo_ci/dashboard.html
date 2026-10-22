@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>odoo-ci</title>
+<style>
+:root {
+  --bg: #fbfbfa; --panel: #ffffff; --text: #1f2328; --muted: #656d76; --line: #e4e4e1;
+  --red: #c4302b; --green: #1a7f37; --yellow: #9a6700; --blue: #0b5cad; --code: #f4f4f2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171a; --panel: #1c1f23; --text: #e6e6e3; --muted: #9aa0a6; --line: #2d3136;
+    --red: #ff7b72; --green: #56d364; --yellow: #e3b341; --blue: #79c0ff; --code: #22262b;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+       font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; gap: 16px; align-items: center; padding: 12px 20px; border-bottom: 1px solid var(--line);
+         background: var(--panel); position: sticky; top: 0; }
+header a.home { color: var(--text); font-weight: 600; text-decoration: none; }
+header .note { color: var(--muted); margin-left: auto; font-size: 12px; }
+main { max-width: 1100px; margin: 0 auto; padding: 16px 20px 48px; }
+a { color: var(--blue); }
+table { width: 100%; border-collapse: collapse; background: var(--panel); }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; font-size: 12px; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.passed { color: var(--green); } .failed, .error { color: var(--red); }
+.running, .queued { color: var(--blue); } .cancelled, .aborted { color: var(--muted); }
+.muted { color: var(--muted); }
+h1 { font-size: 18px; margin: 4px 0 4px; } h2 { font-size: 15px; margin: 20px 0 6px; }
+.group { margin: 18px 0 6px; font-weight: 600; }
+.group.new { color: var(--red); } .group.changed { color: var(--yellow); }
+.warn { color: var(--yellow); }
+pre { background: var(--code); padding: 10px 12px; overflow-x: auto; border-radius: 6px; font-size: 12px;
+      white-space: pre-wrap; word-break: break-word; }
+select { font: inherit; padding: 3px 6px; background: var(--panel); color: var(--text);
+         border: 1px solid var(--line); border-radius: 4px; }
+.empty { color: var(--muted); padding: 24px 0; }
+@media (max-width: 700px) { .wide { display: none; } main { padding: 12px; } }
+</style>
+</head>
+<body>
+<header>
+  <a class="home" href="#/">odoo-ci</a>
+  <select id="project" aria-label="Project"><option value="">all projects</option></select>
+  <span class="note" id="note"></span>
+</header>
+<main id="view"><p class="empty">loading…</p></main>
+<script>
+"use strict";
+const view = document.getElementById("view");
+const projectSelect = document.getElementById("project");
+const LABELS = [["new", "yours (new)"], ["changed", "changed (fails on the base branch with another error)"],
+                [null, "not labelled yet"], ["flaky", "flaky (failed, then passed on a retry)"],
+                ["baseline", "not yours (also failing on the base branch)"]];
+let timer = null;
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === "class") node.className = value; else node.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child !== null && child !== undefined) node.append(child instanceof Node ? child : String(child));
+  }
+  return node;
+}
+
+async function api(path) {
+  const response = await fetch(path, {headers: {Accept: "application/json"}});
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return response.json();
+}
+
+function ago(stamp) {
+  if (!stamp) return "-";
+  const s = Date.now() / 1000 - stamp;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+}
+
+function took(run) {
+  if (!run.started_at) return "-";
+  const s = (run.finished_at || Date.now() / 1000) - run.started_at;
+  return s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, "0")}s`
+       : `${Math.floor(s / 3600)}h${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}m`;
+}
+
+function resultText(run) {
+  const labels = run.labels || {};
+  const parts = ["new", "changed", "unlabelled", "flaky", "baseline"].filter(k => labels[k]).map(k => `${labels[k]} ${k}`);
+  const warnings = (run.log_warnings || {}).new;
+  if (warnings) parts.push(`${warnings} new warning${warnings === 1 ? "" : "s"}`);
+  if (parts.length) return parts.join(" · ");
+  if (run.status === "error") return (run.error || "error").split("\n")[0].slice(0, 80);
+  const counts = run.counts || {};
+  return counts.pass ? `${counts.pass} passed` : "";
+}
+
+function testName(r) {
+  if (r.klass && r.method) return `${r.module || "?"}:${r.klass}.${r.method}`;
+  return r.test_id;
+}
+
+function poll(active) {
+  clearTimeout(timer);
+  if (active) timer = setTimeout(route, 5000);
+}
+
+async function showRuns() {
+  const repo = projectSelect.value;
+  const data = await api(`/runs?limit=100${repo ? `&repo=${encodeURIComponent(repo)}` : ""}`);
+  if (!data.runs.length) {
+    view.replaceChildren(el("p", {class: "empty"}, "no runs yet: start one with odoo-ci run"));
+    return poll(false);
+  }
+  const rows = data.runs.map(run => el("tr", {},
+    el("td", {class: "num"}, el("a", {href: `#/run/${run.id}`}, run.id)),
+    el("td", {class: "num muted"}, ago(run.created_at)),
+    el("td", {class: "wide"}, run.project_name || ""),
+    el("td", {}, run.mode),
+    el("td", {class: run.status}, run.status + (run.phase && run.status === "running" ? ` / ${run.phase}` : "")),
+    el("td", {class: "num wide"}, took(run)),
+    el("td", {}, resultText(run))));
+  view.replaceChildren(el("table", {},
+    el("thead", {}, el("tr", {}, ["id", "when", "project", "mode", "status", "took", "result"].map(
+      (h, i) => el("th", {class: [2, 5].includes(i) ? "wide" : ""}, h)))),
+    el("tbody", {}, rows)));
+  poll(data.runs.some(r => r.status === "queued" || r.status === "running"));
+}
+
+async function showRun(id) {
+  const run = await api(`/runs/${id}`);
+  const results = (await api(`/runs/${id}/results?status=fail,error`)).results;
+  const warns = (await api(`/runs/${id}/results?status=warn`)).results;
+  const counts = run.counts || {};
+  const parts = [el("h1", {}, `run ${run.id} `, el("span", {class: run.status}, run.status)),
+    el("p", {class: "muted"}, [run.mode, run.project_name, run.version, ago(run.created_at), `took ${took(run)}`,
+                               run.base_sha ? `base @ ${run.base_sha.slice(0, 7)}` : null].filter(Boolean).join(" · ")),
+    el("p", {}, Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(" · ") || "no results yet")];
+  if (run.error) parts.push(el("pre", {}, run.error));
+  for (const warning of run.warnings || []) parts.push(el("p", {class: "warn"}, `⚠ ${warning}`));
+  const onBase = run.mode === "baseline" || run.mode === "basecheck";
+  const groups = onBase ? [[undefined, "failing on the base branch"]] : LABELS;
+  for (const [label, title] of groups) {
+    const group = results.filter(r => label === undefined || (r.label ?? null) === label);
+    if (!group.length) continue;
+    parts.push(el("div", {class: `group ${label || ""}`}, `${title} ${group.length}`));
+    parts.push(el("table", {}, el("tbody", {}, group.map(r => el("tr", {},
+      el("td", {class: "num"}, el("a", {href: `#/result/${r.id}`}, r.id)),
+      el("td", {}, testName(r)),
+      el("td", {class: "muted"}, (r.message || "").split("\n")[0].slice(0, 140)))))));
+  }
+  if (warns.length) {
+    parts.push(el("h2", {}, `WARNING lines ${warns.length} (runbot: yellow)`));
+    parts.push(el("table", {}, el("tbody", {}, warns.map(r => el("tr", {},
+      el("td", {class: "num"}, el("a", {href: `#/result/${r.id}`}, r.id)),
+      el("td", {}, r.label || "not labelled"),
+      el("td", {class: "muted"}, `${r.test_id.replace(/^log:/, "")}: ${(r.message || "").split("\n")[0].slice(0, 120)}`))))));
+  }
+  view.replaceChildren(...parts);
+  poll(run.status === "queued" || run.status === "running");
+}
+
+async function showResult(id) {
+  const r = await api(`/results/${id}`);
+  const parts = [el("h1", {}, testName(r)),
+    el("p", {class: "muted"}, [`result ${r.id}`, el("a", {href: `#/run/${r.run_id}`}, `run ${r.run_id}`),
+                               r.status, r.label || "not labelled"].flatMap((x, i) => i ? [" · ", x] : [x]))];
+  if (r.base_message) parts.push(el("p", {}, "on the base branch: ", el("code", {}, r.base_message)));
+  if (r.message) parts.push(el("h2", {}, "message"), el("pre", {}, r.message));
+  if (r.traceback) parts.push(el("h2", {}, "traceback"), el("pre", {}, r.traceback));
+  if (r.log_tail) parts.push(el("h2", {}, `log tail (${r.logfile || ""})`), el("pre", {}, r.log_tail));
+  for (const shot of r.screenshots || []) parts.push(el("p", {}, `screenshot: ${shot}`));
+  if (r.klass && r.method && r.test_id !== "install") {
+    parts.push(el("p", {class: "muted"}, `rerun: odoo-ci run --tags /${r.module}:${r.klass}.${r.method}`));
+  }
+  view.replaceChildren(...parts);
+  poll(false);
+}
+
+async function route() {
+  const [, kind, id] = location.hash.match(/^#\/(run|result)\/(\d+)/) || [];
+  try {
+    if (kind === "run") await showRun(id);
+    else if (kind === "result") await showResult(id);
+    else await showRuns();
+    document.getElementById("note").textContent = `updated ${new Date().toLocaleTimeString()}`;
+  } catch (error) {
+    view.replaceChildren(el("p", {class: "empty"}, `could not load: ${error.message}`));
+  }
+}
+
+async function loadProjects() {
+  try {
+    const data = await api("/projects");
+    for (const p of data.projects) projectSelect.append(el("option", {value: p.root}, `${p.name} (${p.version})`));
+  } catch (error) { /* the runs list still works without the filter */ }
+}
+
+projectSelect.addEventListener("change", () => { location.hash = "#/"; route(); });
+window.addEventListener("hashchange", route);
+loadProjects().then(route);
+</script>
+</body>
+</html>
