@@ -10,7 +10,8 @@ meaning.
 {
   "id": 12, "mode": "fast", "status": "failed", "phase": null,
   "project_name": "psae-acme", "project_root": "/home/me/Dev/custom/psae-acme", "version": "18.0",
-  "args": {"repo": "...", "mode": "fast", "modules": [], "tags": null, "from_run": null, "committed": false},
+  "args": {"repo": "...", "mode": "fast", "modules": [], "tags": null, "from_run": null, "committed": false,
+           "reuse": true},
   "head_sha": "…", "base_sha": "…", "dirty": 1, "committed": false,
   "upstream": {"ref": "origin/18.0-x", "ahead": 2, "behind": 0},
   "uncommitted_files": [{"path": "psae_x/models/foo.py", "ignored": false, "effect": "install",
@@ -24,11 +25,17 @@ meaning.
                 "selected_classes": 14, "total_classes": 1830, "coverage": 0.008,
                 "additive": {"res.partner": ["psae_x/models/partner.py: own method _x_label() in Partner"]}},
   "warnings": ["submodule psae-internal is not initialized …"],
-  "queue": null, "error": null, "created_at": 1790000000.0, "started_at": 1790000001.0, "finished_at": 1790000100.0
+  "queue": null, "error": null, "created_at": 1790000000.0, "started_at": 1790000001.0, "finished_at": 1790000100.0,
+  "inputs_key": "9c1e…", "reused_from": null
 }
 ```
 
 - `status`: `queued` → `running` → `passed` | `failed` | `error` | `cancelled` | `aborted`.
+- `reused_from`: the id of an earlier run with the same `inputs_key` (same tree files, Odoo sources,
+  base commit, tests, exclusions, venv and odoo-ci version) whose results this run copied instead of
+  running Odoo; `null` when it ran. Its results are unlabelled copies, labelled again as usual.
+  `fast`, `changed`, `module`, `tags` and `full` runs reuse; `failed`, `baseline` and `basecheck` never
+  do. `--no-reuse` (`"reuse": false` in `POST /runs`) always runs.
 - `phase` while running: `resolve`, `sources`, `template`, `prepare`, `tests`. `template` appears only
   while a template database is built (the first run on these sources and modules: 10–30 min; for
   `full`, the first run of this tree's files, which `full` installs fresh).

@@ -22,7 +22,7 @@ those break the tool's promise. Then full-run fidelity, then speed, then the pla
 | 7 | Fri 10-30 | Parity check: one `--full` run vs one real psxrunbot build of the same commit | S | spec "Assumptions" | a branch with a recent psxrunbot build |
 | — | Mon 11-02 | **Minors sweep 1** (at_install part, errors/warnings, CLI polish) | S | backlog | — |
 | **M3** | | **Speed** | | | |
-| 8 | Tue 11-03 | Reuse results for identical inputs (client tree hash + snapshot + specs) | M | backlog "From the runbot source" | — |
+| 8 ✓ | Tue 11-03 | Reuse results for identical inputs (client tree hash + snapshot + specs) (done 10-22: `inputs_key`, `--no-reuse`) | M | backlog "From the runbot source" | — |
 | 9 ✓ | Wed 11-04 | First-run shard weights (post_install tests only) + split threshold at half a share (done 10-22: `TestClass.tests`, `heuristic_weight(entry)`) | S | backlog "Sharding" | — |
 | 10 ✓ | Thu 11-05 | Narrow rule (b) for views (−10% aimshee selected classes) + `base:TestReports` selection (done 10-22: `view_touched`, `forms`, `reports`) | S–M | backlog "Selection" | — |
 | **M4** | | **Phase 5: invalidation and flaky tests** | | | |

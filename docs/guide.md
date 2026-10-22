@@ -65,6 +65,10 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
   it happens, then a summary that says what is yours and the next command. Ctrl-C detaches: the
   run goes on, `odoo-ci watch 42` follows it again, `odoo-ci cancel 42` stops it.
 - `--detach` returns at once; piped or with `--json`, `run` always returns at once.
+- A run whose inputs match an earlier finished run (same files in your modules, Odoo sources, base
+  commit and selected tests) reuses its results at once and says so: an amend that changes nothing,
+  or a second `odoo-ci run` on the same tree. `--no-reuse` runs anyway, e.g. to check a failure you
+  think is flaky. `rerun-failed` always runs.
 - The first run of a project, or after the Odoo sources moved, builds the template database:
   10–30 minutes. Later runs start from it in seconds.
 - `--full` runs its post_install tests on a fresh install of your tree (`-i` of every client
