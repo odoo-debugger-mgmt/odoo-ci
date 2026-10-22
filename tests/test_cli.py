@@ -593,3 +593,15 @@ def test_hook_run_never_blocks_when_odoo_ci_cannot_run(fake, tmp_path):
     result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo)], input=refs)
 
     assert result.exit_code == 0 and "daemon did not start" in result.output
+
+
+def test_dashboard_prints_its_url(fake, monkeypatch):
+    opened = []
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+    fake.cfg = SimpleNamespace(daemon_port=8975)
+    fake.responses[("GET", "/health")] = {"ok": True}
+
+    result = runner.invoke(cli.app, ["dashboard", "--no-open"])
+    assert result.exit_code == 0 and "http://127.0.0.1:8975/" in result.stdout and opened == []
+    runner.invoke(cli.app, ["dashboard"])
+    assert opened == ["http://127.0.0.1:8975/"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+import webbrowser
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -53,6 +54,7 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
     "hook install": [("odoo-ci hook install", "test each push of this repo (pre-push hook)")],
     "hook uninstall": [("odoo-ci hook uninstall", "remove odoo-ci's pre-push hook")],
     "hook run": [("odoo-ci hook run < refs", "what the hook runs; reads git's pushed refs on stdin")],
+    "dashboard": [("odoo-ci dashboard", "open the runs, failures and details in your browser")],
     "doctor": [("odoo-ci doctor", "check the setup; every problem comes with its fix"),
                ("odoo-ci doctor --repo ~/Dev/custom/psae-acme", "also check a client repo")],
 }
@@ -432,6 +434,17 @@ def _git_repo_or_none(path: Path) -> Path | None:
         return repo_root(path)
     except OdooCiError:
         return None
+
+
+@app.command("dashboard", epilog=_examples("dashboard"))
+def dashboard(no_open: bool = typer.Option(False, "--no-open", help="Only print the address.")):
+    """The local dashboard: every project's runs, a run's failures by label, one failure."""
+    client = _get_client()
+    _call(client, "GET", "/health")  # starts the daemon when it is not running
+    url = f"http://127.0.0.1:{client.cfg.daemon_port}/"
+    typer.echo(url)
+    if not no_open:
+        webbrowser.open(url)
 
 
 @app.command("doctor", epilog=_examples("doctor"))
