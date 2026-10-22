@@ -73,13 +73,13 @@ def test_first_run_weight_counts_post_install_tests_only(tmp_path):
     from odoo_ci.index import ModuleIndex
     from odoo_ci.index import TestClass as IndexedClass
 
-    entry = ModuleIndex("m", (), (IndexedClass("m", "TestPost", True, True, False, (), False, 3),
-                                  IndexedClass("m", "TestAt", False, True, False, (), False, 10)))
+    entry = ModuleIndex("m", (), (IndexedClass("m", "TestPost", True, True, False, (), tests=3),
+                                  IndexedClass("m", "TestAt", False, True, False, (), tests=10)))
     path = module(tmp_path, "m", 13)
 
     assert heuristic_weight(path, entry) == 0.5 + 2.0 * 3
     assert heuristic_weight(path) == 0.5 + 2.0 * 13
-    at_only = ModuleIndex("m", (), (IndexedClass("m", "TestAt", False, True, False, (), False, 10),))
+    at_only = ModuleIndex("m", (), (IndexedClass("m", "TestAt", False, True, False, (), tests=10),))
     assert heuristic_weight(path, at_only) == 0.5
 
 
