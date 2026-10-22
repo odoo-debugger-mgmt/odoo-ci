@@ -109,8 +109,10 @@ id prints `{"runs": [<run>, …]}` (newest first).
   when it repeated; `logfile` is the worker's stdout/stderr file; `traceback` starts with the
   line printed before it ("Exception in thread …") when there is one; no `module`, `klass` or
   `method`.
-- `label`: `new` | `changed` | `baseline` | `null` (not labelled yet). Filter with
-  `odoo-ci failures N --label new|changed|baseline|unlabelled` (`?label=` on the API).
+- `label`: `new` | `changed` | `flaky` | `baseline` | `null` (not labelled yet). Filter with
+  `odoo-ci failures N --label new|changed|flaky|baseline|unlabelled` (`?label=` on the API).
+  `flaky`: a browser test (tour, JS suite) that failed in a worker and passed when retried once on a
+  fresh copy of the prepared database (with the errors it logged); the run `status` is unchanged.
 - `fingerprint`: for every `fail`/`error` result (and `warn`), a hash of the cleaned error message
   and exception; the same error on the base branch has the same fingerprint, another error in the
   same test (or from the same logger in the same test) does not. `null` for passed and skipped
@@ -145,7 +147,9 @@ for a traceback logged below WARNING; null otherwise) and `screenshots` (PNG pat
  "baseline": <run> | null, "pending": <run> | null}
 ```
 
-`baseline` is the latest finished baseline for exactly these sources and base commit.
+`baseline` is the latest finished baseline for these sources and base commit, or for older Odoo
+sources when the update since touches neither the framework nor a module the baseline ran; it then
+has `carried_from_snapshot` (the sources it ran on).
 `odoo-ci baseline run --json` prints `{"run_id": N}`.
 
 ## Sources (`odoo-ci sources status --json`)

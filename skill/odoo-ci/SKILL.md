@@ -47,6 +47,8 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
   nothing to run.
 - Labels: `new` = yours to fix. `baseline` = the same test fails on the base branch with the
   same error and Odoo sources: not caused by this change; report it, do not fix it here.
+  `flaky` = a tour or JS suite that failed, then passed on a retry: not caused by this change;
+  report it, do not fix it.
   `changed` = the same test fails on the base branch with another error (`base_message`): this
   change may have caused the difference; treat it as yours unless the two errors are clearly
   unrelated to it. `unlabelled` =

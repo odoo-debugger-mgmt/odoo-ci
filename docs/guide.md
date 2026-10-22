@@ -87,6 +87,9 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
   `odoo-ci failure ID` shows the base branch's error under "on the base branch"), `baseline` (not
   yours: it also fails on the base branch with the same error and the same Odoo sources) or not
   labelled yet (a quick check on the base branch is running; the summary says so).
+  A failed tour or JS suite is retried once on a fresh copy of the database; if it passes then,
+  it is `flaky` (not yours; rerun it if in doubt). Up to 10 are retried: more points to a shared
+  cause.
   `odoo-ci failures 42` lists yours and the changed ones first; `--label baseline` or `--all` lists
   the others. The first line of a summary already says it:
   `✗ run 42 failed in 6m40s (1 yours, 2 changed, 3 not yours)`.
@@ -131,6 +134,10 @@ To label failures, odoo-ci runs the full test suite of your base branch (e.g. `o
 the background whenever the Odoo sources or the base commit change; your own runs always go first
 (a running baseline is paused and requeued).
 Until it exists, a quick check reruns just your failures on the base branch.
+When the daily fetch moves the Odoo sources, the template and the baseline carry over when the
+update touches neither the framework (`odoo/`, outside `addons`) nor a module of your project's
+scope: no 10–30 min rebuild for an update of modules you do not use. The run then says "template
+carried over from …", and `baseline status` shows `carried_from_snapshot`.
 `odoo-ci baseline status` shows it; `odoo-ci baseline run` queues one now. Turn background
 baselines off with `background_baselines = false` in `[general]`.
 

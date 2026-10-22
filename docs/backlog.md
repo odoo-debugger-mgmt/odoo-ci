@@ -28,7 +28,6 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - `runner._test_index` loads indexes it does not need (module/changed/fast specs; raw tags). (2026-10-15)
 
 ## Labels and baselines
-- `flaky` label and retry of failed tours on a fresh clone (Phase 5).
 - "Base branch red on current Odoo" label after a source update with no client change (Phase 5).
 - Background baselines limited to idle time / configured hours (spec §9).
 - **Labels after a basecheck that left `stderr`/`install` results** (final review, 2026-10-13): `odoo-ci watch` waits up to 15 min for the full baseline; with background baselines off, the warning's "next baseline" never comes on its own (mention `odoo-ci baseline run`). A basecheck that printed the same stray traceback could label it `baseline` directly.
