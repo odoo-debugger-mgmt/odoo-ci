@@ -360,7 +360,9 @@ class Runner:
                                      tests=tests, source_mode=source_mode)
 
         self.store.update_run(run_id, phase="tests")
-        return self._run_tests(run_id, env, prepared, self._shards(run, specs, index), rdir, cancel, dbs,
+        shards = self._shards(run, specs, index,
+                              lambda modules: self._test_index(modules, index, project, snapshot, tree))
+        return self._run_tests(run_id, env, prepared, shards, rdir, cancel, dbs,
                                exclude=exclude, at_install=at_install, found=found, known=known)
 
     def _head_install_failed(self, run_id: int, fresh: HeadTemplate, roots: list[str]) -> str:
@@ -450,11 +452,15 @@ class Runner:
                         "`odoo-ci run --full` takes about as long and matches runbot exactly")
         return [s for s in selection.specs if s.lstrip("/").split(":")[0] in available]
 
-    def _shards(self, run: dict, specs: list[str], index: dict[str, ModuleInfo]) -> list[list[str]]:
+    def _shards(self, run: dict, specs: list[str], index: dict[str, ModuleInfo],
+                test_index=None) -> list[list[str]]:
+        """`test_index(modules)`: the static test index, for the weights of modules without history."""
         if run["mode"] == "tags":  # a raw tags spec cannot be split safely
             return [specs]
-        return plan_shards(specs, self.cfg.workers, self.store.module_durations(run["project_id"]), index,
-                           self.store.test_durations(run["project_id"]))
+        history = self.store.module_durations(run["project_id"])
+        unknown = {spec.lstrip("/").split(":")[0] for spec in specs} - set(history)
+        return plan_shards(specs, self.cfg.workers, history, index, self.store.test_durations(run["project_id"]),
+                           test_index(unknown) if test_index is not None and unknown else None)
 
     def _test_index(self, modules: set[str], index: dict[str, ModuleInfo], project: Project,
                     snapshot: Snapshot, tree: Path) -> dict[str, ModuleIndex]:

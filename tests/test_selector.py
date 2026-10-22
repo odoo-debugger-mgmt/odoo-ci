@@ -129,3 +129,51 @@ def test_a_settings_change_selects_the_check_that_executes_every_settings_model(
         "res.config.settings": ["psae_a/models/settings.py: own field x in ResConfigSettings"]}))
     assert sel.reasons["/base:TestResConfigExecute"] == [
         "checks every settings model; changed: psae_a/models/settings.py: own field x in ResConfigSettings"]
+
+
+VIEW = {"sale.order": ["psae_a/views/sale.xml: view view_order_form_x"]}
+
+
+def with_sale_classes(*classes):
+    return {**TESTS, "sale": ModuleIndex("sale", ("sale.order",), classes)}
+
+
+def test_a_view_change_selects_form_and_browser_classes_only():
+    tests = with_sale_classes(IndexedClass("sale", "TestForm", True, True, False, ("sale.order",), True),
+                              tc("sale", "TestSaleTour", ("sale.order",), browser=True),
+                              tc("sale", "TestPlain", ("sale.order",)))
+    sel = select_tests(ChangeSet(modules=["psae_a"], views=["psae_a/views/sale.xml: view_order_form_x"],
+                                 view_touched=VIEW), tests, SCOPE, ROOTS, INDEX, "18.0")
+    assert "/sale:TestForm" in sel.specs and "/sale:TestSaleTour" in sel.specs
+    assert "/sale:TestPlain" not in sel.specs
+    assert sel.reasons["/sale:TestForm"] == [
+        "opens a form or runs a browser on sale.order, view changed in psae_a/views/sale.xml: view view_order_form_x"]
+    assert "/base:TestEveryModel" in sel.specs  # the model-wide checks still see the model
+
+
+def test_a_model_touched_by_code_and_view_keeps_the_wide_rule():
+    tests = with_sale_classes(tc("sale", "TestPlain", ("sale.order",)))
+    sel = select_tests(ChangeSet(modules=["psae_a"], view_touched=VIEW,
+                                 touched={"sale.order": ["psae_a/models/sale.py: class SaleOrder"]}),
+                       tests, SCOPE, ROOTS, INDEX, "18.0")
+    assert "/sale:TestPlain" in sel.specs
+
+
+def test_a_report_change_selects_base_test_reports():
+    sel = select(ChangeSet(modules=["psae_a"], reports=["psae_a/report/x.xml: report_x_document"]))
+    assert sel.reasons["/base:TestReports"] == ["renders every report; changed: psae_a/report/x.xml: report_x_document"]
+
+
+def test_reports_rule_needs_base_in_scope():
+    scope = [m for m in SCOPE if m != "base"]
+    sel = select_tests(ChangeSet(modules=["psae_a"], reports=["psae_a/report/x.xml: r"]), TESTS, scope, ROOTS,
+                       INDEX, "18.0")
+    assert "/base:TestReports" not in sel.specs
+
+
+def test_a_view_change_selects_classes_opening_a_form_through_a_helper():
+    helper_user = IndexedClass("sale", "TestViaHelper", True, True, False, ("sale.order",), False, ("init_order",))
+    tests = {**with_sale_classes(helper_user, tc("sale", "TestPlain", ("sale.order",))),
+             "web": ModuleIndex("web", (), TESTS["web"].tests, form_helpers=("init_order",))}
+    sel = select_tests(ChangeSet(modules=["psae_a"], view_touched=VIEW), tests, SCOPE, ROOTS, INDEX, "18.0")
+    assert "/sale:TestViaHelper" in sel.specs and "/sale:TestPlain" not in sel.specs

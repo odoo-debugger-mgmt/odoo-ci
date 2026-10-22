@@ -543,9 +543,10 @@ def render_failure(con: Console, r: dict, *, root: str | None, on_base: bool = F
                        style="bold"))
 
 
-USES = re.compile(r"^uses (\S+?)(?:, changed in |; high-impact change: )(.*)$")
+USES = re.compile(r"^(?:uses|opens a form or runs a browser on) (\S+?)"
+                  r"(?:, changed in |; high-impact change: |, view changed in )(.*)$")
 CHECK_KINDS = (("checks every settings model", "settings"), ("checks every model", "models"),
-               ("checks every view", "views"))
+               ("checks every view", "views"), ("renders every report", "reports"))
 ROW = 34  # width of the explain group titles
 
 
@@ -557,8 +558,10 @@ def reason_rule(reason: str) -> str:
         return "dependent"
     if reason.startswith("newly in scope"):
         return "newly"
-    if reason.startswith("checks every"):
+    if reason.startswith(("checks every", "renders every report")):
         return "checks"
+    if reason.startswith("opens a form or runs a browser"):
+        return "view"
     if reason.startswith("browser test"):
         return "browser"
     if "high-impact change" in reason:
@@ -586,7 +589,8 @@ def _explain_groups(con: Console, sel: dict) -> None:
                         ("newly", "newly in scope, run whole")):
         if groups.get(rule):
             row(title, ", ".join(spec.lstrip("/") for spec, _ in groups[rule]))
-    for rule, title in (("model", "classes using a changed model"), ("impact", "high-impact changes")):
+    for rule, title in (("model", "classes using a changed model"), ("impact", "high-impact changes"),
+                        ("view", "forms and tours on changed views")):
         items = groups.get(rule)
         if not items:
             continue

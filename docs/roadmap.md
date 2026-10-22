@@ -23,8 +23,8 @@ those break the tool's promise. Then full-run fidelity, then speed, then the pla
 | — | Mon 11-02 | **Minors sweep 1** (at_install part, errors/warnings, CLI polish) | S | backlog | — |
 | **M3** | | **Speed** | | | |
 | 8 | Tue 11-03 | Reuse results for identical inputs (client tree hash + snapshot + specs) | M | backlog "From the runbot source" | — |
-| 9 | Wed 11-04 | First-run shard weights (post_install tests only) + split threshold at half a share | S | backlog "Sharding" | — |
-| 10 | Thu 11-05 | Narrow rule (b) for views (−10% aimshee selected classes) + `base:TestReports` selection | S–M | backlog "Selection" | — |
+| 9 ✓ | Wed 11-04 | First-run shard weights (post_install tests only) + split threshold at half a share (done 10-22: `TestClass.tests`, `heuristic_weight(entry)`) | S | backlog "Sharding" | — |
+| 10 ✓ | Thu 11-05 | Narrow rule (b) for views (−10% aimshee selected classes) + `base:TestReports` selection (done 10-22: `view_touched`, `forms`, `reports`) | S–M | backlog "Selection" | — |
 | **M4** | | **Phase 5: invalidation and flaky tests** | | | |
 | 11–12 | Fri 11-06 → Mon 11-09 | Invalidate templates/baselines when the Odoo snapshot moves; `flaky` label and retry of failed tours on a fresh clone (also load-induced flakiness, gap 6) | M–L | spec phase 5; backlog "Labels and baselines" | retry policy (how many, which tests) |
 | — | Tue 11-10 | **Minors sweep 2** (selection classification gaps, docs) | S | backlog | — |

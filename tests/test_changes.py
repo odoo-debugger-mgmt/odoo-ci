@@ -100,7 +100,8 @@ def test_view_change_and_record_rule(tmp_path):
          '        <field name="model_id" ref="sale.model_sale_order"/>\n    </record>\n</odoo>')
     changes = analyse(repo, base)
     assert changes.views == ["psae_x/views/sale.xml: view_order_form_x"]
-    assert changes.touched == {"sale.order": ["psae_x/views/sale.xml: view view_order_form_x"]}
+    assert changes.view_touched == {"sale.order": ["psae_x/views/sale.xml: view view_order_form_x"]}
+    assert changes.touched == {}
     assert changes.blast == {"sale.order": ["psae_x/views/sale.xml: record rule rule_x"]}
 
 
@@ -368,3 +369,60 @@ def test_analyse_changes_of_a_commit_read_the_export_not_the_working_tree(tmp_pa
     assert changes.modules == ["psae_x"]
     assert changes.touched == {"sale.order": ["psae_x/models/sale.py: class SaleOrder"]}
     assert changes.blast == {}
+
+
+def test_a_view_change_touches_its_model_through_view_touched(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/views/sale.xml", '<field name="note_x"/>', '<field name="note_x" invisible="1"/>')
+    changes = analyse(repo, base)
+    assert changes.views == ["psae_x/views/sale.xml: view_order_form_x"]
+    assert changes.view_touched == {"sale.order": ["psae_x/views/sale.xml: view view_order_form_x"]}
+    assert changes.touched == {} and changes.reports == []
+
+
+def test_report_templates_and_actions_are_report_changes(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    (repo / "psae_x/views/report.xml").write_text(
+        '<odoo>\n'
+        '    <record id="action_report_x" model="ir.actions.report">\n'
+        '        <field name="name">X</field>\n        <field name="model">sale.order</field>\n'
+        '    </record>\n'
+        '    <template id="report_x_document">\n'
+        '        <t t-call="web.external_layout"><div>x</div></t>\n'
+        '    </template>\n'
+        '    <template id="website_x"><div>site</div></template>\n'
+        '</odoo>\n')
+    base = commit_all(repo, "reports")
+    edit(repo, "psae_x/views/report.xml", "<field name=\"name\">X</field>", "<field name=\"name\">Y</field>")
+    edit(repo, "psae_x/views/report.xml", "<div>x</div>", "<div>y</div>")
+    edit(repo, "psae_x/views/report.xml", "<div>site</div>", "<div>web</div>")
+    changes = analyse(repo, base)
+    assert changes.reports == ["psae_x/views/report.xml: action_report_x",
+                               "psae_x/views/report.xml: report_x_document"]
+    assert "psae_x/views/report.xml: website_x" in changes.views
+
+
+def test_inherited_report_templates_are_report_changes(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    (repo / "psae_x/views/report_inherit.xml").write_text(
+        '<odoo>\n'
+        '    <template id="layout_x" inherit_id="web.external_layout_standard">\n'
+        '        <xpath expr="//div" position="inside"><span>x</span></xpath>\n'
+        '    </template>\n'
+        '    <template id="so_x" inherit_id="sale.report_saleorder_document">\n'
+        '        <xpath expr="//div" position="inside"><span>x</span></xpath>\n'
+        '    </template>\n'
+        '    <record id="view_report_x" model="ir.ui.view">\n'
+        '        <field name="inherit_id" ref="account.report_invoice_document"/>\n'
+        '        <field name="arch" type="xml"><xpath expr="//div" position="inside"><span>x</span></xpath></field>\n'
+        '    </record>\n'
+        '    <template id="portal_x" inherit_id="portal.portal_my_home">\n'
+        '        <xpath expr="//div" position="inside"><span>x</span></xpath>\n'
+        '    </template>\n'
+        '</odoo>\n')
+    base = commit_all(repo, "report inherits")
+    text = (repo / "psae_x/views/report_inherit.xml").read_text().replace("<span>x</span>", "<span>y</span>")
+    (repo / "psae_x/views/report_inherit.xml").write_text(text)
+    changes = analyse(repo, base)
+    assert changes.reports == ["psae_x/views/report_inherit.xml: layout_x", "psae_x/views/report_inherit.xml: so_x",
+                               "psae_x/views/report_inherit.xml: view_report_x"]
