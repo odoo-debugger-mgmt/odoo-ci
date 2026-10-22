@@ -169,3 +169,11 @@ def test_reports_rule_needs_base_in_scope():
     sel = select_tests(ChangeSet(modules=["psae_a"], reports=["psae_a/report/x.xml: r"]), TESTS, scope, ROOTS,
                        INDEX, "18.0")
     assert "/base:TestReports" not in sel.specs
+
+
+def test_a_view_change_selects_classes_opening_a_form_through_a_helper():
+    helper_user = IndexedClass("sale", "TestViaHelper", True, True, False, ("sale.order",), False, ("init_order",))
+    tests = {**with_sale_classes(helper_user, tc("sale", "TestPlain", ("sale.order",))),
+             "web": ModuleIndex("web", (), TESTS["web"].tests, form_helpers=("init_order",))}
+    sel = select_tests(ChangeSet(modules=["psae_a"], view_touched=VIEW), tests, SCOPE, ROOTS, INDEX, "18.0")
+    assert "/sale:TestViaHelper" in sel.specs and "/sale:TestPlain" not in sel.specs

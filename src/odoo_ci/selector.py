@@ -83,14 +83,16 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
                     if model in test.models:
                         add(f"/{module}:{test.klass}", f"uses {model}, changed in {why[0]}")
 
-    # (b') models changed only in their views: the classes that open a form or run a browser on them
+    # (b') models changed only in their views: the classes that open a form (themselves or through a
+    # test helper of any module, e.g. account's init_invoice) or run a browser on them
+    helpers = {name for entry in tests.values() for name in entry.form_helpers}
     for model, why in sorted(changes.view_touched.items()):
         if model in changes.touched or model in changes.blast:
             continue
         for module in others:
             if module in tests and model in tests[module].models:
                 for test in classes(module):
-                    if model in test.models and (test.forms or test.browser):
+                    if model in test.models and (test.forms or test.browser or helpers & set(test.calls)):
                         add(f"/{module}:{test.klass}",
                             f"opens a form or runs a browser on {model}, view changed in {why[0]}")
 

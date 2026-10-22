@@ -236,4 +236,40 @@ def test_test_classes_know_whether_they_open_a_form(tmp_path):
     tests = {t.klass: t for t in index_module(info).tests}
 
     assert tests["TestWithForm"].forms and not tests["TestPlain"].forms
-    assert index_cache_dir(tmp_path, "18.0", {"odoo": "a"}).name.endswith("-v3")
+    assert index_cache_dir(tmp_path, "18.0", {"odoo": "a"}).name.endswith("-v4")
+
+
+COMMON_HELPERS = '''
+from odoo.tests import Form, TransactionCase
+
+
+class InvoicingCommon(TransactionCase):
+    def init_invoice(self, partner):
+        with Form(self.env["account.move"]) as move:
+            move.partner_id = partner
+        return move.save()
+
+    def plain_helper(self):
+        return 1
+'''
+
+USES_HELPER = '''
+from odoo.addons.other.tests.common import InvoicingCommon
+
+
+class TestUsesHelper(InvoicingCommon):
+    def test_a(self):
+        self.init_invoice(self.env.ref("base.res_partner_1"))
+        self.plain_helper()
+'''
+
+
+def test_form_helpers_and_the_methods_classes_call_are_indexed(tmp_path):
+    info = make_module(tmp_path, {"tests/__init__.py": "from . import test_uses\n",  # common.py is not imported
+                                  "tests/common.py": COMMON_HELPERS, "tests/test_uses.py": USES_HELPER})
+    entry = index_module(info)
+    tests = {t.klass: t for t in entry.tests}
+
+    assert entry.form_helpers == ("init_invoice",)
+    assert set(tests["TestUsesHelper"].calls) >= {"init_invoice", "plain_helper"}
+    assert not tests["TestUsesHelper"].forms
