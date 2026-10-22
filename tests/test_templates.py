@@ -275,3 +275,23 @@ def test_tree_key_follows_module_files_only(tmp_path):
     (tree / "a" / "data" / "x.xml").write_text("<odoo/>")
     assert key() != second
     assert len(first) == 16
+
+
+def test_gc_keeps_base_and_head_templates_apart(tmp_path):
+    from types import SimpleNamespace
+
+    cfg = make_config(tmp_path / "data", max_templates=2)
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    dropped: list[str] = []
+    pg = SimpleNamespace(drop=dropped.append)
+    for kind in (None, "head"):
+        for i in range(3):  # oldest first
+            store.put_template(f"{kind}{i}", f"odooci_tpl_{kind}{i}", pid, "ready", installed=["base"],
+                               snapshot={}, tree="/t", kind=kind)
+            time.sleep(0.01)
+
+    TemplateManager(cfg, store, pg, FakeSources()).gc()
+
+    assert sorted(dropped) == ["odooci_tpl_None0", "odooci_tpl_head0"]
+    assert {t["key"] for t in store.list_templates()} == {"None1", "None2", "head1", "head2"}

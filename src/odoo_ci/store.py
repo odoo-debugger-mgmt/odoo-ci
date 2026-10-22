@@ -72,7 +72,9 @@ CREATE TABLE IF NOT EXISTS templates (
     build_seconds REAL,
     error TEXT,
     created_at REAL NOT NULL,
-    last_used_at REAL NOT NULL
+    last_used_at REAL NOT NULL,
+    kind TEXT,
+    events_json TEXT
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
@@ -80,7 +82,8 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TEXT"),
               ("results", "level", "TEXT"), ("runs", "results_version", "INTEGER"),
               ("results", "occurrences", "INTEGER"), ("runs", "uncommitted_json", "TEXT"),
-              ("runs", "upstream_json", "TEXT"), ("results", "base_message", "TEXT")]
+              ("runs", "upstream_json", "TEXT"), ("results", "base_message", "TEXT"),
+              ("templates", "kind", "TEXT"), ("templates", "events_json", "TEXT")]
 # What a run reports. Bump it when runs start reporting errors older runs did not (2: tracebacks
 # logged at INFO; 3: WARNING records): a baseline recorded with another version is not reused
 # for labels.
@@ -91,7 +94,8 @@ BACKGROUND_MODES = ("baseline",)
 HISTORY_MODES = ("full", "changed", "module", "baseline")  # runs of whole modules: their durations feed sharding
 JSON_COLUMNS = {"args_json": "args", "snapshot_json": "snapshot", "warnings_json": "warnings",
                 "installed_json": "installed", "selection_json": "selection",
-                "uncommitted_json": "uncommitted_files", "upstream_json": "upstream"}
+                "uncommitted_json": "uncommitted_files", "upstream_json": "upstream",
+                "events_json": "events"}
 KEY_TO_COLUMN = {key: column for column, key in JSON_COLUMNS.items()}
 RUN_FIELDS = {"status", "phase", "head_sha", "base_sha", "dirty", "snapshot", "tags_spec",
               "workers", "error", "started_at", "finished_at", "warnings", "selection",
@@ -383,20 +387,25 @@ class Store:
     def put_template(self, key: str, dbname: str, project_id: int, status: str, *,
                      installed: list[str] | None = None, snapshot: dict | None = None,
                      tree: str | None = None, build_seconds: float | None = None,
-                     error: str | None = None) -> None:
+                     error: str | None = None, kind: str | None = None, events: dict | None = None) -> None:
+        """`kind`: None for a base template, "head" for a fresh install of a run's tree, whose build
+        `events` (errors, warnings, printed tracebacks) every run using it reports."""
         now = time.time()
         self._exec(
             "INSERT INTO templates (key, dbname, project_id, status, installed_json, snapshot_json, "
-            "tree, build_seconds, error, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "tree, build_seconds, error, created_at, last_used_at, kind, events_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(key) DO UPDATE SET dbname = excluded.dbname, project_id = excluded.project_id, "
             "status = excluded.status, installed_json = excluded.installed_json, "
             "snapshot_json = excluded.snapshot_json, tree = excluded.tree, "
             "build_seconds = excluded.build_seconds, error = excluded.error, "
-            "created_at = excluded.created_at, last_used_at = excluded.last_used_at",
+            "created_at = excluded.created_at, last_used_at = excluded.last_used_at, "
+            "kind = excluded.kind, events_json = excluded.events_json",
             (key, dbname, project_id, status,
              json.dumps(installed) if installed is not None else None,
              json.dumps(snapshot) if snapshot is not None else None,
-             tree, build_seconds, error, now, now))
+             tree, build_seconds, error, now, now, kind,
+             json.dumps(events) if events is not None else None))
 
     def get_template(self, key: str) -> dict | None:
         rows = self._query("SELECT * FROM templates WHERE key = ?", (key,))

@@ -77,6 +77,7 @@ def template_key(version: str, shas: dict[str, str], content_key: str, scope: li
 
 
 SKIPPED_DIRS = {"__pycache__", ".git"}
+MAX_HEAD_TEMPLATES = 2  # fresh installs of a run's tree (`--full`) kept beside the base templates
 
 
 def tree_key(tree: Path, roots: list[str], index: dict[str, ModuleInfo]) -> str:
@@ -151,9 +152,11 @@ class TemplateManager:
         return Template(key, final, installed, warnings)
 
     def gc(self) -> list[str]:
-        ready = [t for t in self.store.list_templates() if t["status"] == "ready"]
+        ready = [t for t in self.store.list_templates() if t["status"] == "ready"]  # most recent first
+        base = [t for t in ready if t["kind"] is None]
+        head = [t for t in ready if t["kind"] == "head"]
         dropped = []
-        for template in ready[self.cfg.max_templates:]:
+        for template in base[self.cfg.max_templates:] + head[MAX_HEAD_TEMPLATES:]:
             self.pg.drop(template["dbname"])
             self.store.delete_template(template["key"])
             dropped.append(template["dbname"])

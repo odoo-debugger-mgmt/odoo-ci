@@ -494,3 +494,30 @@ def test_labels_are_set_in_one_transaction(store, tmp_path):
 
     assert in_one_transaction(statements, "UPDATE results SET")
     assert {r["label"] for r in store.results(run_id)} == {"changed"}
+
+
+def test_head_templates_store_their_build_events(store, tmp_path):
+    pid, _ = new_run(store, tmp_path / "repo")
+    events = {"events": [{"event": "log_warning", "logger": "odoo.fields", "message": "w"}],
+              "strays": ["Traceback (most recent call last):\nKeyError: 'k'"], "log": "/runs/1/template.log"}
+    store.put_template("h1", "odooci_tpl_h1", pid, "ready", installed=["base"], snapshot={}, tree="/t",
+                       kind="head", events=events)
+    store.put_template("b1", "odooci_tpl_b1", pid, "ready", installed=["base"], snapshot={}, tree="/t")
+
+    head, base = store.get_template("h1"), store.get_template("b1")
+    assert (head["kind"], head["events"]) == ("head", events)
+    assert (base["kind"], base["events"]) == (None, None)
+
+
+def test_old_template_tables_gain_kind_and_events(tmp_path):
+    path = tmp_path / "old.sqlite"
+    db = sqlite3.connect(path)
+    db.executescript("CREATE TABLE templates (key TEXT PRIMARY KEY, dbname TEXT NOT NULL, project_id INTEGER, "
+                     "status TEXT NOT NULL, installed_json TEXT, snapshot_json TEXT, tree TEXT, "
+                     "build_seconds REAL, error TEXT, created_at REAL NOT NULL, last_used_at REAL NOT NULL);"
+                     "INSERT INTO templates VALUES ('k', 'odooci_tpl_k', 1, 'ready', '[]', '{}', '/t', 1, NULL, 1, 1);")
+    db.close()
+
+    template = Store(path).get_template("k")
+
+    assert (template["kind"], template["events"]) == (None, None)
