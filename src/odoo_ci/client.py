@@ -1,6 +1,7 @@
 """HTTP client for the daemon; starts the daemon on first use."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -28,6 +29,21 @@ def code_mtime() -> float:
     return max(p.stat().st_mtime for p in Path(__file__).parent.rglob("*.py"))
 
 
+# `git rev-parse --local-env-vars`: what git sets for a hook (GIT_DIR in a linked worktree). A
+# daemon inheriting them would point every git call at that one repository until it restarts.
+LOCAL_GIT_VARS = frozenset({
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR", "GIT_INTERNAL_SUPER_PREFIX"})
+
+
+def daemon_env(environ) -> dict[str, str]:
+    """The daemon's environment: this one without git's repository variables."""
+    return {k: v for k, v in environ.items()
+            if k not in LOCAL_GIT_VARS and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+
+
 class DaemonClient:
     def __init__(self, cfg: Config, http: httpx.Client | None = None):
         self.cfg = cfg
@@ -46,7 +62,7 @@ class DaemonClient:
         self.cfg.data_dir.mkdir(parents=True, exist_ok=True)
         log = self.cfg.data_dir / "daemon.log"
         with log.open("ab") as out:
-            subprocess.Popen([sys.executable, "-m", "odoo_ci.daemon"], stdout=out,
+            subprocess.Popen([sys.executable, "-m", "odoo_ci.daemon"], stdout=out, env=daemon_env(os.environ),
                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:

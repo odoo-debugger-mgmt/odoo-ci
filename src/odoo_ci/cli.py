@@ -23,7 +23,7 @@ from .gitutil import repo_root, rev_parse
 from . import ui
 from .follow import Detached, follow
 from .hooks import decide, install_hook, read_push_refs, uninstall_hook
-from .project import load_settings
+from .project import load_settings, resolve_project
 
 HELP = {"help_option_names": ["-h", "--help"]}
 EXAMPLES: dict[str, list[tuple[str, str]]] = {
@@ -489,45 +489,58 @@ def hook_run(
     as_json: bool = _json_option(),
 ):
     """What the pre-push hook runs: a fast run of HEAD, then pass, warn or block. Reads the pushed
-    refs on stdin. odoo-ci being unable to run never blocks a push."""
-    root = _repo_root(repo)
-    refs = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
-    run_it, note = read_push_refs(refs, rev_parse(root, "HEAD") or "")
+    refs on stdin. Only failures that are yours block (with `hook = "block"`): odoo-ci being
+    unable to run, a timeout or a push of another branch than HEAD never do."""
+    run_id = None
 
-    def finish(decision: str, reason: str, run_id: int | None = None) -> None:
+    def finish(decision: str, reason: str) -> None:
         _emit({"run_id": run_id, "decision": decision, "reason": reason}, as_json,
               lambda d: typer.echo(f"odoo-ci pre-push: {decision}: {reason}", err=True))
         raise typer.Exit(1 if decision == "block" else 0)
 
-    if not run_it:
-        finish("skip", "nothing pushed to test (a deletion)")
-    if note:
-        typer.echo(f"odoo-ci pre-push: {note}", err=True)
-    run_id = None
     try:
+        root = repo_root(repo.resolve())
+        refs = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+        run_it, note = read_push_refs(refs, rev_parse(root, "HEAD") or "")
+        if not run_it:
+            finish("skip", "no pushed commit to test (no refs on stdin, or only deletions)")
+        if note:
+            typer.echo(f"odoo-ci pre-push: {note}", err=True)
         client = _client()
-        cfg = getattr(client, "cfg", None)
-        settings = load_settings(root)
-        mode = settings.hook or getattr(cfg, "hook", "warn")
-        timeout = getattr(cfg, "hook_timeout", 1800)
+        cfg = client.cfg
+        try:
+            resolve_project(root, cfg)
+        except OdooCiError as e:
+            finish("skip", f"not an odoo-ci project ({e})")
+        mode = load_settings(root).hook or cfg.hook
         body = {"repo": str(root), "mode": "fast", "modules": [], "tags": None, "from_run": None,
                 "committed": True}
         run_id = client.call("POST", "/runs", json=body)["run_id"]
         typer.echo(f"odoo-ci pre-push: testing HEAD in run {run_id} {ui.DOT} skip: git push --no-verify",
                    err=True)
-        deadline = time.monotonic() + timeout
-        run = client.wait(run_id, timeout)
+        deadline = time.monotonic() + cfg.hook_timeout
+        run = client.wait(run_id, cfg.hook_timeout)
         while ui.labels_pending(run) and time.monotonic() < deadline:
             time.sleep(5)
             run = client.call("GET", f"/runs/{run_id}")
+        if not as_json and run["status"] != "passed":
+            try:
+                _show_run(client, run)
+            except (Exception, typer.Exit):  # the summary is a courtesy: never a reason to refuse a push
+                pass
+        if ui.labels_pending(run):
+            finish("warn", f"run {run_id} is still being labelled after the hook's timeout: odoo-ci status {run_id}")
+        decision, reason = decide(run, mode)
+        if decision == "block" and note:
+            decision, reason = "warn", f"{reason} (HEAD, not the commit you push)"
+        finish(decision, reason)
+    except typer.Exit:
+        raise
     except WaitTimeout:
-        finish("warn", f"run {run_id} is still running after the hook's timeout: odoo-ci watch {run_id}", run_id)
-    except OdooCiError as e:
-        finish("warn", f"odoo-ci could not test this push ({e}); the push goes on", run_id)
-    if not as_json and run["status"] != "passed":
-        _show_run(client, run)
-    decision, reason = decide(run, mode)
-    finish(decision, reason, run_id)
+        finish("warn", f"run {run_id} is still running after the hook's timeout: odoo-ci watch {run_id}")
+    except Exception as e:  # odoo-ci being unable to test a push never blocks it
+        hint = f" (fix: {e.hint})" if isinstance(e, OdooCiError) and e.hint else ""
+        finish("warn", f"odoo-ci could not test this push: {e}{hint}; the push goes on")
 
 
 @hook_app.command("uninstall", epilog=_examples("hook uninstall"))

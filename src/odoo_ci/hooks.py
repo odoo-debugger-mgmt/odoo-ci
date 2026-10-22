@@ -1,7 +1,6 @@
 """The git pre-push hook: install/uninstall it, and decide whether a run lets a push go."""
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 from .errors import ProjectError
@@ -16,7 +15,10 @@ if ! command -v odoo-ci >/dev/null 2>&1; then
     echo "odoo-ci is not on PATH: pre-push check skipped" >&2
     exit 0
 fi
-exec odoo-ci hook run --repo "$(git rev-parse --show-toplevel)"
+root=$(git rev-parse --show-toplevel) || exit 0
+# git sets GIT_DIR for hooks in a linked worktree: do not hand it on to odoo-ci (and its daemon)
+unset $(git rev-parse --local-env-vars)
+exec odoo-ci hook run --repo "$root"
 """
 BACKUP_SUFFIX = ".odoo-ci-backup"
 
@@ -28,19 +30,43 @@ def hooks_dir(repo: Path) -> Path:
 
 
 def _ours(path: Path) -> bool:
-    return path.is_file() and MARKER in path.read_text(errors="replace")
+    return path.is_file() and not path.is_symlink() and MARKER in path.read_text(errors="replace")
+
+
+def _shared_hooks_path(repo: Path) -> str | None:
+    """The config file setting core.hooksPath when it is not the repository's own (global, system):
+    a hook there is every repository's."""
+    origin = git(repo, "config", "--show-origin", "--get", "core.hooksPath", check=False)
+    if not origin.startswith("file:"):
+        return None
+    source = Path(origin[len("file:"):].split("\t", 1)[0])
+    own = Path(git(repo, "rev-parse", "--git-path", "config"))
+    own = own if own.is_absolute() else repo / own
+    common = Path(git(repo, "rev-parse", "--git-common-dir"))
+    common = common if common.is_absolute() else repo / common
+    if not source.is_absolute():
+        source = repo / source
+    return None if source.resolve() in {own.resolve(), (common / "config").resolve(),
+                                        (common / "config.worktree").resolve()} else str(source)
 
 
 def install_hook(repo: Path, *, force: bool = False) -> Path:
     """Write the pre-push hook. A hook that is not odoo-ci's is kept unless `force`, which saves it
     beside as `pre-push.odoo-ci-backup` first."""
     path = hooks_dir(repo) / "pre-push"
-    if path.exists() and not _ours(path):
+    shared = _shared_hooks_path(repo)
+    if shared and not force:
+        raise ProjectError(f"core.hooksPath comes from {shared}: a hook there applies to every repository "
+                           "using that config", hint="odoo-ci hook install --force to install it there anyway")
+    if (path.exists() or path.is_symlink()) and not _ours(path):
         if not force:
             raise ProjectError(f"{path} exists and is not odoo-ci's",
                                hint="odoo-ci hook install --force (it keeps a copy as "
                                     f"pre-push{BACKUP_SUFFIX})")
-        shutil.copy2(path, path.with_name(path.name + BACKUP_SUFFIX))
+        if path.exists():
+            path.with_name(path.name + BACKUP_SUFFIX).write_bytes(path.read_bytes())
+    if path.is_symlink():  # never write through a link into the file it points to
+        path.unlink()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(HOOK_SCRIPT)
     path.chmod(0o755)
@@ -83,6 +109,9 @@ def decide(run: dict, mode: str) -> tuple[str, str]:
     if status in ("cancelled", "aborted"):
         return "warn", f"run {run['id']} was {status}: nothing checked"
     if status == "error":
+        counts = run.get("counts") or {}
+        if not counts.get("fail") and not counts.get("error"):  # odoo-ci itself failed (PostgreSQL, sources)
+            return "warn", f"run {run['id']} could not run (see odoo-ci status {run['id']}); not your code"
         problem = f"run {run['id']} could not run its tests (see odoo-ci status {run['id']})"
     else:
         mine = {key: labels.get(key, 0) for key in ("new", "changed", "unlabelled") if labels.get(key)}
