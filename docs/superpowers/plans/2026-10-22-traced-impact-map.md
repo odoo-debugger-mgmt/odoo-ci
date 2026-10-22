@@ -24,9 +24,9 @@ one (executor's go/no-go threshold, decided before measuring).
 - **Selection (row 18):**
   - `changes.py` records, for each changed client `.py` statement inside a function, the function as
     `(relpath, qualname)`, on both sides of the diff (`ChangeSet.functions`).
-  - `selector.select_tests(..., impact=...)`: for a model reason that came only from changed functions, all of
-    them in the map (traced at least once), the classes of the traced tests replace rule (b)/(c) for that model.
-    Their reason is `ran <qualname>, changed in <path>`.
+  - `selector.select_tests(..., impact=...)`: the classes of the tests that reached a changed method are added
+    to the static rules (spec §5: "union of both"; a final review found that replacing rules (b)/(c), as first
+    planned, dropped tests). Their reason is `ran <qualname>, changed in <path>`.
   - A function not in the map (new code, never executed) falls back to the static rules. So do XML, assets and
     fields.
   - The run looks up the impact map of its reference baseline (`scheduler.find_reference`, on the same base

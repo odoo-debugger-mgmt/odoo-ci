@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS impact (
     qualname TEXT NOT NULL,
     test TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS impact_by_function ON impact(run_id, path, qualname);
+CREATE UNIQUE INDEX IF NOT EXISTS impact_by_function ON impact(run_id, path, qualname, test);
 """
 # Columns added after Phase 2: (table, column, declaration). Applied to existing databases.
 MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TEXT"),
@@ -380,8 +380,14 @@ class Store:
     # impact map: which client functions each test of a traced run reached (spec phase 6)
     def add_trace(self, run_id: int, test: str, functions: list[list[str]]) -> None:
         with self._transaction():
-            self._db.executemany("INSERT INTO impact (run_id, path, qualname, test) VALUES (?, ?, ?, ?)",
+            self._db.executemany("INSERT OR IGNORE INTO impact (run_id, path, qualname, test) VALUES (?, ?, ?, ?)",
                                  [(run_id, path, qualname, test) for path, qualname in functions])
+
+    def prune_impact(self, project_id: int, keep: int) -> None:
+        """Only the latest traced baseline's map is read: drop the project's older ones."""
+        with self._transaction():
+            self._db.execute("DELETE FROM impact WHERE run_id != ? AND run_id IN "
+                             "(SELECT id FROM runs WHERE project_id = ?)", (keep, project_id))
 
     def has_impact(self, run_id: int) -> bool:
         return bool(self._query("SELECT 1 FROM impact WHERE run_id = ? LIMIT 1", (run_id,)))

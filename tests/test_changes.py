@@ -459,5 +459,4 @@ def test_changed_functions_are_recorded_on_both_sides(tmp_path):
     edit(repo, "psae_x/models/sale.py", "return True", "return False")
     edit(repo, "psae_x/models/sale.py", "    flag = fields.Boolean()", "    flag = fields.Boolean(default=True)")
     changes = classify(repo, base)
-    assert changes.functions == {"sale.order": {("psae_x/models/sale.py", "SaleOrder.action_x")}}
-    assert changes.static_models == {"res.partner"}  # a field changed: tracing cannot tell
+    assert changes.functions == {"sale.order": {("psae_x/models/sale.py", "SaleOrder.action_x")}}  # not the field

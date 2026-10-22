@@ -185,10 +185,11 @@ SALE_CHANGE = ChangeSet(modules=["psae_a"], touched={"sale.order": ["psae_a/mode
 
 def test_a_traced_function_selects_the_tests_that_ran_it():
     impact = lambda functions: {("psae_a/models/sale.py", "SaleOrder.action_x"): {
-        "odoo.addons.sale_stock.tests.t.TestSaleStock.test_x"}}
+        "odoo.addons.stock.tests.t.TestPicking.test_x"}}  # stock does not extend sale.order: static misses it
     sel = select_tests(SALE_CHANGE, TESTS, SCOPE, ROOTS, INDEX, "18.0", impact=impact)
-    assert "/sale_stock:TestSaleStock" in sel.specs and "/sale:TestSale" not in sel.specs
-    assert sel.reasons["/sale_stock:TestSaleStock"] == ["ran SaleOrder.action_x, changed in psae_a/models/sale.py"]
+    assert "/stock:TestPicking" in sel.specs
+    assert "/sale:TestSale" in sel.specs  # union with the static rules (spec §5), never instead of them
+    assert sel.reasons["/stock:TestPicking"] == ["ran SaleOrder.action_x, changed in psae_a/models/sale.py"]
 
 
 def test_an_untraced_function_falls_back_to_the_static_rule():
@@ -200,10 +201,3 @@ def test_without_impact_data_selection_is_unchanged():
     assert select_tests(SALE_CHANGE, TESTS, SCOPE, ROOTS, INDEX, "18.0").specs == \
         select_tests(ChangeSet(modules=SALE_CHANGE.modules, touched=SALE_CHANGE.touched), TESTS, SCOPE, ROOTS,
                      INDEX, "18.0").specs
-
-
-def test_a_model_also_changed_outside_functions_keeps_the_static_rule():
-    change = ChangeSet(modules=["psae_a"], touched=SALE_CHANGE.touched, functions=SALE_CHANGE.functions,
-                       static_models={"sale.order"})
-    impact = lambda functions: {("psae_a/models/sale.py", "SaleOrder.action_x"): {"odoo.addons.sale_stock.tests.t.TestSaleStock.test_x"}}
-    assert "/sale:TestSale" in select_tests(change, TESTS, SCOPE, ROOTS, INDEX, "18.0", impact=impact).specs

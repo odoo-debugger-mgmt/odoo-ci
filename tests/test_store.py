@@ -590,3 +590,15 @@ def test_traces_fill_the_impact_map(store, tmp_path):
         ("psae_x/models/sale.py", "helper"): {"odoo.addons.sale.tests.t.TestA.test_x",
                                              "odoo.addons.sale.tests.t.TestB.test_y"}}
     assert store.has_impact(run_id) and not store.has_impact(run_id + 1)
+
+
+def test_impact_rows_are_unique_and_only_the_latest_traced_baseline_keeps_them(store, tmp_path):
+    pid, old = new_run(store, tmp_path / "repo", "baseline")
+    new = store.create_run(pid, "baseline", {})
+    store.add_trace(old, "t1", [["p.py", "f"]])
+    store.add_trace(new, "t1", [["p.py", "f"]])
+    store.add_trace(new, "t1", [["p.py", "f"]])  # Odoo retried the test
+
+    store.prune_impact(pid, keep=new)
+
+    assert store._query("SELECT run_id, COUNT(*) AS n FROM impact GROUP BY run_id") == [{"run_id": new, "n": 1}]

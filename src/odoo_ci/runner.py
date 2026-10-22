@@ -459,11 +459,14 @@ class Runner:
         self.store.update_run(run_id, phase="tests")
         shards = self._shards(run, specs, index,
                               lambda modules: self._test_index(modules, index, project, snapshot, tree))
-        return self._run_tests(run_id, env, prepared, shards, rdir, cancel, dbs,
-                               exclude=exclude, at_install=at_install, found=found, known=known,
-                               test_index=lambda modules: self._test_index(modules, index, project, snapshot, tree),
-                               trace_roots=[str(index[m].path) for m in roots if m in index]
-                               if mode == "baseline" and self.cfg.trace else None)
+        traced = mode == "baseline" and self.cfg.trace
+        status = self._run_tests(run_id, env, prepared, shards, rdir, cancel, dbs,
+                                 exclude=exclude, at_install=at_install, found=found, known=known,
+                                 test_index=lambda modules: self._test_index(modules, index, project, snapshot, tree),
+                                 trace_roots=[str(index[m].path) for m in roots if m in index] if traced else None)
+        if traced and status in ("passed", "failed"):
+            self.store.prune_impact(run["project_id"], keep=run_id)
+        return status
 
     @staticmethod
     def _packages(python: Path) -> dict[str, str] | None:

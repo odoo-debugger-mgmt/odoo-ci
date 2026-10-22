@@ -292,3 +292,37 @@ def test_no_trace_without_a_tracer(harness):
     result.startTest(a)
     result.stopTest(a)
     assert not [e for e in events() if e["event"] == "trace"]
+
+
+def test_what_runs_between_tests_is_recorded_even_when_the_previous_test_reached_it(traced):
+    result, logic, traces = traced
+    a, b = Sample("test_a"), Sample("test_b")
+    result.startTest(a)
+    logic.helper()
+    result.stopTest(a)
+    logic.helper()  # the next class's setUpClass calls it again
+    result.startTest(b)
+    result.stopTest(b)
+
+    assert traces()[1]["functions"] == [["psae_x/logic.py", "helper"]]
+
+
+def test_roots_behind_a_symlink_are_traced(tmp_path):
+    real = tmp_path / "real" / "psae_y"
+    real.mkdir(parents=True)
+    (real / "mod.py").write_text("def f():\n    return 2\n")
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    sys.path.insert(0, str(tmp_path / "real"))
+    import importlib
+    mod = importlib.import_module("psae_y.mod")
+    tracer = bootstrap.Tracer([str(tmp_path / "link" / "psae_y")])  # Odoo resolves addons paths (realpath)
+    tracer.install()
+    try:
+        tracer.begin()
+        mod.f()
+        assert tracer.end() == [["psae_y/mod.py", "f"]]
+    finally:
+        tracer.uninstall()
+        sys.path.remove(str(tmp_path / "real"))
+        sys.modules.pop("psae_y.mod", None)
+        sys.modules.pop("psae_y", None)

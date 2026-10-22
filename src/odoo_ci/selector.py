@@ -77,18 +77,13 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
     whole = {spec[1:] for spec in reasons}
     others = sorted(in_scope - whole)
 
-    # (t) traced: a model changed only in methods that the baseline's tests all reached selects the
-    # classes of those tests instead of rules (b) and (c) (spec §5 traced map)
-    traced: set[str] = set()
+    # (t) traced: the classes whose tests reached a changed method in the baseline, added to the
+    # static rules (spec §5: "union of both"): they catch what a model mention does not show
     for model in sorted(set(changes.touched) | set(changes.blast)) if impact is not None else ():
         functions = changes.functions.get(model)
-        if not functions or model in changes.static_models:
+        if not functions:
             continue
-        reached = impact(sorted(functions))
-        if not all(function in reached for function in functions):
-            continue  # new or never-run code: the static rules decide
-        traced.add(model)
-        for (path, qualname), test_ids in sorted(reached.items()):
+        for (path, qualname), test_ids in sorted(impact(sorted(functions)).items()):
             for test_id in sorted(test_ids):
                 parsed = parse_test_id(test_id)
                 if parsed["module"] in in_scope and parsed["klass"]:
@@ -96,8 +91,6 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
 
     # (b) touched models: classes using them, in modules that define or extend them
     for model, why in sorted(changes.touched.items()):
-        if model in traced:
-            continue
         for module in others:
             if module in tests and model in tests[module].models:
                 for test in classes(module):
@@ -119,8 +112,6 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
 
     # (c) high-impact changes: every class in the scope using the model
     for model, why in sorted(changes.blast.items()):
-        if model in traced:
-            continue
         for module in others:
             for test in classes(module):
                 if model in test.models:

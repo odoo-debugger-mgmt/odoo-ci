@@ -35,9 +35,8 @@ class ChangeSet:
     view_touched: dict[str, list[str]] = field(default_factory=dict)  # models changed only in their views
     reports: list[str] = field(default_factory=list)  # report actions and templates
     # per model, the client functions changed in its classes (path from the module's parent, qualname),
-    # for the traced impact map; static_models: models also changed outside functions (fields, attributes)
+    # for the traced impact map
     functions: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
-    static_models: set[str] = field(default_factory=set)
     assets: list[str] = field(default_factory=list)
     patched: dict[str, list[str]] = field(default_factory=dict)
     added_deps: dict[str, list[str]] = field(default_factory=dict)
@@ -337,23 +336,14 @@ def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str |
                 source = (old if side == "before" else new or "").splitlines()
                 for kind, reason in _classify(node, lines, module or "", model, ctx, side == "before", source):
                     changes.add(kind, model, f"{path}: {reason}")
-                _record_functions(changes, node, lines, model, traced_path or path, source)
+                _record_functions(changes, node, lines, model, traced_path or path)
 
 
-def _record_functions(changes: ChangeSet, node: ast.ClassDef, lines: set[int], model: str, path: str,
-                      source: list[str]) -> None:
-    """The class's changed methods, as the tracer names them; a changed statement outside a method
-    (a field, an attribute) makes the model static: tracing cannot tell who depends on it."""
+def _record_functions(changes: ChangeSet, node: ast.ClassDef, lines: set[int], model: str, path: str) -> None:
+    """The class's changed methods, as the tracer names them (`Class.method`)."""
     for stmt in node.body:
-        if not _overlaps(stmt, lines):
-            continue
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and _overlaps(stmt, lines):
             changes.functions.setdefault(model, set()).add((path, f"{node.name}.{stmt.name}"))
-            continue
-        start, end = _span(stmt)
-        if any(start <= line <= end and 0 < line <= len(source) and source[line - 1].strip()
-               and not source[line - 1].strip().startswith("#") for line in lines):
-            changes.static_models.add(model)
 
 
 def _retargeted(old_tree: ast.Module, new_tree: ast.Module, old_lines: set[int], new_lines: set[int]) -> None:

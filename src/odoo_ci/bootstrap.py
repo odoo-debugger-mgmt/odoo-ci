@@ -91,7 +91,8 @@ class Tracer:
     TOOL = 4  # 0-2 and 5 are named by sys.monitoring (debugger, coverage, profiler, optimizer)
 
     def __init__(self, roots: list[str]):
-        self.roots = {os.path.abspath(r).rstrip(os.sep) + os.sep: os.path.dirname(os.path.abspath(r).rstrip(os.sep))
+        # Odoo resolves its addons paths (realpath): a root behind a symlink must match the real files
+        self.roots = {os.path.realpath(r).rstrip(os.sep) + os.sep: os.path.dirname(os.path.realpath(r).rstrip(os.sep))
                       for r in roots}
         self.hits: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
@@ -171,6 +172,7 @@ def install_hooks(result_cls, emitter: Emitter, tracer: Tracer | None = None) ->
                          traceback=entry["traceback"], **parse_test_id(test_id))
             if tracer is not None:
                 emitter.emit(event="trace", test=test_id, functions=tracer.end())
+                tracer.begin()  # re-armed: what runs before the next test (setUpClass) counts for it
         CURRENT[0] = None
         return orig["stopTest"](self, test)
 
