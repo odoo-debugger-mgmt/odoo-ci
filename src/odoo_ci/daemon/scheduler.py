@@ -15,26 +15,32 @@ FINISHED = ("passed", "failed", "error")
 def label_against(store: Store, run_id: int, base_run_id: int, *, rerun_only: bool = False) -> None:
     """Label `run_id`'s unlabelled failures against the failures of `base_run_id` (a baseline or a
     basecheck): `baseline` when the base run has the same failure (same test, same fingerprint),
-    `changed` when the same test fails there with another error (its message is kept as
-    `base_message`), `new` otherwise. A key or a result without a fingerprint (stored before
-    fingerprints existed) matches on test identity alone. With `rerun_only` (a basecheck), results
-    it could not rerun (no module) stay unlabelled.
+    `changed` when the same test fails there with another error and that error is gone here (its
+    message is kept as `base_message`), `new` otherwise. Results that name no test (`stderr`,
+    errors logged outside a test, `install`) are never `changed`: their identity is shared by
+    unrelated errors. A key or a result without a fingerprint (stored before fingerprints existed)
+    matches on test identity alone. With `rerun_only` (a basecheck), results it could not rerun
+    (no module) stay unlabelled.
     """
     base_keys = store.failing_keys(base_run_id)
     base_messages = store.failing_messages(base_run_id)
-    labels, changed = {}, {}
+    labels, changed, kept = {}, {}, set()
+    pending = []
     for r in store.results(run_id, ["fail", "error"], label="unlabelled"):
         if rerun_only and r["module"] is None:
             continue
         identity = (r["test_id"], r["klass"], r["method"])
-        known = ((*identity, r["fingerprint"]) in base_keys or (*identity, None) in base_keys
-                 or (r["fingerprint"] is None and identity in base_messages))
-        if known:
+        if ((*identity, r["fingerprint"]) in base_keys or (*identity, None) in base_keys
+                or (r["fingerprint"] is None and identity in base_messages)):
             labels[r["id"]] = "baseline"
-        elif identity in base_messages:
-            labels[r["id"]], changed[r["id"]] = "changed", base_messages[identity]
+            kept.add(identity)
         else:
-            labels[r["id"]] = "new"
+            pending.append((r["id"], identity))
+    for result_id, identity in pending:
+        if identity[1] is not None and identity in base_messages and identity not in kept:
+            labels[result_id], changed[result_id] = "changed", base_messages[identity]
+        else:
+            labels[result_id] = "new"
     store.set_labels(labels, changed)
 
 

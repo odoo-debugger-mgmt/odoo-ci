@@ -3,6 +3,7 @@ import time
 import pytest
 
 from odoo_ci.daemon.scheduler import Scheduler
+from odoo_ci.fingerprint import result_fingerprint
 from odoo_ci.store import Store
 from tests.helpers import make_config
 
@@ -57,7 +58,7 @@ def log_error(store, run_id, message, fingerprint):
                               "fingerprint": fingerprint})
 
 
-def test_log_errors_match_the_baseline_with_the_same_fingerprint_and_another_error_is_changed(env):
+def test_log_errors_match_the_baseline_only_with_the_same_fingerprint(env):
     store, pid, scheduler, _ = env
     baseline = finished(store, pid, "baseline")
     log_error(store, baseline, "known", "f1")
@@ -68,7 +69,7 @@ def test_log_errors_match_the_baseline_with_the_same_fingerprint_and_another_err
     scheduler.after_run(run)
 
     assert {r["message"]: r["label"] for r in store.results(run, ["fail", "error"])} == \
-        {"known": "baseline", "other": "changed"}
+        {"known": "baseline", "other": "new"}
 
 
 def base_messages(store, run_id):
@@ -288,3 +289,57 @@ def test_a_finished_baseline_labels_runs_waiting_with_warnings_only(env):
     scheduler.after_run(baseline)
 
     assert warning_labels(store, waiting) == {"known": "baseline", "mine": "new"}
+
+
+def stray(store, run_id, message):
+    store.add_result(run_id, {"test_id": "stderr", "module": None, "klass": None, "method": None,
+                              "status": "error", "message": message, "traceback": message})
+
+
+def test_errors_that_name_no_test_are_never_changed(env):
+    # a stray traceback or an error logged outside any test shares its "identity" with every other one
+    store, pid, scheduler, _ = env
+    baseline = finished(store, pid, "baseline")
+    stray(store, baseline, "KeyError: 'x'")
+    store.add_result(baseline, {"test_id": "log:odoo.modules.loading", "module": None, "klass": None,
+                                "method": None, "status": "error", "message": "Module stock: 3 failures"})
+    run = finished(store, pid, "fast")
+    stray(store, run, "KeyError: 'x'")
+    stray(store, run, "ValueError: brand new")
+    store.add_result(run, {"test_id": "log:odoo.modules.loading", "module": None, "klass": None,
+                           "method": None, "status": "error", "message": "Module base: 1 errors"})
+
+    scheduler.after_run(run)
+
+    assert {r["message"]: (r["label"], r["base_message"]) for r in store.results(run, ["fail", "error"])} == {
+        "KeyError: 'x'": ("baseline", None), "ValueError: brand new": ("new", None),
+        "Module base: 1 errors": ("new", None)}
+
+
+def test_another_error_next_to_the_base_one_in_the_same_test_is_new(env):
+    store, pid, scheduler, _ = env
+    baseline = finished(store, pid, "baseline")
+    log_error(store, baseline, "known", result_fingerprint("log:odoo.addons.m.models", "known", None))
+    run = finished(store, pid, "fast")
+    for message in ("known", "other"):  # the base's error is still there: "other" comes on top of it
+        store.add_result(run, {"test_id": "log:odoo.addons.m.models", "module": "m", "klass": "C",
+                               "method": "test_a", "status": "error", "message": message})
+
+    scheduler.after_run(run)
+
+    assert {r["message"]: r["label"] for r in store.results(run, ["fail", "error"])} == \
+        {"known": "baseline", "other": "new"}
+
+
+def test_a_log_error_in_a_test_whose_base_error_is_gone_is_changed(env):
+    store, pid, scheduler, _ = env
+    baseline = finished(store, pid, "baseline")
+    log_error(store, baseline, "known", result_fingerprint("log:odoo.addons.m.models", "known", None))
+    run = finished(store, pid, "fast")
+    store.add_result(run, {"test_id": "log:odoo.addons.m.models", "module": "m", "klass": "C",
+                           "method": "test_a", "status": "error", "message": "other"})
+
+    scheduler.after_run(run)
+
+    assert [(r["label"], r["base_message"]) for r in store.results(run, ["fail", "error"])] == \
+        [("changed", "known")]
