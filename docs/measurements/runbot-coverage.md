@@ -48,6 +48,7 @@ Each finding says what it is based on:
 | 28 | No extra language and no multi-company setup: runbot passes no `--load-language` [L, S] | None either | |
 | 29 | Skipped tests do not change the colour | `skip` results are listed; the run passes | |
 | 30 | Builds the pushed commit: `git archive` + `git ls-files --with-tree` (`commit.py:69-136`) [S] | `uncommitted.py`: a run warning and `uncommitted_files` for untracked/ignored files in module folders, with what they break; `upstream` (unpushed commits) in the summary; `run --committed` tests the `HEAD` export; containers of a checkout come from tracked folders only (2026-10-21) | `export-ignore` files not warned about (backlog) |
+| 31 | Errors are keyed by (message fingerprint, canonical test tag) (`build_error.py:813-829`) [S] | Every failure has a fingerprint (`Store.add_result`, back-filled on start); `scheduler.label_against` labels a test failing on base with another error `changed` and keeps the base's message (`base_message`) (2026-10-22) | Cleaners keep record ids on purpose: a test whose message names a record id that differs between base and branch reads `changed` |
 
 ## Missing
 
@@ -98,7 +99,7 @@ Sorted by importance. "Green where red" means odoo-ci can pass a change psxrunbo
 - why: a test psxrunbot started excluding fails here (red where green; usually labelled `baseline`).
   A test it re-enabled is skipped here: green where red when the PR breaks it.
 
-### 5. Test failures are matched to the base branch on identity alone — medium · S (in backlog: "Baseline, different error")
+### 5. Test failures are matched to the base branch on identity alone — medium · S — **covered 2026-10-22 (Covered 31)**
 - runbot: keys errors by (message fingerprint, canonical test tag) (`build_error.py:825-828`). [S]
 - odoo-ci: `scheduler.label_against` labels a `fail`/`error` result `baseline` when the same test fails
   on base, whatever the message.
