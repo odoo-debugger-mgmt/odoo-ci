@@ -63,6 +63,8 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 - Do not edit Odoo or enterprise source to make a test pass. If a failure looks like a bug in
   standard Odoo, tell the user instead of working around it.
 - Do not start several runs at once; runs are queued one at a time.
+- Do not install or remove the pre-push hook (`odoo-ci hook install`) yourself: it changes how
+  the user's pushes behave. Suggest it to the user instead.
 - `--wait` exit codes: 0 passed, 1 failed, 2 error or cancelled, 3 still running at `--timeout`.
 
 ## Other commands

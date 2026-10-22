@@ -156,6 +156,21 @@ Checks: `config`, `postgres`, `<version> <source>` and `<version> venv` per conf
 (`<version> image packages` too when its venv runs), `chrome`, `data`, `daemon`, and with a repo
 `repo`, `base branch`, `submodules`, and `requirements` when the repo has a `requirements.txt`.
 
+## Pre-push hook (`odoo-ci hook run --json`)
+
+```json
+{"run_id": 12, "decision": "block", "reason": "run 12: 1 new"}
+```
+
+`decision`: `pass` | `warn` | `block` | `skip` (nothing pushed, e.g. a deletion). `run_id` is null
+when no run was queued. Exit code 1 for `block`, else 0. The pushed refs are read on stdin, as git
+gives them to a pre-push hook.
+
+## Projects (`GET /projects` on the daemon)
+
+`{"projects": [{"id": 1, "name": "psae-acme", "root": "/…/psae-acme", "version": "18.0",
+"last_used_at": 1790000000.0}]}`, most recently used first. The dashboard (`GET /`) reads it.
+
 ## Exit codes
 
 `0` ok / run passed · `1` run failed · `2` error, run error/cancelled/aborted, bad usage ·
