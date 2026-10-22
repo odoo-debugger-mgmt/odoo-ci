@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .manifest import ModuleInfo
 
-INDEX_VERSION = 4
+INDEX_VERSION = 5
 DEFAULT_TAGS = frozenset({"standard", "at_install"})
 DOTTED = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
 SKIP_DIRS = {"tests", "migrations", "upgrades", "static", "__pycache__"}
@@ -34,6 +34,7 @@ class TestClass:
     models: tuple[str, ...]
     forms: bool = False  # opens a form (`Form(`): what a view change can break
     calls: tuple[str, ...] = ()  # methods it calls on self/cls: a helper may open the form (form_helpers)
+    tests: int = 0  # test methods, inherited ones included: a first-run weight for sharding
 
 
 @dataclass(frozen=True)
@@ -232,8 +233,8 @@ def _test_classes(info: ModuleInfo, notes: list[str]) -> list[TestClass]:
             classes[node.name] = {
                 "bases": [_base_name(b) for b in node.bases],
                 "tags": _decorator_tags(node),
-                "has_tests": any(isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
-                                 and s.name.startswith("test") for s in node.body),
+                "names": {s.name for s in node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
+                          and s.name.startswith("test")},
                 "browser": any(call in segment for call in BROWSER_CALLS),
                 "forms": any(isinstance(c, ast.Call) and _base_name(c.func) == "Form" for c in ast.walk(node)),
                 "calls": {c.func.attr for c in ast.walk(node) if isinstance(c, ast.Call)
@@ -249,14 +250,15 @@ def _test_classes(info: ModuleInfo, notes: list[str]) -> list[TestClass]:
         if name in resolved:
             return resolved[name]
         data = classes[name]
-        inherited, has_tests, browser, models = None, data["has_tests"], data["browser"], set(data["models"])
+        inherited, names, browser, models = None, set(data["names"]), data["browser"], set(data["models"])
         forms, calls = data["forms"], set(data["calls"])
         for base in data["bases"]:
             if base in classes and base not in seen and base != name:
-                b_tags, b_tests, b_browser, b_models, b_forms, b_calls = resolve(base, seen | {name})
+                b_tags, b_names, b_browser, b_models, b_forms, b_calls = resolve(base, seen | {name})
                 if inherited is None:  # Odoo reads test_tags through the MRO: first base wins
                     inherited = b_tags
-                has_tests, browser, forms = has_tests or b_tests, browser or b_browser, forms or b_forms
+                names |= b_names
+                browser, forms = browser or b_browser, forms or b_forms
                 models |= b_models
                 calls |= b_calls
         tags = set(inherited if inherited is not None else DEFAULT_TAGS)
@@ -265,15 +267,15 @@ def _test_classes(info: ModuleInfo, notes: list[str]) -> list[TestClass]:
                 tags.discard(tag[1:])
             else:
                 tags.add(tag)
-        resolved[name] = (frozenset(tags), has_tests, browser, frozenset(models), forms, frozenset(calls))
+        resolved[name] = (frozenset(tags), frozenset(names), browser, frozenset(models), forms, frozenset(calls))
         return resolved[name]
 
     out = []
     for name in classes:
-        tags, has_tests, browser, models, forms, calls = resolve(name, frozenset())
-        if has_tests:
+        tags, names, browser, models, forms, calls = resolve(name, frozenset())
+        if names:
             out.append(TestClass(info.name, name, "post_install" in tags, "standard" in tags,
-                                 browser, tuple(sorted(models)), forms, tuple(sorted(calls))))
+                                 browser, tuple(sorted(models)), forms, tuple(sorted(calls)), len(names)))
     return out
 
 

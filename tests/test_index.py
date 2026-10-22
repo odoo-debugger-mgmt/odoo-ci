@@ -236,7 +236,7 @@ def test_test_classes_know_whether_they_open_a_form(tmp_path):
     tests = {t.klass: t for t in index_module(info).tests}
 
     assert tests["TestWithForm"].forms and not tests["TestPlain"].forms
-    assert index_cache_dir(tmp_path, "18.0", {"odoo": "a"}).name.endswith("-v4")
+    assert index_cache_dir(tmp_path, "18.0", {"odoo": "a"}).name.endswith("-v5")
 
 
 COMMON_HELPERS = '''
@@ -273,3 +273,32 @@ def test_form_helpers_and_the_methods_classes_call_are_indexed(tmp_path):
     assert entry.form_helpers == ("init_invoice",)
     assert set(tests["TestUsesHelper"].calls) >= {"init_invoice", "plain_helper"}
     assert not tests["TestUsesHelper"].forms
+
+
+COUNTS = '''
+from odoo.tests import TransactionCase
+
+
+class TestBase(TransactionCase):
+    def test_one(self):
+        pass
+
+    def test_two(self):
+        pass
+
+    def helper(self):
+        pass
+
+
+class TestChild(TestBase):
+    def test_three(self):
+        pass
+'''
+
+
+def test_test_classes_count_their_test_methods(tmp_path):
+    info = make_module(tmp_path, {"tests/__init__.py": "from . import test_counts\n", "tests/test_counts.py": COUNTS})
+    tests = {t.klass: t for t in index_module(info).tests}
+
+    assert (tests["TestBase"].tests, tests["TestChild"].tests) == (2, 3)
+    assert index_cache_dir(tmp_path, "18.0", {"odoo": "a"}).name.endswith("-v5")
