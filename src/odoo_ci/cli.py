@@ -20,6 +20,7 @@ from .errors import OdooCiError
 from .gitutil import repo_root
 from . import ui
 from .follow import Detached, follow
+from .hooks import install_hook, uninstall_hook
 
 HELP = {"help_option_names": ["-h", "--help"]}
 EXAMPLES: dict[str, list[tuple[str, str]]] = {
@@ -47,6 +48,8 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
     "daemon status": [("odoo-ci daemon status", "is it running?")],
     "config init": [("odoo-ci config init", "from ~/Dev/odools.toml, or from the Odoo folders it finds"),
                     ("odoo-ci config init --root ~/work", "look for odoo-<v>, enterprise-<v>, venv-<v> there")],
+    "hook install": [("odoo-ci hook install", "test each push of this repo (pre-push hook)")],
+    "hook uninstall": [("odoo-ci hook uninstall", "remove odoo-ci's pre-push hook")],
     "doctor": [("odoo-ci doctor", "check the setup; every problem comes with its fix"),
                ("odoo-ci doctor --repo ~/Dev/custom/psae-acme", "also check a client repo")],
 }
@@ -72,6 +75,9 @@ app.add_typer(config_app, name="config")
 baseline_app = typer.Typer(no_args_is_help=True, context_settings=HELP,
                            help="Full runs of the base branch; failures that also fail there are 'baseline'.")
 app.add_typer(baseline_app, name="baseline")
+hook_app = typer.Typer(no_args_is_help=True, context_settings=HELP,
+                       help="The git pre-push hook: test the commit you push.")
+app.add_typer(hook_app, name="hook")
 
 EXIT_BY_STATUS = {"passed": 0, "failed": 1}
 FINISHED = ("passed", "failed", "error")
@@ -437,6 +443,35 @@ def doctor_command(
     ok = all(c["status"] != "fail" for c in checks)
     _emit({"ok": ok, "checks": checks}, as_json, lambda d: ui.render_checks(_console(), d["checks"]))
     raise typer.Exit(0 if ok else 1)
+
+
+def _repo_root(repo: Path) -> Path:
+    try:
+        return repo_root(repo.resolve())
+    except OdooCiError as e:
+        _fail(str(e), hint=e.hint)
+
+
+@hook_app.command("install", epilog=_examples("hook install"))
+def hook_install(
+    repo: Path = typer.Option(Path("."), "--repo", help="Any path inside the client repo."),
+    force: bool = typer.Option(False, "--force", help="Replace another pre-push hook (a copy is kept)."),
+):
+    """Install the pre-push hook: each push runs the tests of the pushed commit. Whether `new`
+    failures block the push or only warn: `hook = "block"` or `"warn"` (default) in the repo's
+    .odoo-ci.toml or in config.toml's [general]."""
+    try:
+        path = install_hook(_repo_root(repo), force=force)
+    except OdooCiError as e:
+        _fail(str(e), hint=e.hint)
+    typer.echo(f"installed {path} {ui.DOT} skip it once: git push --no-verify")
+
+
+@hook_app.command("uninstall", epilog=_examples("hook uninstall"))
+def hook_uninstall(repo: Path = typer.Option(Path("."), "--repo", help="Any path inside the client repo.")):
+    """Remove odoo-ci's pre-push hook (another hook is left alone)."""
+    removed = uninstall_hook(_repo_root(repo))
+    typer.echo("removed the pre-push hook" if removed else "no odoo-ci pre-push hook here")
 
 
 @config_app.command("init", epilog=_examples("config init"))

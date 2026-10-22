@@ -527,3 +527,18 @@ def test_failure_in_a_red_run_does_not_say_runbot_would_show_the_traceback_as_ye
 
     assert result.exit_code == 0, result.output
     assert "shows only as yellow" not in result.output
+
+
+def test_hook_install_and_uninstall(tmp_path):
+    repo = make_repo(tmp_path / "psae-x", {"README.md": "x\n"}, branch="18.0-x")
+
+    installed = runner.invoke(cli.app, ["hook", "install", "--repo", str(repo)])
+    assert installed.exit_code == 0, installed.output
+    assert "pre-push" in installed.stdout and (repo / ".git/hooks/pre-push").exists()
+
+    (repo / ".git/hooks/pre-push").write_text("#!/bin/sh\necho mine\n")
+    refused = runner.invoke(cli.app, ["hook", "install", "--repo", str(repo)])
+    assert refused.exit_code == 2 and "--force" in refused.output
+
+    assert runner.invoke(cli.app, ["hook", "uninstall", "--repo", str(repo)]).exit_code == 0
+    assert (repo / ".git/hooks/pre-push").exists()  # not ours: kept
