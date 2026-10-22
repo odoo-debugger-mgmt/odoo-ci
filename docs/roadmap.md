@@ -16,7 +16,7 @@ those break the tool's promise. Then full-run fidelity, then speed, then the pla
 | 1 ✓ | Wed 10-21 | Untracked/ignored files in module folders, unpushed commits (done: `uncommitted.py`, `--committed`) | S | gap 1; backlog "Runbot parity" | — |
 | 2 ✓ | Wed 10-21 | Refresh the excluded-tests list + venv minors (done: 16.0–19.0 from builds of 2026-10-21; found psxrunbot's new build layout — install_all, a separate JS-suite build, pre-commit: `docs/measurements/runbot-builds-2026-10-21.md`) | S | gap 4; backlog "From the runbot source"; handoff 2026-10-21 | — |
 | 3 ✓ | Thu 10-22 | "Baseline, different error": match failures on message fingerprint too (done: label `changed`, `base_message`; replay on the user's store: 38 of 91 `baseline` test failures become `changed`) | S | gap 5; backlog "Labels and baselines" | — |
-| 4 | Tue 10-27 | Check template builds for stray tracebacks/warnings; document "no network on runbot" | S | gap 9; backlog "Errors and warnings" | — |
+| 4 ✓ | Tue 10-27 | Check template builds for stray tracebacks/warnings; document "no network on runbot" (done 10-22: `install_warnings`, guide) | S | gap 9; backlog "Errors and warnings" | — |
 | **M2** | | **Full-run fidelity** | | | |
 | 5–6 | Wed 10-28 → Thu 10-29 | `--full` builds its post_install DB from a template of the head tree (fresh install, as runbot) | M | gap 3; backlog "Runbot parity" | accept the extra template build time per `--full` |
 | 7 | Fri 10-30 | Parity check: one `--full` run vs one real psxrunbot build of the same commit | S | spec "Assumptions" | a branch with a recent psxrunbot build |

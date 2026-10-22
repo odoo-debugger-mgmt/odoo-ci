@@ -49,6 +49,7 @@ Each finding says what it is based on:
 | 29 | Skipped tests do not change the colour | `skip` results are listed; the run passes | |
 | 30 | Builds the pushed commit: `git archive` + `git ls-files --with-tree` (`commit.py:69-136`) [S] | `uncommitted.py`: a run warning and `uncommitted_files` for untracked/ignored files in module folders, with what they break; `upstream` (unpushed commits) in the summary; `run --committed` tests the `HEAD` export; containers of a checkout come from tracked folders only (2026-10-21) | `export-ignore` files not warned about (backlog) |
 | 31 | Errors are keyed by (message fingerprint, canonical test tag) (`build_error.py:813-829`) [S] | Every failure has a fingerprint (`Store.add_result`, back-filled on start); `scheduler.label_against` labels a test failing on base with another error `changed` and keeps the base's message (`base_message`) (2026-10-22) | Cleaners keep record ids on purpose: a test whose message names a record id that differs between base and branch reads `changed` |
+| 32 | An install step's printed tracebacks fail it and its WARNINGs turn it yellow (`build_config.py:1412-1447`) [S] | `templates.install_warnings`: run warnings for the template build's ERROR records, printed tracebacks and WARNING lines (one summary line) (2026-10-22) | Reported only by the run that builds the template |
 
 ## Missing
 
@@ -127,7 +128,7 @@ Sorted by importance. "Green where red" means odoo-ci can pass a change psxrunbo
   converted and their rtlcss WARNINGs (yellow on runbot) never appear. Tests that force PDF rendering
   depend on wkhtmltopdf. Rare.
 
-### 9. Template builds are not checked for stray tracebacks or warnings — low · S (in backlog)
+### 9. Template builds are not checked for stray tracebacks or warnings — low · S — **covered 2026-10-22 (Covered 32)**
 - runbot: an install step's tracebacks and WARNINGs colour the build (`build_config.py:1412-1447`).
 - odoo-ci: `templates.install_warnings` turns ERROR records into run warnings; printed tracebacks and
   WARNINGs of the template build are ignored.
