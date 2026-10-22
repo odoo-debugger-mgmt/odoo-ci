@@ -87,7 +87,7 @@ class Config:
     background_baselines: bool = True  # queue full runs of the base branch in the background
     hook: str = "warn"  # pre-push hook: "block" refuses a push with failures of yours, "warn" only says so
     hook_timeout: int = 1800  # seconds the pre-push hook waits for its run; then the push goes
-    trace: bool = False  # baselines record which client functions each test reaches (impact map)
+    trace: bool = True  # baselines record which client functions each test reaches (impact map; row 15: no cost)
 
 
 def _default_workers() -> int:
@@ -146,7 +146,7 @@ def _config_from(raw: dict, path: Path) -> Config:
         background_baselines=bool(general.get("background_baselines", True)),
         hook=_hook_mode(general.get("hook", "warn"), path),
         hook_timeout=int(general.get("hook_timeout", 1800)),
-        trace=bool(general.get("trace", False)),
+        trace=bool(general.get("trace", True)),
     )
 
 

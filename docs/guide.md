@@ -100,10 +100,10 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
   changed (a view change alone does not select the other classes using the model), the standard
   checks of every view and every model, `base:TestReports` when a report action or a report template
   changes, browser tests after an asset change. It also lists what selected nothing because only your own code uses it.
-  With `trace = true` in `[general]`, baselines also record which of your functions each test
-  reached; a fast run then adds the classes whose tests ran a method you changed ("classes that ran
-  a changed method"), on top of the rules above. Off by default (see
-  `docs/measurements/tracing-overhead.md` for its cost).
+  Baselines also record which of your functions each test reached (`trace = true` in `[general]`, the
+  default; it costs nothing measurable: `docs/measurements/tracing-overhead.md`). A fast run then adds
+  the classes whose tests ran a method you changed ("classes that ran a changed method"), on top of
+  the rules above.
   `--all` shows every class with its reasons.
 - **A run in `error`** did not get to run tests: usually a module failed to install. The summary
   shows the `install` result; `odoo-ci failure <id>` has the traceback.
