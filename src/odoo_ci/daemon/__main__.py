@@ -9,7 +9,7 @@ import uvicorn
 
 from ..config import load_config
 from ..pgdb import PgAdmin
-from ..runner import Runner
+from ..runner import Runner, code_key
 from ..sources import SourceManager
 from ..store import Store
 from ..templates import TemplateManager
@@ -27,6 +27,7 @@ def main() -> None:
     logging.getLogger("odoo_ci").info("startup cleanup: %s", startup_cleanup(store, pg))
     sources = SourceManager(cfg)
     runner = Runner(cfg, store, sources, TemplateManager(cfg, store, pg, sources), pg)
+    code_key()  # the code this daemon runs, hashed now: a reinstall while it runs must not relabel its results
     scheduler = Scheduler(cfg, store, sources)
     executor = Executor(store, runner, on_finished=scheduler.after_run)
     scheduler.wake = executor.wake

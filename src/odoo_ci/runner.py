@@ -473,10 +473,7 @@ class Runner:
     def _reuse(self, run_id: int, source: dict) -> str:
         """Same inputs as `source`: its results, unlabelled (the scheduler labels them as usual)."""
         self.store.copy_results(source["id"], run_id)
-        fields = {"reused_from": source["id"], "workers": source["workers"]}
-        if self.store.get_run(run_id)["selection"] is None and source.get("selection"):
-            fields["selection"] = source["selection"]
-        self.store.update_run(run_id, **fields)
+        self.store.update_run(run_id, reused_from=source["id"], workers=source["workers"])
         self.store.add_warning(run_id, f"results reused from run {source['id']} (same tree, sources, base commit "
                                        "and tests; odoo-ci run --no-reuse to run again)")
         return source["status"]
