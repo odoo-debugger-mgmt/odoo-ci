@@ -46,7 +46,7 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 - Read the run's `warnings`: uninitialized submodules, errors logged by the base install,
   nothing to run.
 - Labels: `new` = yours to fix. `baseline` = the same test fails on the base branch with the
-  same error and Odoo sources: not caused by this change; report it, do not fix it here.
+  same error: not caused by this change; report it, do not fix it here.
   `flaky` = a tour or JS suite that failed, then passed on a retry: not caused by this change;
   report it, do not fix it.
   `changed` = the same test fails on the base branch with another error (`base_message`): this
