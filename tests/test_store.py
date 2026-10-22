@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from odoo_ci.fingerprint import fingerprint
+from odoo_ci.fingerprint import fingerprint, result_fingerprint
 from odoo_ci.store import Store
 
 
@@ -192,6 +192,7 @@ def test_old_databases_gain_the_fingerprint_column(tmp_path):
 
     assert store.results(run_id)[0]["fingerprint"] == "f1"
     assert store.failing_keys(run_id) == {("log:x", None, None, "f1")}
+    assert store.results(run_id)[0]["base_message"] is None  # and the base_message column
 
 
 def test_interactive_runs_are_taken_before_background_baselines(store, tmp_path):
@@ -225,8 +226,9 @@ def test_labels_are_stored_counted_and_filterable(store, tmp_path):
     store.add_result(run_id, {"test_id": "ok", "status": "pass"})
     store.update_run(run_id, status="failed", base_sha="aaa", snapshot={"odoo": "1"})
 
-    assert store.failing_keys(run_id) == {("odoo.addons.m.tests.t.C.test_a", "C", "test_a", None),
-                                          ("odoo.addons.m.tests.t.C.test_b", "C", "test_b", None)}
+    fp = result_fingerprint("x", "boom", "TB")  # a test failure's fingerprint does not depend on its id
+    assert store.failing_keys(run_id) == {("odoo.addons.m.tests.t.C.test_a", "C", "test_a", fp),
+                                          ("odoo.addons.m.tests.t.C.test_b", "C", "test_b", fp)}
     assert store.get_run(run_id)["labels"] == {"unlabelled": 2}
     assert store.runs_awaiting_labels(pid, {"odoo": "1"}, "aaa") == [run_id]
 
@@ -296,13 +298,15 @@ def test_stored_fingerprints_follow_the_current_cleaners(tmp_path):
                                                traceback=None, fingerprint="stale1"))
     stray = store.add_result(run_id, fail_result("stderr", message="RuntimeError: boom (printed 2 times)",
                                                  traceback=tb, fingerprint="stale2"))
-    test = store.add_result(run_id, fail_result())  # a test failure has no fingerprint
+    test = store.add_result(run_id, fail_result(fingerprint="stale3"))
+    passed = store.add_result(run_id, fail_result(status="pass", message=None, traceback=None))
 
     Store(path)  # what the daemon does when it starts
 
     assert store.result(log)["fingerprint"] == fingerprint("GET /my/orders/5 failed")
     assert store.result(stray)["fingerprint"] == fingerprint("RuntimeError: boom", tb)
-    assert store.result(test)["fingerprint"] is None
+    assert store.result(test)["fingerprint"] == fingerprint("boom", "TB")
+    assert store.result(passed)["fingerprint"] is None
 
 
 def test_a_baseline_recorded_before_an_upgrade_of_the_detector_is_not_reused(tmp_path):
@@ -340,7 +344,8 @@ def test_warnings_are_counted_apart_from_failures(store, tmp_path):
     run = store.get_run(run_id)
     assert run["counts"] == {"fail": 1, "warn": 1}
     assert run["labels"] == {"unlabelled": 1} and run["log_warnings"] == {"unlabelled": 1}
-    assert store.failing_keys(run_id) == {("odoo.addons.m.tests.t.C.test_b", "C", "test_b", None)}
+    assert store.failing_keys(run_id) == {("odoo.addons.m.tests.t.C.test_b", "C", "test_b",
+                                           result_fingerprint("odoo.addons.m.tests.t.C.test_b", "boom", "TB"))}
     assert store.warning_keys(run_id) == {("log:odoo.fields", "f1")}
     [listed] = store.results(run_id, ["warn"])
     assert (listed["occurrences"], listed["level"]) == (230, "WARNING")
@@ -408,3 +413,44 @@ def test_old_databases_gain_the_uncommitted_and_upstream_columns(tmp_path):
     run_id = store.create_run(pid, "fast", {})
     store.update_run(run_id, upstream={"ref": None, "ahead": None, "behind": None})
     assert store.get_run(run_id)["upstream"] == {"ref": None, "ahead": None, "behind": None}
+
+
+def test_failures_are_stored_with_a_fingerprint(store, tmp_path):
+    _, run_id = new_run(store, tmp_path / "repo")
+    tb = "Traceback (most recent call last):\nAssertionError: 1 != 2"
+    rid = store.add_result(run_id, fail_result(message="AssertionError: 1 != 2", traceback=tb))
+    legacy = store.add_result(run_id, fail_result(fingerprint=None))  # stored before test fingerprints
+    passed = store.add_result(run_id, fail_result(status="pass", message=None, traceback=None))
+
+    assert store.result(rid)["fingerprint"] == result_fingerprint("odoo.addons.m.tests.t.C.test_b",
+                                                                  "AssertionError: 1 != 2", tb)
+    assert store.result(legacy)["fingerprint"] is None
+    assert store.result(passed)["fingerprint"] is None
+
+
+def test_reopening_fills_in_fingerprints_of_old_failures(tmp_path):
+    path = tmp_path / "s.sqlite"
+    store = Store(path)
+    _, run_id = new_run(store, tmp_path / "repo")
+    old = store.add_result(run_id, fail_result(fingerprint=None))
+    store.set_labels({old: "baseline"})
+
+    row = Store(path).result(old)
+
+    assert row["fingerprint"] == result_fingerprint(row["test_id"], "boom", "TB")
+    assert row["label"] == "baseline"
+
+
+def test_base_messages_and_changed_labels_are_stored(store, tmp_path):
+    _, run_id = new_run(store, tmp_path / "repo")
+    first = store.add_result(run_id, fail_result(message="first"))
+    store.add_result(run_id, fail_result(message="second"))
+    store.add_result(run_id, fail_result("ok", status="pass"))
+
+    assert store.failing_messages(run_id) == {("odoo.addons.m.tests.t.C.test_b", "C", "test_b"): "first"}
+
+    store.set_labels({first: "changed"}, {first: "NameError: x"})
+
+    listed = store.results(run_id, ["fail"])
+    assert [(r["label"], r["base_message"]) for r in listed] == [("changed", "NameError: x"), (None, None)]
+    assert store.result(first)["base_message"] == "NameError: x"

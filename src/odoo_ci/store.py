@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS results (
     logfile TEXT,
     fingerprint TEXT,
     level TEXT,
-    occurrences INTEGER
+    occurrences INTEGER,
+    base_message TEXT
 );
 CREATE INDEX IF NOT EXISTS results_by_run ON results(run_id, status);
 CREATE INDEX IF NOT EXISTS results_by_module ON results(module, run_id);
@@ -78,7 +79,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TEXT"),
               ("results", "level", "TEXT"), ("runs", "results_version", "INTEGER"),
               ("results", "occurrences", "INTEGER"), ("runs", "uncommitted_json", "TEXT"),
-              ("runs", "upstream_json", "TEXT")]
+              ("runs", "upstream_json", "TEXT"), ("results", "base_message", "TEXT")]
 # What a run reports. Bump it when runs start reporting errors older runs did not (2: tracebacks
 # logged at INFO; 3: WARNING records): a baseline recorded with another version is not reused
 # for labels.
@@ -96,9 +97,9 @@ RUN_FIELDS = {"status", "phase", "head_sha", "base_sha", "dirty", "snapshot", "t
               "uncommitted_files", "upstream"}
 RESULT_COLUMNS = ("test_id", "module", "klass", "method", "status", "duration", "message",
                   "traceback", "log_tail", "label", "worker", "logfile", "fingerprint", "level",
-                  "occurrences")
+                  "occurrences", "base_message")
 LIST_COLUMNS = ("id, run_id, test_id, module, klass, method, status, duration, message, label, worker, "
-                "fingerprint, level, occurrences")
+                "fingerprint, level, occurrences, base_message")
 RUN_SELECT = ("SELECT r.*, p.root AS project_root, p.name AS project_name, p.version AS version "
               "FROM runs r JOIN projects p ON p.id = r.project_id")
 _IN = lambda values: ", ".join(f"'{v}'" for v in values)  # noqa: E731 - constants only, never user input
@@ -249,11 +250,20 @@ class Store:
         return self._with_counts(rows[0]) if rows else None
 
     def failing_keys(self, run_id: int) -> set[tuple[str, str | None, str | None, str | None]]:
-        """(test_id, klass, method, fingerprint) of every failing result; fingerprint is only set
-        for log errors and stray tracebacks."""
+        """(test_id, klass, method, fingerprint) of every failing result; the fingerprint is NULL
+        only for rows stored with an explicit None (data from before fingerprints)."""
         rows = self._query("SELECT test_id, klass, method, fingerprint FROM results "
                            "WHERE run_id = ? AND status IN ('fail', 'error')", (run_id,))
         return {(r["test_id"], r["klass"], r["method"], r["fingerprint"]) for r in rows}
+
+    def failing_messages(self, run_id: int) -> dict[tuple[str, str | None, str | None], str | None]:
+        """(test_id, klass, method) -> the message of its first failing result."""
+        rows = self._query("SELECT test_id, klass, method, message FROM results "
+                           "WHERE run_id = ? AND status IN ('fail', 'error') ORDER BY id", (run_id,))
+        messages: dict[tuple, str | None] = {}
+        for r in rows:
+            messages.setdefault((r["test_id"], r["klass"], r["method"]), r["message"])
+        return messages
 
     def warning_keys(self, run_id: int) -> set[tuple[str, str]]:
         """(test_id, fingerprint) of every warning: the same warning wherever it was logged."""
@@ -263,21 +273,24 @@ class Store:
 
     def refresh_fingerprints(self) -> int:
         """Recompute stored fingerprints with the current cleaners, so that a cleaner change does
-        not label known errors `new`. Rows without one (test failures, rows stored before
-        fingerprints existed) stay NULL. Returns how many changed."""
+        not label known errors `new`, and give one to failures stored without it (test failures
+        stored before they had one). Passed and skipped results stay NULL. Returns how many changed."""
         with self._lock:
             rows = self._db.execute("SELECT id, test_id, message, traceback, fingerprint FROM results "
-                                    "WHERE fingerprint IS NOT NULL").fetchall()
+                                    "WHERE fingerprint IS NOT NULL OR status IN ('fail', 'error')").fetchall()
             changed = [(fp, r["id"]) for r in rows
                        if (fp := result_fingerprint(r["test_id"], r["message"], r["traceback"]))
                        != r["fingerprint"]]
             self._db.executemany("UPDATE results SET fingerprint = ? WHERE id = ?", changed)
         return len(changed)
 
-    def set_labels(self, labels: dict[int, str]) -> None:
+    def set_labels(self, labels: dict[int, str], base_messages: dict[int, str | None] | None = None) -> None:
+        """Set `label`, and `base_message` (the base branch's error) for the ids in `base_messages`."""
         with self._lock:
             self._db.executemany("UPDATE results SET label = ? WHERE id = ?",
                                  [(label, result_id) for result_id, label in labels.items()])
+            self._db.executemany("UPDATE results SET base_message = ? WHERE id = ?",
+                                 [(message, result_id) for result_id, message in (base_messages or {}).items()])
 
     def runs_awaiting_labels(self, project_id: int, snapshot: dict, base_sha: str) -> list[int]:
         """Finished non-baseline runs on this key that still have unlabelled failures or warnings."""
@@ -291,6 +304,11 @@ class Store:
 
     # results
     def add_result(self, run_id: int, result: dict) -> int:
+        """A failure without a `fingerprint` key gets one, so the base branch's run can tell the same
+        error from another one in the same test."""
+        if result["status"] in ("fail", "error") and "fingerprint" not in result:
+            result = {**result, "fingerprint": result_fingerprint(result["test_id"], result.get("message"),
+                                                                  result.get("traceback"))}
         columns = [c for c in RESULT_COLUMNS if c in result]
         placeholders = ", ".join("?" for _ in columns)
         return self._exec(f"INSERT INTO results (run_id, {', '.join(columns)}) VALUES (?, {placeholders})",
