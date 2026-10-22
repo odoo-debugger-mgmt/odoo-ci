@@ -308,3 +308,12 @@ def test_test_classes_count_their_test_methods(tmp_path):
 
     assert (tests["TestBase"].tests, tests["TestChild"].tests) == (2, 3)
     assert index_cache_dir(tmp_path, "18.0", {"odoo": "a"}).name.endswith("-v5")
+
+
+def test_fields_declared_with_imported_field_classes_are_indexed():
+    import ast as _ast
+    from odoo_ci.index import class_members
+
+    node = _ast.parse("class P(models.Model):\n    _inherit = 'res.partner'\n    x_code = Char()\n"
+                      "    x_ref = Many2one('res.users')\n    helper = make_helper()\n").body[0]
+    assert class_members(node) == (["x_code", "x_ref"], [])

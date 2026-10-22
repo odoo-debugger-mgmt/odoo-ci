@@ -442,3 +442,13 @@ def test_a_changed_class_header_still_touches(tmp_path):
     edit(repo, "psae_x/models/sale.py", "class SaleOrder(models.Model):", "class SaleOrder(models.AbstractModel):")
     changes = classify(repo, base)
     assert changes.touched == {"sale.order": ["psae_x/models/sale.py: class SaleOrder"]}
+
+
+def test_a_field_declared_with_an_imported_class_is_classified_as_a_field(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "from odoo import api, fields, models\n",
+         "from odoo import api, fields, models\nfrom odoo.fields import Char\n")
+    base = commit_all(repo, "import Char")
+    edit(repo, "psae_x/models/sale.py", "    note_x = fields.Char()\n", "    note_x = fields.Char()\n    note_y = Char()\n")
+    changes = classify(repo, base)
+    assert changes.touched == {} and changes.additive == {"sale.order": ["psae_x/models/sale.py: own field note_y in SaleOrder"]}

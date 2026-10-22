@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from .gitutil import git
-from .index import Members, inherit_names, model_names
+from .index import Members, field_call, inherit_names, model_names
 from .manifest import ModuleInfo
 from .testspec import changed_modules, module_for_path
 
@@ -185,10 +185,7 @@ def _target(stmt: ast.stmt) -> str | None:
 
 
 def _field_call(value) -> ast.Call | None:
-    if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
-            and isinstance(value.func.value, ast.Name) and value.func.value.id == "fields"):
-        return value
-    return None
+    return field_call(value)
 
 
 def _kw(call: ast.Call, name: str) -> ast.expr | None:

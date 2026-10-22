@@ -94,6 +94,24 @@ def inherit_names(node: ast.ClassDef) -> list[str]:
     return []
 
 
+FIELD_CLASSES = frozenset({
+    "Boolean", "Integer", "Float", "Monetary", "Char", "Text", "Html", "Date", "Datetime", "Binary", "Image",
+    "Selection", "Reference", "Many2one", "Many2oneReference", "One2many", "Many2many", "Json", "Properties",
+    "PropertiesDefinition", "Id"})
+
+
+def field_call(value) -> ast.Call | None:
+    """`fields.Char(...)`, or `Char(...)` imported from odoo.fields: a field declaration."""
+    if not isinstance(value, ast.Call):
+        return None
+    func = value.func
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "fields":
+        return value
+    if isinstance(func, ast.Name) and func.id in FIELD_CLASSES:
+        return value
+    return None
+
+
 def class_members(node: ast.ClassDef) -> tuple[list[str], list[str]]:
     """Field names (`x = fields.X(...)`) and method names a class body declares."""
     field_names, methods = [], []
@@ -104,9 +122,7 @@ def class_members(node: ast.ClassDef) -> tuple[list[str], list[str]]:
             target = stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 else (
                 stmt.target if isinstance(stmt, ast.AnnAssign) else None)
             value = stmt.value
-            if (isinstance(target, ast.Name) and isinstance(value, ast.Call)
-                    and isinstance(value.func, ast.Attribute)
-                    and isinstance(value.func.value, ast.Name) and value.func.value.id == "fields"):
+            if isinstance(target, ast.Name) and field_call(value) is not None:
                 field_names.append(target.id)
     return field_names, methods
 
