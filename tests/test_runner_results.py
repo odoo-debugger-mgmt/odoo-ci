@@ -223,3 +223,12 @@ def test_a_retry_that_logs_an_error_is_not_a_pass():
               {"event": "log_error", "logger": "odoo.addons.web", "level": "ERROR", "message": "boom", "test": test}]
 
     assert retry_statuses(events) == {"web:TestTours.test_a": "error", "web:TestTours.test_b": "pass"}
+
+
+def test_an_install_failure_shows_the_last_error_not_an_info_traceback():
+    from odoo_ci.runner import install_traceback
+
+    errors = [{"level": "ERROR", "traceback": "TB error"}, {"level": "INFO", "traceback": "TB info"}]
+    assert install_traceback(errors) == "TB error"
+    assert install_traceback(errors[1:]) == "TB info"  # better than nothing
+    assert install_traceback([]) is None

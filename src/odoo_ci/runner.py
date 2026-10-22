@@ -252,6 +252,13 @@ def stray_results(blocks: list[str], worker: int | None, logfile: Path) -> list[
     return list(found.values())
 
 
+def install_traceback(errors: list[dict]) -> str | None:
+    """The traceback of an `install` result: the last ERROR/CRITICAL record's, else the last one
+    (a traceback logged at INFO, e.g. mail's "Failed to render template", rarely says why)."""
+    serious = [e for e in errors if e.get("level") in ("ERROR", "CRITICAL")]
+    return (serious or errors)[-1]["traceback"] if errors else None
+
+
 def without_known(results: list[dict], known: list[dict]) -> list[dict]:
     """`results` but those `known` already has (same test id and fingerprint): the at_install part of
     a `--full` run installs the same tree as its head template and logs the same install errors."""
@@ -485,7 +492,7 @@ class Runner:
         self.store.add_result(run_id, {
             "test_id": "install", "module": None, "klass": None, "method": None, "status": "error",
             "duration": None, "message": f"installing {', '.join(roots)} failed ({reason})",
-            "traceback": errors[-1]["traceback"] if errors else None,
+            "traceback": install_traceback(errors),
             "log_tail": tail_lines(log, 60), "worker": None, "logfile": str(log)})
         self.store.update_run(run_id, error="module install/update failed; see the 'install' result")
         return "error"
@@ -609,7 +616,7 @@ class Runner:
                 "test_id": "install", "module": None, "klass": None, "method": None, "status": "error",
                 "duration": None,
                 "message": f"installing/updating {modules} failed (exit {result.returncode})",
-                "traceback": errors[-1]["traceback"] if errors else None,
+                "traceback": install_traceback(errors),
                 "log_tail": tail_lines(log, 60), "worker": None, "logfile": str(log)})
             self.store.update_run(run_id, error="module install/update failed; see the 'install' result")
             return False
@@ -764,6 +771,6 @@ class Runner:
             self.store.add_result(run_id, {
                 "test_id": "install", "module": None, "klass": None, "method": None, "status": "error",
                 "duration": None, "message": message,
-                "traceback": errors[-1]["traceback"] if errors else None,
+                "traceback": install_traceback(errors),
                 "log_tail": tail_lines(log, 60), "worker": worker, "logfile": str(log)})
             problems.append(problem)
