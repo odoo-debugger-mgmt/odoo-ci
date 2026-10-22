@@ -52,6 +52,7 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
                     ("odoo-ci config init --root ~/work", "look for odoo-<v>, enterprise-<v>, venv-<v> there")],
     "hook install": [("odoo-ci hook install", "test each push of this repo (pre-push hook)")],
     "hook uninstall": [("odoo-ci hook uninstall", "remove odoo-ci's pre-push hook")],
+    "hook run": [("odoo-ci hook run < refs", "what the hook runs; reads git's pushed refs on stdin")],
     "doctor": [("odoo-ci doctor", "check the setup; every problem comes with its fix"),
                ("odoo-ci doctor --repo ~/Dev/custom/psae-acme", "also check a client repo")],
 }
@@ -469,7 +470,7 @@ def hook_install(
     typer.echo(f"installed {path} {ui.DOT} skip it once: git push --no-verify")
 
 
-@hook_app.command("run")
+@hook_app.command("run", epilog=_examples("hook run"))
 def hook_run(
     repo: Path = typer.Option(Path("."), "--repo", help="Any path inside the client repo."),
     as_json: bool = _json_option(),
