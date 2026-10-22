@@ -577,3 +577,16 @@ def test_copied_results_keep_the_flaky_label(store, tmp_path):
     store.copy_results(source, target)
 
     assert [r["label"] for r in store.results(target)] == ["flaky", None]  # flaky came from its own retry
+
+
+def test_traces_fill_the_impact_map(store, tmp_path):
+    _, run_id = new_run(store, tmp_path / "repo", "baseline")
+    store.add_trace(run_id, "odoo.addons.sale.tests.t.TestA.test_x", [["psae_x/models/sale.py", "SaleOrder.write"],
+                                                                     ["psae_x/models/sale.py", "helper"]])
+    store.add_trace(run_id, "odoo.addons.sale.tests.t.TestB.test_y", [["psae_x/models/sale.py", "helper"]])
+    store.add_trace(run_id, "odoo.addons.sale.tests.t.TestB.test_z", [])
+
+    assert store.impact_tests(run_id, [("psae_x/models/sale.py", "helper"), ("psae_x/models/sale.py", "nope")]) == {
+        ("psae_x/models/sale.py", "helper"): {"odoo.addons.sale.tests.t.TestA.test_x",
+                                             "odoo.addons.sale.tests.t.TestB.test_y"}}
+    assert store.has_impact(run_id) and not store.has_impact(run_id + 1)

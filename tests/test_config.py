@@ -203,3 +203,11 @@ def config_hook(tmp_path, general: str) -> tuple[str, int]:
     path.write_text(f"[general]\n{general}\n" + MINIMAL)
     cfg = load_config(path)
     return cfg.hook, cfg.hook_timeout
+
+
+def test_tracing_baselines_is_a_setting(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(MINIMAL)
+    assert load_config(path).trace is False
+    path.write_text("[general]\ntrace = true\n" + MINIMAL)
+    assert load_config(path).trace is True

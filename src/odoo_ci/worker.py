@@ -41,7 +41,7 @@ def _kill(proc: subprocess.Popen) -> None:
 
 def run_odoo(env: OdooEnv, args: list[str], events: Path, *, on_event: Callable[[dict], None],
              cancel: threading.Event, timeout: float, stdout: Path,
-             bootstrap: Path = BOOTSTRAP) -> WorkerResult:
+             bootstrap: Path = BOOTSTRAP, extra_env: dict[str, str] | None = None) -> WorkerResult:
     cmd = [str(env.python), str(bootstrap), "--odoo-src", str(env.odoo_src),
            "--events", str(events), "--", *args]
     events.parent.mkdir(parents=True, exist_ok=True)
@@ -49,7 +49,8 @@ def run_odoo(env: OdooEnv, args: list[str], events: Path, *, on_event: Callable[
     with stdout.open("wb") as out:
         proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 cwd=env.odoo_src, start_new_session=True,
-                                env={**os.environ, "ODOO_RUNBOT": "1"})  # set in every runbot container
+                                env={**os.environ, "ODOO_RUNBOT": "1",  # set in every runbot container
+                                     **(extra_env or {})})
     started: dict[str, None] = {}
     result = WorkerResult(returncode=None)
     deadline = time.monotonic() + timeout

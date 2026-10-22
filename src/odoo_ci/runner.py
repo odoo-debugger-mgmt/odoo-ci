@@ -5,6 +5,7 @@ import functools
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import threading
@@ -460,7 +461,9 @@ class Runner:
                               lambda modules: self._test_index(modules, index, project, snapshot, tree))
         return self._run_tests(run_id, env, prepared, shards, rdir, cancel, dbs,
                                exclude=exclude, at_install=at_install, found=found, known=known,
-                               test_index=lambda modules: self._test_index(modules, index, project, snapshot, tree))
+                               test_index=lambda modules: self._test_index(modules, index, project, snapshot, tree),
+                               trace_roots=[str(index[m].path) for m in roots if m in index]
+                               if mode == "baseline" and self.cfg.trace else None)
 
     @staticmethod
     def _packages(python: Path) -> dict[str, str] | None:
@@ -625,7 +628,8 @@ class Runner:
     def _run_tests(self, run_id: int, env: OdooEnv, prepared: str, shards: list[list[str]],
                    rdir: Path, cancel: threading.Event, dbs: list[str], *,
                    exclude: tuple[str, ...] = (), at_install: AtInstall | None = None,
-                   found: WarningCollector, known: list[dict] = (), test_index=None) -> str:
+                   found: WarningCollector, known: list[dict] = (), test_index=None,
+                   trace_roots: list[str] | None = None) -> str:
         """`known`: install errors and printed tracebacks the run already has (the head install of a
         `--full` run), which its at_install part, installing the same tree, would report again."""
         self.store.update_run(run_id, workers=len(shards))
@@ -647,13 +651,16 @@ class Runner:
                     self.store.add_result(run_id, log_error_result(event, i, log))
                 elif event["event"] == "log_warning":
                     found.add(event, i, log)
+                elif event["event"] == "trace":
+                    self.store.add_trace(run_id, event["test"], event["functions"])
 
             tags = worker_tags(specs, exclude)
             result = run_odoo(env, odoo_args(env, db=db, logfile=log, test_tags=tags,
                                              http_port=self.cfg.http_port_base + i,
                                              screenshots=rdir / "screenshots"),
                               rdir / f"worker-{i}.events", on_event=on_event, cancel=cancel,
-                              timeout=self.cfg.run_timeout, stdout=rdir / f"worker-{i}.out")
+                              timeout=self.cfg.run_timeout, stdout=rdir / f"worker-{i}.out",
+                              extra_env={"ODOOCI_TRACE_ROOTS": os.pathsep.join(trace_roots)} if trace_roots else None)
             if result.cancelled:
                 return
             for stray in stray_traceback_results(rdir / f"worker-{i}.out", i):

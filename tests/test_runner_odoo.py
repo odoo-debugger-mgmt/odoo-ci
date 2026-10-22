@@ -546,3 +546,12 @@ def test_a_browser_test_that_fails_once_is_flaky(stack, tmp_path):
     assert result["status"] == "fail" and result["label"] == "flaky", result
     assert any("passed on a retry" in w for w in run["warnings"])
     assert run_databases(stack, run_id) == []
+
+
+def test_a_traced_baseline_fills_the_impact_map(stack, monkeypatch):
+    monkeypatch.setattr(stack.runner, "cfg", dataclasses.replace(stack.runner.cfg, trace=True))
+    run = start(stack, "baseline")
+
+    assert run["status"] in ("passed", "failed"), run["error"]
+    rows = stack.store._query("SELECT path, qualname, test FROM impact WHERE run_id = ?", (run["id"],))
+    assert rows and all(r["path"].startswith("odooci_fixture") for r in rows), rows[:5]

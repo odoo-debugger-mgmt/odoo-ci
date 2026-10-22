@@ -79,6 +79,13 @@ CREATE TABLE IF NOT EXISTS templates (
     carried_from TEXT
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS impact (
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    path TEXT NOT NULL,
+    qualname TEXT NOT NULL,
+    test TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS impact_by_function ON impact(run_id, path, qualname);
 """
 # Columns added after Phase 2: (table, column, declaration). Applied to existing databases.
 MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TEXT"),
@@ -369,6 +376,25 @@ class Store:
     def result(self, result_id: int) -> dict | None:
         rows = self._query("SELECT * FROM results WHERE id = ?", (result_id,))
         return rows[0] if rows else None
+
+    # impact map: which client functions each test of a traced run reached (spec phase 6)
+    def add_trace(self, run_id: int, test: str, functions: list[list[str]]) -> None:
+        with self._transaction():
+            self._db.executemany("INSERT INTO impact (run_id, path, qualname, test) VALUES (?, ?, ?, ?)",
+                                 [(run_id, path, qualname, test) for path, qualname in functions])
+
+    def has_impact(self, run_id: int) -> bool:
+        return bool(self._query("SELECT 1 FROM impact WHERE run_id = ? LIMIT 1", (run_id,)))
+
+    def impact_tests(self, run_id: int, functions: list[tuple[str, str]]) -> dict[tuple[str, str], set[str]]:
+        """(path, qualname) -> the tests of `run_id` that reached it; functions never reached are absent."""
+        found: dict[tuple[str, str], set[str]] = {}
+        for path, qualname in functions:
+            rows = self._query("SELECT test FROM impact WHERE run_id = ? AND path = ? AND qualname = ?",
+                               (run_id, path, qualname))
+            if rows:
+                found[(path, qualname)] = {r["test"] for r in rows}
+        return found
 
     def find_reusable(self, project_id: int, key: str, before: int) -> dict | None:
         """The latest passed/failed run before `before` whose inputs were these (runner.inputs_key)."""

@@ -12,6 +12,7 @@ from odoo_ci.worker import install_command, run_odoo, stray_tracebacks, tail_lin
 FAKE_BOOTSTRAP = r'''
 import argparse, json, os, sys, time
 print("ODOO_RUNBOT=" + os.environ.get("ODOO_RUNBOT", ""), flush=True)
+print("ODOOCI_TRACE_ROOTS=" + os.environ.get("ODOOCI_TRACE_ROOTS", ""), flush=True)
 parser = argparse.ArgumentParser()
 parser.add_argument("--odoo-src")
 parser.add_argument("--events")
@@ -172,3 +173,8 @@ def test_a_traceback_at_the_start_or_right_after_another_has_no_line_before(tmp_
 
     assert [b.splitlines()[0] for b in blocks] == ["Traceback (most recent call last):"] * 2
     assert [b.splitlines()[-1] for b in blocks] == ["KeyError: 1", "KeyError: 2"]
+
+
+def test_extra_environment_reaches_odoo(tmp_path, fake):
+    run(tmp_path, fake, [], extra_env={"ODOOCI_TRACE_ROOTS": "/repo/psae_x"})
+    assert "ODOOCI_TRACE_ROOTS=/repo/psae_x" in (tmp_path / "out").read_text()
