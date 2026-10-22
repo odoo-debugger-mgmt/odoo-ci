@@ -15,7 +15,7 @@ from odoo_ci.project import resolve_project
 from odoo_ci.scope import client_modules, compute_scope
 from odoo_ci.sources import SourceManager
 from odoo_ci.store import Store
-from odoo_ci.templates import TemplateManager, install_error, install_warnings, template_key
+from odoo_ci.templates import TemplateManager, install_error, install_warnings, template_key, tree_key
 from tests.helpers import make_config
 
 
@@ -28,6 +28,8 @@ def test_template_key_is_stable_and_sensitive():
     for change in ({"shas": {"odoo": "z", "enterprise": "b"}}, {"content_key": "d"},
                    {"scope": ["base"]}, {"demo": False}, {"version": "17.0"}):
         assert template_key(**{**base, **change}) != key
+    assert key == "05fe8d5ae364a9da"  # base keys never change: existing templates stay valid
+    assert template_key(**base, kind="head") != key
 
 
 class FakeSources:
@@ -241,3 +243,35 @@ def test_with_warning_lines_printed_and_info_tracebacks_only_keep_the_build_yell
     assert install_warnings([info], [STRAY]) == [
         "the base install logged an error (odoo.addons.mail): Failed to render template",
         "the base install printed a traceback (runbot's install build fails on it): KeyError: 'k'"]
+
+
+def module(tree, name, files):
+    (tree / name).mkdir(parents=True)
+    (tree / name / "__manifest__.py").write_text("{'name': '%s'}" % name)
+    for rel, text in files.items():
+        (tree / name / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name / rel).write_text(text)
+
+
+def test_tree_key_follows_module_files_only(tmp_path):
+    tree = tmp_path / "repo"
+    module(tree, "a", {"models.py": "x = 1"})
+    module(tree, "b", {"models.py": "y = 1"})
+    (tree / "README").write_text("hello")
+    index = scan_addons([tree])
+    key = lambda: tree_key(tree, ["a"], index)
+    first = key()
+
+    (tree / "README").write_text("changed")
+    (tree / "a" / "__pycache__").mkdir()
+    (tree / "a" / "__pycache__" / "m.cpython-312.pyc").write_bytes(b"x")
+    (tree / "b" / "models.py").write_text("y = 2")  # not in roots
+    assert key() == first
+
+    (tree / "a" / "models.py").write_text("x = 2")
+    second = key()
+    assert second != first
+    (tree / "a" / "data").mkdir()
+    (tree / "a" / "data" / "x.xml").write_text("<odoo/>")
+    assert key() != second
+    assert len(first) == 16

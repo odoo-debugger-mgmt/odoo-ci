@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from pathlib import Path
 from .config import Config
 from .errors import RunCancelled, TemplateError
 from .fingerprint import last_line, result_fingerprint
+from .manifest import ModuleInfo
 from .odoo_cmd import OdooEnv, odoo_args
 from .pgdb import PgAdmin
 from .sources import Snapshot, SourceManager
@@ -64,10 +66,37 @@ def install_warnings(events: list[dict], strays: list[str] = ()) -> list[str]:
 
 
 def template_key(version: str, shas: dict[str, str], content_key: str, scope: list[str],
-                 demo: bool | None) -> str:
-    payload = json.dumps({"format": 1, "version": version, "sources": shas, "client": content_key,
-                          "scope": sorted(scope), "demo": demo}, sort_keys=True)
-    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+                 demo: bool | None, kind: str = "base") -> str:
+    """`kind` "head": a fresh install of the head tree (`content_key` from `tree_key`). Base keys
+    leave it out of the payload, so that existing templates keep their keys."""
+    data = {"format": 1, "version": version, "sources": shas, "client": content_key,
+            "scope": sorted(scope), "demo": demo}
+    if kind != "base":
+        data["kind"] = kind
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
+
+
+SKIPPED_DIRS = {"__pycache__", ".git"}
+
+
+def tree_key(tree: Path, roots: list[str], index: dict[str, ModuleInfo]) -> str:
+    """Hash of every file in the module folders of `roots` as they are on disk (uncommitted files
+    included: odoo-ci tests the checkout), without bytecode: a fresh install of this tree is
+    reusable while it stays the same. Only reads."""
+    digest = hashlib.sha256()
+    for name in sorted(r for r in roots if r in index):
+        folder = index[name].path
+        for current, dirs, files in os.walk(folder):
+            dirs[:] = sorted(d for d in dirs if d not in SKIPPED_DIRS)
+            for file in sorted(f for f in files if not f.endswith(".pyc")):
+                path = Path(current) / file
+                digest.update(f"{name}/{path.relative_to(folder)}\0".encode())
+                try:
+                    digest.update(path.read_bytes())
+                except OSError:  # a broken symlink, a file removed meanwhile
+                    digest.update(b"<unreadable>")
+                digest.update(b"\0")
+    return digest.hexdigest()[:16]
 
 
 class TemplateManager:
