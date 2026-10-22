@@ -210,3 +210,16 @@ def test_retry_labels_only_tests_that_pass_again():
     retried = {"web:TestTours.test_a": "pass", "web:TestTours.test_b": "fail"}
 
     assert flaky_ids(results, retried) == [1, 3]
+
+
+def test_a_retry_that_logs_an_error_is_not_a_pass():
+    from odoo_ci.runner import retry_statuses
+
+    test = "odoo.addons.web.tests.t.TestTours.test_a"
+    events = [{"event": "result", "test": test, "module": "web", "klass": "TestTours", "method": "test_a",
+               "status": "pass"},
+              {"event": "result", "test": "odoo.addons.web.tests.t.TestTours.test_b", "module": "web",
+               "klass": "TestTours", "method": "test_b", "status": "pass"},
+              {"event": "log_error", "logger": "odoo.addons.web", "level": "ERROR", "message": "boom", "test": test}]
+
+    assert retry_statuses(events) == {"web:TestTours.test_a": "error", "web:TestTours.test_b": "pass"}

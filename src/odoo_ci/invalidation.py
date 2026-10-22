@@ -37,7 +37,9 @@ def affected(cfg: Config, version: str, old: dict[str, str], new: dict[str, str]
             reasons.append(f"{name}: {'added' if before is None else 'removed'} as a source")
             continue
         try:
-            paths = git(sources[name].path, "diff", "--name-only", before, after).splitlines()
+            # both sides of a rename (a file moved out of a module changes it), names unquoted
+            paths = git(sources[name].path, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
+                        before, after).splitlines()
         except GitError:
             reasons.append(f"{name}: cannot compare {before[:8]}..{after[:8]}")
             continue

@@ -420,3 +420,18 @@ def test_gc_keeps_a_database_another_row_uses(tmp_path, monkeypatch):
 
     assert {t["key"] for t in store.list_templates()} == {template.key}
     assert dropped == []  # the old row went, its database stays: the carried row uses it
+
+
+def test_a_template_is_rebuilt_when_the_update_touches_a_module_it_installed_outside_the_scope(tmp_path, monkeypatch):
+    # account installs the company's l10n_* in a post-init hook: installed, not in the computed scope
+    tm, store, kwargs, builds, dropped, old_key = base_manager(tmp_path, monkeypatch, [])
+    from odoo_ci import templates
+    monkeypatch.setattr(templates, "affected", lambda cfg, version, old, new, scope:
+                        ["odoo: l10n_x (addons/l10n_x/data.xml)"] if "l10n_x" in scope else [])
+    row = store.get_template(old_key)
+    store.put_template(old_key, row["dbname"], row["project_id"], "ready", installed=["base", "m", "l10n_x"],
+                       snapshot={}, tree="/t", params=row["params"])
+
+    tm.ensure(**kwargs)
+
+    assert len(builds) == 1

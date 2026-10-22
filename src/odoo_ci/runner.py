@@ -150,6 +150,22 @@ def retry_candidates(results: list[dict], test_index: dict[str, ModuleIndex], wo
     return specs if limit is None or len(specs) <= limit else []
 
 
+def retry_statuses(events: list[dict]) -> dict[str, str]:
+    """"module:Class.method" → status of each retried test; an error logged while it ran fails it,
+    as everywhere else (runbot fails on any ERROR line)."""
+    statuses: dict[str, str] = {}
+    for event in events:
+        if event["event"] == "result":
+            statuses.setdefault(f"{event.get('module')}:{event.get('klass')}.{event.get('method')}", event["status"])
+    for event in events:
+        if event["event"] == "log_error" and event.get("test"):
+            parsed = parse_test_id(event["test"])
+            key = f"{parsed['module']}:{parsed['klass']}.{parsed['method']}"
+            if key in statuses:
+                statuses[key] = "error"
+    return statuses
+
+
 def flaky_ids(results: list[dict], retried: dict[str, str]) -> list[int]:
     """Results to label `flaky`: failures of a test that passed on its retry (`retried`:
     "module:Class.method" → status), and the errors logged while it ran."""
@@ -693,16 +709,12 @@ class Runner:
         db = f"{prepared}_retry"
         dbs.append(db)
         self.pg.clone(prepared, db)
-        retried: dict[str, str] = {}
-
-        def on_event(event: dict) -> None:
-            if event["event"] == "result":
-                retried[f"{event.get('module')}:{event.get('klass')}.{event.get('method')}"] = event["status"]
-
+        events: list[dict] = []
         run_odoo(env, odoo_args(env, db=db, logfile=rdir / "retry.log", test_tags=worker_tags(specs, exclude),
                                 http_port=self.cfg.http_port_base + workers + 1, screenshots=rdir / "screenshots"),
-                 rdir / "retry.events", on_event=on_event, cancel=cancel, timeout=self.cfg.run_timeout,
+                 rdir / "retry.events", on_event=events.append, cancel=cancel, timeout=self.cfg.run_timeout,
                  stdout=rdir / "retry.out")
+        retried = retry_statuses(events)
         ids = flaky_ids(results, retried)
         if ids:
             self.store.set_labels({result_id: "flaky" for result_id in ids})

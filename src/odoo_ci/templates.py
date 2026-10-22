@@ -148,7 +148,9 @@ class TemplateManager:
             if (row["status"] != "ready" or row["kind"] is not None or row["project_id"] != project_id
                     or {k: v for k, v in old.items() if k != "shas"} != same or not self.pg.exists(row["dbname"])):
                 continue
-            if affected(self.cfg, params["version"], old["shas"], params["shas"], set(params["scope"])):
+            # modules a post-init hook installed (account's l10n_*) count too: they are in the database
+            if affected(self.cfg, params["version"], old["shas"], params["shas"],
+                        set(params["scope"]) | set(row["installed"] or ())):
                 continue
             self.store.put_template(key, row["dbname"], project_id, "ready", installed=row["installed"],
                                     snapshot={name: str(rev.path) for name, rev in snapshot.revs.items()},

@@ -566,3 +566,14 @@ def test_reused_results_are_unlabelled_copies(store, tmp_path):
     assert [(r["message"], r["status"], r["label"], r["base_message"]) for r in copies] == [
         ("m0", "fail", None, None), ("m1", "fail", None, None), ("m2", "fail", None, None)]
     assert [r["fingerprint"] for r in copies] == [r["fingerprint"] for r in store.results(source)]
+
+
+def test_copied_results_keep_the_flaky_label(store, tmp_path):
+    _, source = new_run(store, tmp_path / "repo", "fast")
+    flaky, mine = store.add_result(source, fail_result(message="tour")), store.add_result(source, fail_result())
+    store.set_labels({flaky: "flaky", mine: "new"})
+    target = store.create_run(store.get_run(source)["project_id"], "fast", {})
+
+    store.copy_results(source, target)
+
+    assert [r["label"] for r in store.results(target)] == ["flaky", None]  # flaky came from its own retry

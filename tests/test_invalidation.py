@@ -43,3 +43,12 @@ def test_unknown_commits_count_as_affected(tmp_path):
     reasons = affected(cfg, "18.0", {"odoo": old}, {"odoo": "f" * 40}, {"base"})
     assert reasons and "odoo" in reasons[0]
     assert affected(cfg, "18.0", {"odoo": old}, {"odoo": old, "enterprise": "e" * 40}, {"base"})  # a new repo
+
+
+def test_a_file_moved_out_of_a_module_in_scope_affects_it(tmp_path):
+    repo, old = odoo_repo(tmp_path)
+    cfg = config_for(tmp_path, repo)
+    git(repo, "mv", "addons/stock/models/x.py", "addons/l10n_mx/moved.py")
+    new = commit_all(repo, "move")
+
+    assert affected(cfg, "18.0", {"odoo": old}, {"odoo": new}, {"stock"}) == ["odoo: stock (addons/stock/models/x.py)"]

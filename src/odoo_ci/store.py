@@ -374,11 +374,12 @@ class Store:
 
     def copy_results(self, source_run: int, run_id: int) -> int:
         """Copy `source_run`'s results into `run_id`, unlabelled (labelled again against the current
-        baseline). Rows copied."""
+        baseline) but for `flaky`, which comes from the source's own retry. Rows copied."""
         columns = [c for c in RESULT_COLUMNS if c not in ("label", "base_message")]
         listed = ", ".join(columns)
         with self._lock:
-            cursor = self._db.execute(f"INSERT INTO results (run_id, {listed}) SELECT ?, {listed} FROM results "
+            cursor = self._db.execute(f"INSERT INTO results (run_id, {listed}, label) SELECT ?, {listed}, "
+                                      "CASE WHEN label = 'flaky' THEN 'flaky' END FROM results "
                                       "WHERE run_id = ? ORDER BY id", (run_id, source_run))
         return cursor.rowcount
 
