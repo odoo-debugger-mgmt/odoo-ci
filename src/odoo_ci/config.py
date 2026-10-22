@@ -145,9 +145,15 @@ def _config_from(raw: dict, path: Path) -> Config:
         fast_threshold=float(general.get("fast_threshold", 0.6)),
         background_baselines=bool(general.get("background_baselines", True)),
         hook=_hook_mode(general.get("hook", "warn"), path),
-        hook_timeout=int(general.get("hook_timeout", 1800)),
+        hook_timeout=_positive(general.get("hook_timeout", 1800), "hook_timeout", path),
         trace=bool(general.get("trace", True)),
     )
+
+
+def _positive(value, name: str, where) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ConfigError(f"{where}: {name} must be a positive number of seconds, not {value!r}")
+    return int(value)
 
 
 def _hook_mode(value, where) -> str:

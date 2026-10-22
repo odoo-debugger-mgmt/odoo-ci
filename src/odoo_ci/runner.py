@@ -254,10 +254,13 @@ def stray_results(blocks: list[str], worker: int | None, logfile: Path) -> list[
 
 
 def install_traceback(errors: list[dict]) -> str | None:
-    """The traceback of an `install` result: the last ERROR/CRITICAL record's, else the last one
-    (a traceback logged at INFO, e.g. mail's "Failed to render template", rarely says why)."""
+    """The traceback of an `install` result: the last ERROR/CRITICAL record's that has one; an INFO
+    traceback (mail's "Failed to render template", which rarely says why) only when nothing was
+    logged at ERROR."""
     serious = [e for e in errors if e.get("level") in ("ERROR", "CRITICAL")]
-    return (serious or errors)[-1]["traceback"] if errors else None
+    candidates = serious if serious else errors
+    with_tb = [e for e in candidates if e.get("traceback")]
+    return with_tb[-1]["traceback"] if with_tb else None
 
 
 def without_known(results: list[dict], known: list[dict]) -> list[dict]:
@@ -479,10 +482,7 @@ class Runner:
     def _reuse(self, run_id: int, source: dict) -> str:
         """Same inputs as `source`: its results, unlabelled (the scheduler labels them as usual)."""
         self.store.copy_results(source["id"], run_id)
-        fields = {"reused_from": source["id"], "workers": source["workers"]}
-        if self.store.get_run(run_id)["selection"] is None and source.get("selection"):
-            fields["selection"] = source["selection"]
-        self.store.update_run(run_id, **fields)
+        self.store.update_run(run_id, reused_from=source["id"], workers=source["workers"])
         self.store.add_warning(run_id, f"results reused from run {source['id']} (same tree, sources, base commit "
                                        "and tests; odoo-ci run --no-reuse to run again)")
         return source["status"]

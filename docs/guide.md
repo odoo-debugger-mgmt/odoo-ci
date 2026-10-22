@@ -85,7 +85,8 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
 - **Labels.** Each failure is `new` (yours: it does not fail on the base branch), `changed` (the
   same test fails on the base branch, but with another error: check whether your change caused it;
   `odoo-ci failure ID` shows the base branch's error under "on the base branch"), `baseline` (not
-  yours: it also fails on the base branch with the same error and the same Odoo sources) or not
+  yours: it also fails on the base branch with the same error, on these Odoo sources or on older ones
+  when the update since touches nothing the baseline ran) or not
   labelled yet (a quick check on the base branch is running; the summary says so).
   A failed tour or JS suite is retried once on a fresh copy of the database; if it passes then,
   it is `flaky` (not yours; rerun it if in doubt). Up to 10 are retried: more points to a shared

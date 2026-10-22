@@ -450,7 +450,7 @@ LABEL_MEANING = {"new": "yours: does not fail on the base branch",
                           "a tour or JS suite that does not always pass)",
                  "changed": "changed: fails on the base branch too, with another error "
                             "(check whether this change caused it)",
-                 "baseline": "not yours: also fails on the base branch with the same sources",
+                 "baseline": "not yours: also fails on the base branch, with the same error",
                  None: "not labelled yet: being checked against the base branch"}
 WARN_LABEL_MEANING = {"new": "yours: the base branch does not log it",
                       "baseline": "not yours: the base branch logs it too",

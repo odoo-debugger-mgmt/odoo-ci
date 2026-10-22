@@ -435,3 +435,17 @@ def test_a_template_is_rebuilt_when_the_update_touches_a_module_it_installed_out
     tm.ensure(**kwargs)
 
     assert len(builds) == 1
+
+
+def test_tree_key_ignores_editor_and_hidden_files(tmp_path):
+    tree = tmp_path / "repo"
+    module(tree, "a", {"models.py": "x = 1"})
+    index = scan_addons([tree])
+    first = tree_key(tree, ["a"], index)
+
+    for name in (".models.py.swp", "models.py~", ".DS_Store", "#models.py#"):
+        (tree / "a" / name).write_text("junk")
+    (tree / "a" / ".idea").mkdir()
+    (tree / "a" / ".idea" / "workspace.xml").write_text("junk")
+
+    assert tree_key(tree, ["a"], index) == first

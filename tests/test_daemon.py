@@ -318,3 +318,13 @@ def test_cancelling_a_queued_run_says_the_user_did(api):
     run = api.http.get(f"/runs/{queued_id}").json()
     assert run["status"] == "cancelled" and run["error"] == USER_CANCELLED
     api.http.post(f"/runs/{blocker}/cancel")
+
+
+def test_runs_of_a_project_whose_folder_is_gone_can_still_be_listed(api, tmp_path):
+    gone = tmp_path / "deleted-worktree"
+    pid = api.store.upsert_project(gone, "deleted-worktree", "18.0")
+    api.store.create_run(pid, "fast", {})
+
+    response = api.http.get("/runs", params={"repo": str(gone)})
+
+    assert response.status_code == 200 and len(response.json()["runs"]) == 1

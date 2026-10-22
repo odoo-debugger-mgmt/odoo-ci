@@ -232,3 +232,38 @@ def test_an_install_failure_shows_the_last_error_not_an_info_traceback():
     assert install_traceback(errors) == "TB error"
     assert install_traceback(errors[1:]) == "TB info"  # better than nothing
     assert install_traceback([]) is None
+
+
+def test_reuse_copies_results_and_says_so_but_not_another_runs_selection(tmp_path):
+    from odoo_ci.runner import Runner
+    from odoo_ci.store import Store
+
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    source = store.create_run(pid, "fast", {})
+    store.update_run(source, status="failed", workers=3, selection={"specs": ["/a"], "reasons": {}})
+    store.add_result(source, {"test_id": "t", "module": "a", "klass": "C", "method": "test_x", "status": "fail"})
+    target = store.create_run(pid, "module", {})
+    runner = Runner.__new__(Runner)
+    runner.store = store
+
+    status = runner._reuse(target, store.get_run(source))
+
+    run = store.get_run(target)
+    assert status == "failed" and run["reused_from"] == source and run["workers"] == 3
+    assert run["selection"] is None  # a module run selects nothing: a fast run's reasons would mislead
+    assert [r["test_id"] for r in store.results(target)] == ["t"]
+    assert any(f"reused from run {source}" in w for w in run["warnings"])
+
+
+def test_an_install_failure_prefers_a_record_with_a_traceback():
+    from odoo_ci.runner import install_traceback
+
+    errors = [{"level": "ERROR", "traceback": "TB registry"}, {"level": "ERROR", "traceback": None},
+              {"level": "INFO", "traceback": "TB info"}]
+    assert install_traceback(errors) == "TB registry"
+
+
+def test_an_install_failure_never_shows_an_info_traceback_over_an_error():
+    from odoo_ci.runner import install_traceback
+    assert install_traceback([{"level": "INFO", "traceback": "TB info"}, {"level": "ERROR", "traceback": None}]) is None

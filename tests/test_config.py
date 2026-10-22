@@ -211,3 +211,23 @@ def test_tracing_baselines_is_a_setting(tmp_path):
     assert load_config(path).trace is True  # on by default since the overhead measurement (row 15)
     path.write_text("[general]\ntrace = false\n" + MINIMAL)
     assert load_config(path).trace is False
+
+
+def test_hook_timeout_must_be_positive(tmp_path):
+    from odoo_ci.errors import ConfigError
+    import pytest as _pytest
+    path = tmp_path / "config.toml"
+    path.write_text("[general]\nhook_timeout = 0\n" + MINIMAL)
+    with _pytest.raises(ConfigError, match="hook_timeout"):
+        load_config(path)
+
+
+def test_hook_timeout_accepts_seconds_as_floats_but_not_booleans(tmp_path):
+    from odoo_ci.errors import ConfigError
+    import pytest as _pytest
+    path = tmp_path / "config.toml"
+    path.write_text("[general]\nhook_timeout = 600.0\n" + MINIMAL)
+    assert load_config(path).hook_timeout == 600
+    path.write_text("[general]\nhook_timeout = true\n" + MINIMAL)
+    with _pytest.raises(ConfigError, match="hook_timeout"):
+        load_config(path)
