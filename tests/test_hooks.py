@@ -59,3 +59,38 @@ def test_hook_script_is_posix(tmp_path):
     script.write_text(HOOK_SCRIPT)
     assert subprocess.run(["sh", "-n", str(script)], capture_output=True).returncode == 0
     assert HOOK_SCRIPT.startswith("#!/bin/sh\n") and "[[" not in HOOK_SCRIPT
+
+
+from odoo_ci.hooks import decide, read_push_refs  # noqa: E402
+
+
+def run(status, **labels):
+    return {"id": 7, "status": status, "labels": labels}
+
+
+@pytest.mark.parametrize("given, mode, expected", [
+    (run("passed"), "block", "pass"),
+    (run("failed", baseline=2), "block", "pass"),
+    (run("failed", new=1), "block", "block"),
+    (run("failed", new=1), "warn", "warn"),
+    (run("failed", changed=1, baseline=1), "block", "block"),
+    (run("failed", unlabelled=1), "block", "block"),
+    (run("error"), "block", "block"),
+    (run("error"), "warn", "warn"),
+    (run("cancelled"), "block", "warn"),
+])
+def test_decide(given, mode, expected):
+    decision, reason = decide(given, mode)
+    assert decision == expected and reason
+
+
+HEAD = "a" * 40
+ZERO = "0" * 40
+
+
+def test_read_push_refs():
+    assert read_push_refs(f"refs/heads/x {HEAD} refs/heads/x {'b' * 40}\n", HEAD) == (True, None)
+    assert read_push_refs(f"refs/heads/x {ZERO} refs/heads/x {'b' * 40}\n", HEAD) == (False, None)  # a deletion
+    assert read_push_refs("", HEAD) == (False, None)
+    run_it, note = read_push_refs(f"refs/heads/y {'c' * 40} refs/heads/y {ZERO}\n", HEAD)
+    assert run_it and "HEAD" in note  # pushing another ref: HEAD is what gets tested

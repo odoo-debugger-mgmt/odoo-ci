@@ -54,3 +54,39 @@ def uninstall_hook(repo: Path) -> bool:
         return False
     path.unlink()
     return True
+
+
+ZERO_SHA = "0" * 40
+MODES = ("warn", "block")
+
+
+def read_push_refs(stdin_text: str, head: str) -> tuple[bool, str | None]:
+    """From the refs git gives a pre-push hook (`<local ref> <local sha> <remote ref> <remote sha>`
+    per line): whether to run, and a note when HEAD (what gets tested) is not what is pushed."""
+    pushed = [line.split()[1] for line in stdin_text.splitlines() if len(line.split()) == 4]
+    pushed = [sha for sha in pushed if sha != ZERO_SHA]  # deleting a remote branch pushes nothing
+    if not pushed:
+        return False, None
+    if head in pushed:
+        return True, None
+    return True, "you push another commit than HEAD: odoo-ci tests HEAD"
+
+
+def decide(run: dict, mode: str) -> tuple[str, str]:
+    """`pass`, `warn` or `block` for a finished run, with why. With `mode` "warn" nothing blocks.
+    Failures that are yours, or may be (`new`, `changed`, `unlabelled`), and a run in error
+    block; failures of the base branch and warnings never do."""
+    labels = run.get("labels") or {}
+    status = run["status"]
+    if status == "passed":
+        return "pass", f"run {run['id']} passed"
+    if status in ("cancelled", "aborted"):
+        return "warn", f"run {run['id']} was {status}: nothing checked"
+    if status == "error":
+        problem = f"run {run['id']} could not run its tests (see odoo-ci status {run['id']})"
+    else:
+        mine = {key: labels.get(key, 0) for key in ("new", "changed", "unlabelled") if labels.get(key)}
+        if not mine:
+            return "pass", f"run {run['id']}: only failures of the base branch"
+        problem = f"run {run['id']}: " + ", ".join(f"{n} {key}" for key, n in mine.items())
+    return ("block" if mode == "block" else "warn"), problem

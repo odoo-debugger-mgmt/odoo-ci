@@ -26,6 +26,7 @@ class RepoSettings:
     exclude_modules: tuple[str, ...] = ()
     demo: bool | None = None
     submodules: bool = False  # runbot does not mount client submodules (Step 0, alan#44)
+    hook: str | None = None  # pre-push hook: "warn" or "block"; None: config.toml's [general] hook
 
 
 @dataclass(frozen=True)
@@ -52,7 +53,14 @@ def load_settings(root: Path) -> RepoSettings:
         exclude_modules=tuple(raw.get("exclude_modules", ())),
         demo=raw.get("demo"),
         submodules=bool(raw.get("submodules", False)),
+        hook=_hook(raw.get("hook"), path),
     )
+
+
+def _hook(value, path: Path) -> str | None:
+    if value not in (None, "warn", "block"):
+        raise ProjectError(f'{path}: hook must be "warn" or "block", not {value!r}')
+    return value
 
 
 def detect_version(root: Path) -> str:

@@ -179,3 +179,27 @@ def test_append_never_breaks_an_existing_config(tmp_path):
     with pytest.raises(ConfigError):
         append_versions(inline, v17)
     assert inline.read_text() == before
+
+
+def test_hook_mode_is_read_and_checked(tmp_path):
+    from odoo_ci.errors import ConfigError
+    from odoo_ci.project import load_settings
+    from odoo_ci.errors import ProjectError
+    import pytest as _pytest
+
+    (tmp_path / ".odoo-ci.toml").write_text('hook = "block"\n')
+    assert load_settings(tmp_path).hook == "block"
+    (tmp_path / ".odoo-ci.toml").write_text('hook = "loud"\n')
+    with _pytest.raises(ProjectError, match="hook"):
+        load_settings(tmp_path)
+    assert config_hook(tmp_path, "") == ("warn", 1800)
+    assert config_hook(tmp_path, 'hook = "block"\nhook_timeout = 60\n') == ("block", 60)
+    with _pytest.raises(ConfigError, match="hook"):
+        config_hook(tmp_path, 'hook = "nope"\n')
+
+
+def config_hook(tmp_path, general: str) -> tuple[str, int]:
+    path = tmp_path / "config.toml"
+    path.write_text(f"[general]\n{general}\n" + MINIMAL)
+    cfg = load_config(path)
+    return cfg.hook, cfg.hook_timeout

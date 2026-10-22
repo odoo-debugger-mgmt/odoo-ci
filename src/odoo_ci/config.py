@@ -85,6 +85,8 @@ class Config:
     versions: dict[str, VersionConfig]
     fast_threshold: float = 0.6  # warn when a fast run selects more than this share of test classes
     background_baselines: bool = True  # queue full runs of the base branch in the background
+    hook: str = "warn"  # pre-push hook: "block" refuses a push with failures of yours, "warn" only says so
+    hook_timeout: int = 1800  # seconds the pre-push hook waits for its run; then the push goes
 
 
 def _default_workers() -> int:
@@ -141,7 +143,15 @@ def _config_from(raw: dict, path: Path) -> Config:
         versions=versions,
         fast_threshold=float(general.get("fast_threshold", 0.6)),
         background_baselines=bool(general.get("background_baselines", True)),
+        hook=_hook_mode(general.get("hook", "warn"), path),
+        hook_timeout=int(general.get("hook_timeout", 1800)),
     )
+
+
+def _hook_mode(value, where) -> str:
+    if value not in ("warn", "block"):
+        raise ConfigError(f'{where}: hook must be "warn" or "block", not {value!r}')
+    return value
 
 
 CONFIG_HEADER = ("[general]", "# workers = 5", "", "[postgres]", '# host = "localhost"', "")

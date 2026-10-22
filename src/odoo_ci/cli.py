@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import asdict
@@ -17,10 +18,11 @@ from .client import DaemonClient, WaitTimeout
 from .config import load_config
 from .doctor import check_config, run_checks
 from .errors import OdooCiError
-from .gitutil import repo_root
+from .gitutil import repo_root, rev_parse
 from . import ui
 from .follow import Detached, follow
-from .hooks import install_hook, uninstall_hook
+from .hooks import decide, install_hook, read_push_refs, uninstall_hook
+from .project import load_settings
 
 HELP = {"help_option_names": ["-h", "--help"]}
 EXAMPLES: dict[str, list[tuple[str, str]]] = {
@@ -465,6 +467,53 @@ def hook_install(
     except OdooCiError as e:
         _fail(str(e), hint=e.hint)
     typer.echo(f"installed {path} {ui.DOT} skip it once: git push --no-verify")
+
+
+@hook_app.command("run")
+def hook_run(
+    repo: Path = typer.Option(Path("."), "--repo", help="Any path inside the client repo."),
+    as_json: bool = _json_option(),
+):
+    """What the pre-push hook runs: a fast run of HEAD, then pass, warn or block. Reads the pushed
+    refs on stdin. odoo-ci being unable to run never blocks a push."""
+    root = _repo_root(repo)
+    refs = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+    run_it, note = read_push_refs(refs, rev_parse(root, "HEAD") or "")
+
+    def finish(decision: str, reason: str, run_id: int | None = None) -> None:
+        _emit({"run_id": run_id, "decision": decision, "reason": reason}, as_json,
+              lambda d: typer.echo(f"odoo-ci pre-push: {decision}: {reason}", err=True))
+        raise typer.Exit(1 if decision == "block" else 0)
+
+    if not run_it:
+        finish("skip", "nothing pushed to test (a deletion)")
+    if note:
+        typer.echo(f"odoo-ci pre-push: {note}", err=True)
+    run_id = None
+    try:
+        client = _client()
+        cfg = getattr(client, "cfg", None)
+        settings = load_settings(root)
+        mode = settings.hook or getattr(cfg, "hook", "warn")
+        timeout = getattr(cfg, "hook_timeout", 1800)
+        body = {"repo": str(root), "mode": "fast", "modules": [], "tags": None, "from_run": None,
+                "committed": True}
+        run_id = client.call("POST", "/runs", json=body)["run_id"]
+        typer.echo(f"odoo-ci pre-push: testing HEAD in run {run_id} {ui.DOT} skip: git push --no-verify",
+                   err=True)
+        deadline = time.monotonic() + timeout
+        run = client.wait(run_id, timeout)
+        while ui.labels_pending(run) and time.monotonic() < deadline:
+            time.sleep(5)
+            run = client.call("GET", f"/runs/{run_id}")
+    except WaitTimeout:
+        finish("warn", f"run {run_id} is still running after the hook's timeout: odoo-ci watch {run_id}", run_id)
+    except OdooCiError as e:
+        finish("warn", f"odoo-ci could not test this push ({e}); the push goes on", run_id)
+    if not as_json and run["status"] != "passed":
+        _show_run(client, run)
+    decision, reason = decide(run, mode)
+    finish(decision, reason, run_id)
 
 
 @hook_app.command("uninstall", epilog=_examples("hook uninstall"))

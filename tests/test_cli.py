@@ -542,3 +542,54 @@ def test_hook_install_and_uninstall(tmp_path):
 
     assert runner.invoke(cli.app, ["hook", "uninstall", "--repo", str(repo)]).exit_code == 0
     assert (repo / ".git/hooks/pre-push").exists()  # not ours: kept
+
+
+def hook_repo(tmp_path, settings=None):
+    repo = make_repo(tmp_path / "psae-x", {"README.md": "x\n", **({".odoo-ci.toml": settings} if settings else {})},
+                     branch="18.0-x")
+    head = __import__("odoo_ci.gitutil", fromlist=["rev_parse"]).rev_parse(repo, "HEAD")
+    return repo, f"refs/heads/18.0-x {head} refs/heads/18.0-x {'0' * 40}\n"
+
+
+def test_hook_run_blocks_or_warns_on_new_failures(fake, tmp_path):
+    repo, refs = hook_repo(tmp_path)
+    fake.responses[("GET", "/runs/7")] = run_obj("failed", labels={"new": 1}, counts={"fail": 1})
+    fake.final = fake.responses[("GET", "/runs/7")]
+    fake.cfg = SimpleNamespace(hook="block", hook_timeout=5)
+
+    blocked = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"], input=refs)
+    assert blocked.exit_code == 1, blocked.output
+    assert json.loads(blocked.stdout)["decision"] == "block"
+    _, _, kwargs = [c for c in fake.calls if c[:2] == ("POST", "/runs")][0]
+    assert kwargs["json"]["mode"] == "fast" and kwargs["json"]["committed"] is True
+
+    fake.cfg = SimpleNamespace(hook="warn", hook_timeout=5)
+    warned = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"], input=refs)
+    assert warned.exit_code == 0 and json.loads(warned.stdout)["decision"] == "warn"
+
+
+def test_hook_setting_repo_overrides_config(fake, tmp_path):
+    repo, refs = hook_repo(tmp_path, settings='hook = "block"\n')
+    fake.final = run_obj("failed", labels={"new": 1}, counts={"fail": 1})
+    fake.responses[("GET", "/runs/7")] = fake.final
+    fake.cfg = SimpleNamespace(hook="warn", hook_timeout=5)
+
+    assert runner.invoke(cli.app, ["hook", "run", "--repo", str(repo)], input=refs).exit_code == 1
+
+
+def test_hook_run_skips_deletions(fake, tmp_path):
+    repo, _ = hook_repo(tmp_path)
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"],
+                           input=f"refs/heads/x {'0' * 40} refs/heads/x {'b' * 40}\n")
+    assert result.exit_code == 0 and json.loads(result.stdout)["decision"] == "skip"
+    assert not [c for c in fake.calls if c[0] == "POST"]
+
+
+def test_hook_run_never_blocks_when_odoo_ci_cannot_run(fake, tmp_path):
+    repo, refs = hook_repo(tmp_path)
+    fake.responses[("POST", "/runs")] = DaemonError("daemon did not start")
+    fake.cfg = SimpleNamespace(hook="block", hook_timeout=5)
+
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo)], input=refs)
+
+    assert result.exit_code == 0 and "daemon did not start" in result.output
