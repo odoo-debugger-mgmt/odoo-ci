@@ -83,8 +83,10 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
 - **Why these tests.** `odoo-ci explain 42` groups the selection by rule: your changed modules and
   the client modules depending on them (whole), test classes using a model you changed, every class
   using a model after a high-impact change (create/write/unlink overrides, stored computes, required
-  fields, access rules), the standard checks of every view and every model, browser tests after an
-  asset change. It also lists what selected nothing because only your own code uses it.
+  fields, access rules), the classes that open a form or run a browser on a model whose views you
+  changed (a view change alone does not select the other classes using the model), the standard
+  checks of every view and every model, `base:TestReports` when a report action or a report template
+  changes, browser tests after an asset change. It also lists what selected nothing because only your own code uses it.
   `--all` shows every class with its reasons.
 - **A run in `error`** did not get to run tests: usually a module failed to install. The summary
   shows the `install` result; `odoo-ci failure <id>` has the traceback.
