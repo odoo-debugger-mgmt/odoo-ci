@@ -494,3 +494,14 @@ def test_labels_are_set_in_one_transaction(store, tmp_path):
 
     assert in_one_transaction(statements, "UPDATE results SET")
     assert {r["label"] for r in store.results(run_id)} == {"changed"}
+
+
+def test_duration_history_leaves_out_the_at_install_part(store, tmp_path):
+    pid, run_id = new_run(store, tmp_path / "repo", "full")
+    store.update_run(run_id, workers=2, status="failed")
+    for worker, klass, seconds in ((0, "TestPost", 5.0), (1, "TestPost2", 3.0), (2, "TestAt", 100.0)):
+        store.add_result(run_id, {"test_id": f"t.{klass}", "module": "stock", "klass": klass, "method": "test_x",
+                                  "status": "pass", "duration": seconds, "worker": worker})
+
+    assert store.module_durations(pid) == {"stock": 8.0}  # worker 2 is the at_install part, never a worker's job
+    assert store.test_durations(pid) == {("stock", "TestPost", "test_x"): 5.0, ("stock", "TestPost2", "test_x"): 3.0}

@@ -19,11 +19,16 @@ def lpt(weights: dict[str, float], n: int) -> list[list[str]]:
     return [b for b in bins if b]
 
 
+TEST_WEIGHT, BROWSER_WEIGHT = 2.0, 10.0  # about seconds; measured on aimshee's first full run (row 9 review)
+
+
 def heuristic_weight(module_dir: Path, entry: ModuleIndex | None = None) -> float:
     """A module's weight without duration history: its post_install test methods when the static
-    index knows them (workers never run at_install tests), else every `def test_` in its tests."""
+    index knows them (workers never run at_install tests), a browser test (tour, JS suite) weighing
+    about five plain ones, else every `def test_` in its tests."""
     if entry is not None:
-        return 0.5 + 2.0 * sum(t.tests for t in entry.tests if t.post_install)
+        return 0.5 + sum((BROWSER_WEIGHT if t.browser else TEST_WEIGHT) * t.tests
+                         for t in entry.tests if t.post_install)
     tests = module_dir / "tests"
     if not tests.is_dir():
         return 0.5

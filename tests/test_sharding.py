@@ -93,3 +93,13 @@ def test_plan_shards_splits_above_half_a_share():
 
     assert any(spec.startswith("/a:") for shard in split for spec in shard)
     assert not any(spec.startswith("/a:") for shard in kept for spec in shard)
+
+
+def test_browser_tests_weigh_more_on_a_first_run(tmp_path):
+    from odoo_ci.index import ModuleIndex
+    from odoo_ci.index import TestClass as IndexedClass
+
+    entry = ModuleIndex("web", (), (IndexedClass("web", "TestTours", True, True, True, (), tests=3),
+                                    IndexedClass("web", "TestRoutes", True, True, False, (), tests=4)))
+
+    assert heuristic_weight(module(tmp_path, "web", 7), entry) == 0.5 + 10.0 * 3 + 2.0 * 4

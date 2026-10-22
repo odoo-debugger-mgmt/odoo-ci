@@ -346,7 +346,8 @@ class Store:
         return rows[0] if rows else None
 
     def module_durations(self, project_id: int) -> dict[str, float]:
-        """Total test time per module in the latest full/changed/module run that ran it."""
+        """Total test time per module in the latest full/changed/module run that ran it, in its
+        workers only: the at_install part (worker == the run's workers) is never a worker's job."""
         rows = self._query(
             f"""
             SELECT r.module AS module, SUM(r.duration) AS total
@@ -357,7 +358,8 @@ class Store:
                     AND res.module IS NOT NULL AND res.duration IS NOT NULL
                   GROUP BY res.module) last
               ON last.module = r.module AND last.run_id = r.run_id
-            WHERE r.duration IS NOT NULL
+            JOIN runs w ON w.id = r.run_id
+            WHERE r.duration IS NOT NULL AND COALESCE(r.worker, 0) < COALESCE(w.workers, 1)
             GROUP BY r.module
             """, (project_id,))
         return {r["module"]: r["total"] for r in rows}
@@ -374,7 +376,9 @@ class Store:
                     AND res.module IS NOT NULL AND res.duration IS NOT NULL
                   GROUP BY res.module) last
               ON last.module = r.module AND last.run_id = r.run_id
+            JOIN runs w ON w.id = r.run_id
             WHERE r.duration IS NOT NULL AND r.klass IS NOT NULL AND r.method IS NOT NULL
+              AND COALESCE(r.worker, 0) < COALESCE(w.workers, 1)
             GROUP BY r.module, r.klass, r.method
             """, (project_id,))
         return {(r["module"], r["klass"], r["method"]): r["total"] for r in rows}
