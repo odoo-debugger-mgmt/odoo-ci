@@ -426,3 +426,19 @@ def test_inherited_report_templates_are_report_changes(tmp_path):
     changes = analyse(repo, base)
     assert changes.reports == ["psae_x/views/report_inherit.xml: layout_x", "psae_x/views/report_inherit.xml: so_x",
                                "psae_x/views/report_inherit.xml: view_report_x"]
+
+
+def test_blank_lines_and_comments_inside_a_class_touch_nothing(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    note_x = fields.Char()\n",
+         "    note_x = fields.Char()\n\n    # a note for later\n\n")
+    changes = classify(repo, base)
+    assert changes.touched == {} and changes.blast == {}
+    assert changes.additive == {"sale.order": ["psae_x/models/sale.py: comments or blank lines in SaleOrder"]}
+
+
+def test_a_changed_class_header_still_touches(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "class SaleOrder(models.Model):", "class SaleOrder(models.AbstractModel):")
+    changes = classify(repo, base)
+    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: class SaleOrder"]}

@@ -269,7 +269,7 @@ def _classify_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, cls: str, modul
 
 
 def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
-              ctx: ModelContext, existed: bool) -> list[tuple[str, str]]:
+              ctx: ModelContext, existed: bool, source: list[str] | None = None) -> list[tuple[str, str]]:
     """(kind, reason) for each changed statement of a model class; kind is touched, blast or additive.
     `existed`: the class is the one before the change (its changed statements were changed or removed)."""
     out: list[tuple[str, str]] = []
@@ -294,6 +294,12 @@ def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
                        else ("additive", f"_inherit in {node.name}"))
         else:
             out.append(("touched", f"{name or 'class body'} changed in {node.name}"))
+    if not out and source is not None:  # changed lines between statements: blank or comment lines?
+        start, end = _span(node)
+        between = [line for line in lines if start < line <= end and 0 < line <= len(source)]
+        if between and all(not source[line - 1].strip() or source[line - 1].strip().startswith("#")
+                           for line in between):
+            return [("additive", f"comments or blank lines in {node.name}")]
     return out or [("touched", f"class {node.name}")]
 
 
@@ -326,7 +332,8 @@ def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str |
                     for reason in _blast_reasons(node, lines):
                         changes.add("blast", model, f"{path}: {reason} in {node.name}")
                     continue
-                for kind, reason in _classify(node, lines, module or "", model, ctx, side == "before"):
+                source = (old if side == "before" else new or "").splitlines()
+                for kind, reason in _classify(node, lines, module or "", model, ctx, side == "before", source):
                     changes.add(kind, model, f"{path}: {reason}")
 
 
