@@ -67,3 +67,29 @@ def test_plan_shards_does_not_split_without_history_one_worker_or_a_narrow_spec(
     assert plan_shards(["/web:A", "/a"], 2, {"web": 80.0, "a": 1.0}, {}, tests) == [["/web:A"], ["/a"]]
     assert plan_shards(["/web", "/a"], 2, {"web": 80.0, "a": 1.0}, {}, {("web", "A", "t1"): 80.0}) \
         == [["/web"], ["/a"]]
+
+
+def test_first_run_weight_counts_post_install_tests_only(tmp_path):
+    from odoo_ci.index import ModuleIndex
+    from odoo_ci.index import TestClass as IndexedClass
+
+    entry = ModuleIndex("m", (), (IndexedClass("m", "TestPost", True, True, False, (), False, 3),
+                                  IndexedClass("m", "TestAt", False, True, False, (), False, 10)))
+    path = module(tmp_path, "m", 13)
+
+    assert heuristic_weight(path, entry) == 0.5 + 2.0 * 3
+    assert heuristic_weight(path) == 0.5 + 2.0 * 13
+    at_only = ModuleIndex("m", (), (IndexedClass("m", "TestAt", False, True, False, (), False, 10),))
+    assert heuristic_weight(path, at_only) == 0.5
+
+
+def test_plan_shards_splits_above_half_a_share():
+    # two workers, 100 s in all: a share is 50 s
+    def a_tests(total):
+        return {("a", f"A{i}", "t"): total / 3 for i in range(3)}
+
+    split = plan_shards(["/a", "/b", "/c"], 2, {"a": 30.0, "b": 35.0, "c": 35.0}, {}, a_tests(30.0))  # 0.6 share
+    kept = plan_shards(["/a", "/b", "/c"], 2, {"a": 20.0, "b": 40.0, "c": 40.0}, {}, a_tests(20.0))  # 0.4 share
+
+    assert any(spec.startswith("/a:") for shard in split for spec in shard)
+    assert not any(spec.startswith("/a:") for shard in kept for spec in shard)
