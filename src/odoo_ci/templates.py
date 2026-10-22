@@ -41,16 +41,20 @@ def _first(text: str) -> str:
 
 def install_warnings(events: list[dict], strays: list[str] = ()) -> list[str]:
     """What a successful base install did that runbot's install build would colour: ERROR records
-    and printed tracebacks (red), WARNING records (yellow; summed up in one line)."""
-    found = [f"the base install logged an error ({e['logger']}): {_first(e['message'])}"
-             for e in events if e["event"] == "log_error"]
-    for exception in dict.fromkeys(last_line(block) for block in strays):
-        found.append(f"the base install printed a traceback (runbot's install build fails on it): {exception}")
+    and printed tracebacks (red), WARNING records (yellow; summed up in one line). Runbot checks
+    tracebacks (printed, or logged below ERROR) only in a build no WARNING made yellow."""
     distinct: dict[tuple[str, str], dict] = {}
     for e in events:
         if e["event"] == "log_warning":
             test_id = f"log:{e['logger']}"
             distinct.setdefault((test_id, result_fingerprint(test_id, e["message"], e.get("traceback"))), e)
+    yellow = " (runbot's install build shows it only as yellow: it also logged WARNING lines)" if distinct else ""
+    found = [f"the base install logged an error ({e['logger']}): {_first(e['message'])}"
+             + ("" if e.get("level") in ("ERROR", "CRITICAL") else yellow)
+             for e in events if e["event"] == "log_error"]
+    for exception in dict.fromkeys(last_line(block) for block in strays):
+        found.append(f"the base install printed a traceback: {exception}{yellow}" if yellow else
+                     f"the base install printed a traceback (runbot's install build fails on it): {exception}")
     if distinct:
         first = next(iter(distinct.values()))
         n = len(distinct)

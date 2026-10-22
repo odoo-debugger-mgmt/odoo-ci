@@ -219,6 +219,25 @@ def test_a_template_build_reports_its_warnings_and_printed_tracebacks(tmp_path, 
                          SimpleNamespace(revs={}), tmp_path, ["m"], tmp_path, threading.Event())
 
     assert template.warnings == [
-        "the base install printed a traceback (runbot's install build fails on it): KeyError: 'k'",
+        "the base install printed a traceback: KeyError: 'k' (runbot's install build shows it only as yellow: "
+        "it also logged WARNING lines)",
         "the base install logged 1 distinct WARNING line (runbot's install build turns yellow); "
         "first: odoo.fields: Field a.b: unknown parameter 'tracking'"]
+
+
+def test_with_warning_lines_printed_and_info_tracebacks_only_keep_the_build_yellow():
+    # runbot checks tracebacks only in a build no WARNING made yellow (build_config._check_error)
+    info = {"event": "log_error", "logger": "odoo.addons.mail", "level": "INFO",
+            "message": "Failed to render template", "traceback": "Traceback ...\nValueError: x"}
+    error = {"event": "log_error", "logger": "odoo.sql_db", "level": "ERROR", "message": "bad query",
+             "traceback": None}
+    warned = install_warnings([error, info, warning_event("odoo.fields", "Field a.b: unknown parameter")],
+                              [STRAY])
+    yellow = " (runbot's install build shows it only as yellow: it also logged WARNING lines)"
+    assert warned[:3] == [
+        "the base install logged an error (odoo.sql_db): bad query",
+        "the base install logged an error (odoo.addons.mail): Failed to render template" + yellow,
+        "the base install printed a traceback: KeyError: 'k'" + yellow]
+    assert install_warnings([info], [STRAY]) == [
+        "the base install logged an error (odoo.addons.mail): Failed to render template",
+        "the base install printed a traceback (runbot's install build fails on it): KeyError: 'k'"]

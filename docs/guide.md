@@ -99,8 +99,9 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
 - **Warnings** in the summary matter: a fast selection that covers most of the scope (run `--full`),
   a venv missing test packages, an uninitialized submodule, Chrome missing. The run that builds a
   template also says what the base revision's install did that runbot's install build would colour:
-  errors logged and tracebacks printed (red), WARNING lines (yellow, summed up in one line). They
-  belong to the base branch, not to your change.
+  errors logged (red), tracebacks printed or logged at INFO (red, or only yellow when the install
+  also logged WARNING lines, as for test runs) and WARNING lines (yellow, summed up in one line).
+  They belong to the base branch, not to your change.
 - **No network on runbot.** Runbot's test containers have no network. A test that calls an outside
   service (a payment provider, a carrier, an IAP endpoint, a URL fetched in an onchange) passes here
   and fails there. Mock the call, as Odoo's own tests do.
