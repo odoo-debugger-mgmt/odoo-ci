@@ -276,11 +276,10 @@ class Store:
                            "ORDER BY r.id DESC LIMIT 5", (project_id, base_sha, RESULTS_VERSION))
         return [self._with_counts(r) for r in rows]
 
-    def last_baseline(self, project_id: int, snapshot: dict, base_sha: str) -> dict | None:
-        """The latest baseline on exactly these sources and base commit, whatever its status."""
-        rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' AND r.base_sha = ? "
-                           "AND r.snapshot_json = ? ORDER BY r.id DESC LIMIT 1",
-                           (project_id, base_sha, json.dumps(snapshot, sort_keys=True)))
+    def latest_baseline(self, project_id: int) -> dict | None:
+        """The project's latest baseline run, whatever its status and sources."""
+        rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' ORDER BY r.id DESC LIMIT 1",
+                           (project_id,))
         return rows[0] if rows else None
 
     def pending_baseline(self, project_id: int) -> dict | None:

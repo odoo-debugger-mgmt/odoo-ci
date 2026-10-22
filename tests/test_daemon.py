@@ -304,3 +304,17 @@ def test_projects_are_listed(api):
     projects = api.http.get("/projects").json()["projects"]
     assert [(p["name"], p["root"]) for p in projects] == [("psae-acme", str(api.repo))]
     assert {"id", "version", "last_used_at"} <= set(projects[0])
+
+
+def test_cancelling_a_queued_run_says_the_user_did(api):
+    from odoo_ci.daemon.scheduler import USER_CANCELLED
+    api.runner.block = True
+    blocker = create(api).json()["run_id"]
+    wait_for(api, blocker, {"running"})
+    queued_id = create(api).json()["run_id"]
+
+    api.http.post(f"/runs/{queued_id}/cancel")
+
+    run = api.http.get(f"/runs/{queued_id}").json()
+    assert run["status"] == "cancelled" and run["error"] == USER_CANCELLED
+    api.http.post(f"/runs/{blocker}/cancel")

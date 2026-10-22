@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 
 from ..store import BACKGROUND_MODES, Store
+from .scheduler import USER_CANCELLED
 
 _logger = logging.getLogger(__name__)
 
@@ -37,13 +38,16 @@ class Executor:
         self._wake.set()
 
     def cancel(self, run_id: int) -> bool:
+        """The user's cancel (`odoo-ci cancel`): marked in the run's `error`, so that a cancelled
+        baseline is not queued again at once (scheduler.USER_CANCELLED)."""
         with self._lock:
             if self._current and self._current[0] == run_id:
+                self.store.update_run(run_id, error=USER_CANCELLED)
                 self._current[1].set()
                 return True
         run = self.store.get_run(run_id)
         if run and run["status"] == "queued":
-            self.store.update_run(run_id, status="cancelled", finished_at=time.time())
+            self.store.update_run(run_id, status="cancelled", error=USER_CANCELLED, finished_at=time.time())
             return True
         return False
 

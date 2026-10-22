@@ -3,7 +3,8 @@
 usage: uv run python scripts/replay_prs.py REPO PRS_JSON OUT_TSV ODOO_SRC [ADDONS_DIR ...] [--cache DIR]
 PRS_JSON: `gh pr list -R OWNER/REPO --state merged --limit 60 --json number,headRefName,headRefOid,mergeCommit,title`.
 REPO must be a scratch clone with the PR heads fetched (`git fetch origin '+refs/pull/*/head:refs/pr/*'`):
-the script checks out each PR head and runs `git clean -fdx` there.
+the script checks out each PR head and runs `git clean -fdx` there. It refuses a REPO without a
+`.git/odoo-ci-scratch` file (`touch REPO/.git/odoo-ci-scratch`) unless --i-know-it-is-a-scratch-clone.
 """
 from __future__ import annotations
 
@@ -73,9 +74,9 @@ def main() -> int:
     parser.add_argument("--i-know-it-is-a-scratch-clone", dest="scratch", action="store_true",
                         help="REPO is a clone this script may reset (checkout -f, clean -fdx)")
     args = parser.parse_args()
-    if not args.scratch and not (args.repo / ".odoo-ci-scratch").exists():
+    if not args.scratch and not (args.repo / ".git" / "odoo-ci-scratch").exists():  # inside .git: clean -fdx keeps it
         parser.error(f"{args.repo}: this script resets the repo (checkout -f, clean -fdx); pass a scratch clone with "
-                     "a .odoo-ci-scratch file in it, or --i-know-it-is-a-scratch-clone")
+                     "a .git/odoo-ci-scratch file, or --i-know-it-is-a-scratch-clone")
 
     std = [*args.addons, args.odoo / "addons", args.odoo / "odoo" / "addons"]
     orm = orm_members(args.odoo)

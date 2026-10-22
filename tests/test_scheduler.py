@@ -395,3 +395,24 @@ def test_an_errored_or_cancelled_baseline_is_not_queued_again_at_once(env):
     store.update_run(failed_baseline, finished_at=time.time() - 7 * 3600)
     scheduler.after_run(finished(store, pid, "fast", fails=["test_a"]))
     assert ("baseline", None) in queued(store, pid)  # hours later it is tried again
+
+
+def test_a_baseline_the_user_cancelled_is_not_queued_again_at_once(env):
+    from odoo_ci.daemon.scheduler import USER_CANCELLED
+    store, pid, scheduler, _ = env
+    queued_baseline = store.create_run(pid, "baseline", {"repo": "/repo", "mode": "baseline", "modules": [],
+                                                          "tags": None, "from_run": None})
+    store.update_run(queued_baseline, status="cancelled", error=USER_CANCELLED, finished_at=time.time())
+
+    scheduler.after_run(finished(store, pid, "fast", fails=["test_a"]))  # cancelled before it ran: no key yet
+
+    assert ("baseline", None) not in queued(store, pid)
+
+
+def test_a_baseline_stopped_with_the_daemon_is_queued_again(env):
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", status="cancelled")  # `odoo-ci daemon stop`: not the user's choice
+
+    scheduler.after_run(finished(store, pid, "fast", fails=["test_a"]))
+
+    assert ("baseline", None) in queued(store, pid)

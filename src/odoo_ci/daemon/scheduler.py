@@ -13,7 +13,8 @@ from ..testspec import spec_modules
 
 _logger = logging.getLogger(__name__)
 FINISHED = ("passed", "failed", "error")
-BASELINE_RETRY_HOURS = 6  # an errored or cancelled baseline on the same key is tried again after this
+BASELINE_RETRY_HOURS = 6  # a baseline in error on the same key, or one the user cancelled, waits this long
+USER_CANCELLED = "cancelled by the user"  # the run's `error` when `odoo-ci cancel` stopped it
 
 
 def label_against(store: Store, run_id: int, base_run_id: int, *, rerun_only: bool = False) -> None:
@@ -106,10 +107,12 @@ class Scheduler:
         if (find_reference(self.cfg, self.store, project_id, version, snapshot, base_sha)
                 or self.store.pending_baseline(project_id)):
             return None
-        last = self.store.last_baseline(project_id, snapshot, base_sha)
-        if (last is not None and last["status"] in ("error", "cancelled")
-                and time.time() - (last["finished_at"] or 0) < BASELINE_RETRY_HOURS * 3600):
-            return None  # it just failed or was stopped: no queue loop after every run and fetch
+        last = self.store.latest_baseline(project_id)
+        if last is not None and time.time() - (last["finished_at"] or last["created_at"]) < BASELINE_RETRY_HOURS * 3600:
+            if last["status"] == "error" and (last["snapshot"], last["base_sha"]) == (snapshot, base_sha):
+                return None  # it just failed on these sources: no queue loop after every run and fetch
+            if last["status"] == "cancelled" and last["error"] == USER_CANCELLED:
+                return None  # the user stopped it (a daemon stop or a preemption is not the user's choice)
         return self._queue(project_id, "baseline", root)
 
     def _label_waiting(self, baseline: dict) -> None:
