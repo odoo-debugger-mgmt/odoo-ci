@@ -170,3 +170,55 @@ def test_install_warnings_survive_a_traceback_logged_with_an_empty_message():
 
     assert install_warnings(events) == ["the base install logged an error (odoo.addons.x): ",
                                         "the base install logged an error (odoo.sql_db): bad"]
+
+
+STRAY = "Exception in thread x:\nTraceback (most recent call last):\n  File \"/a.py\", line 1, in f\nKeyError: 'k'"
+
+
+def warning_event(logger, message):
+    return {"event": "log_warning", "logger": logger, "level": "WARNING", "message": message, "traceback": None}
+
+
+def test_install_warnings_report_stray_tracebacks_once_each():
+    assert install_warnings([], [STRAY, STRAY]) == [
+        "the base install printed a traceback (runbot's install build fails on it): KeyError: 'k'"]
+
+
+def test_install_warnings_summarise_warning_lines():
+    tracking = warning_event("odoo.fields", "Field a.b: unknown parameter 'tracking'\nmore")
+    events = [tracking, tracking, warning_event("odoo.models", "")]
+
+    assert install_warnings(events) == [
+        "the base install logged 2 distinct WARNING lines (runbot's install build turns yellow); "
+        "first: odoo.fields: Field a.b: unknown parameter 'tracking'"]
+    assert install_warnings(events[:1]) == [
+        "the base install logged 1 distinct WARNING line (runbot's install build turns yellow); "
+        "first: odoo.fields: Field a.b: unknown parameter 'tracking'"]
+
+
+def test_a_template_build_reports_its_warnings_and_printed_tracebacks(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from odoo_ci import templates
+    from odoo_ci.worker import WorkerResult
+
+    def fake_run_odoo(env, args, events, *, on_event, cancel, timeout, stdout):
+        on_event(warning_event("odoo.fields", "Field a.b: unknown parameter 'tracking'"))
+        stdout.write_text(STRAY + "\n")
+        return WorkerResult(returncode=0)
+
+    monkeypatch.setattr(templates, "run_odoo", fake_run_odoo)
+    monkeypatch.setattr(templates, "odoo_args", lambda *a, **k: [])
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    pg = SimpleNamespace(drop=lambda name: None, installed_modules=lambda name: ["base", "m"],
+                         rename=lambda a, b: None)
+    tm = TemplateManager(make_config(tmp_path / "data"), store, pg, FakeSources())
+
+    template = tm._build("k1", pid, SimpleNamespace(version="18.0", demo=None),
+                         SimpleNamespace(revs={}), tmp_path, ["m"], tmp_path, threading.Event())
+
+    assert template.warnings == [
+        "the base install printed a traceback (runbot's install build fails on it): KeyError: 'k'",
+        "the base install logged 1 distinct WARNING line (runbot's install build turns yellow); "
+        "first: odoo.fields: Field a.b: unknown parameter 'tracking'"]

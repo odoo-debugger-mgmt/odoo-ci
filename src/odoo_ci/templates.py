@@ -10,11 +10,12 @@ from pathlib import Path
 
 from .config import Config
 from .errors import RunCancelled, TemplateError
+from .fingerprint import last_line, result_fingerprint
 from .odoo_cmd import OdooEnv, odoo_args
 from .pgdb import PgAdmin
 from .sources import Snapshot, SourceManager
 from .store import Store
-from .worker import run_odoo
+from .worker import run_odoo, stray_tracebacks
 
 
 @dataclass(frozen=True)
@@ -34,10 +35,28 @@ def install_error(events: list[dict]) -> str:
     return "no error was logged"
 
 
-def install_warnings(events: list[dict]) -> list[str]:
-    """What a successful base install logged that runbot's install build would fail on."""
-    firsts = [(e["logger"], e["message"].partition("\n")[0]) for e in events]
-    return [f"the base install logged an error ({logger}): {first}" for logger, first in firsts]
+def _first(text: str) -> str:
+    return text.partition("\n")[0]
+
+
+def install_warnings(events: list[dict], strays: list[str] = ()) -> list[str]:
+    """What a successful base install did that runbot's install build would colour: ERROR records
+    and printed tracebacks (red), WARNING records (yellow; summed up in one line)."""
+    found = [f"the base install logged an error ({e['logger']}): {_first(e['message'])}"
+             for e in events if e["event"] == "log_error"]
+    for exception in dict.fromkeys(last_line(block) for block in strays):
+        found.append(f"the base install printed a traceback (runbot's install build fails on it): {exception}")
+    distinct: dict[tuple[str, str], dict] = {}
+    for e in events:
+        if e["event"] == "log_warning":
+            test_id = f"log:{e['logger']}"
+            distinct.setdefault((test_id, result_fingerprint(test_id, e["message"], e.get("traceback"))), e)
+    if distinct:
+        first = next(iter(distinct.values()))
+        n = len(distinct)
+        found.append(f"the base install logged {n} distinct WARNING line{'' if n == 1 else 's'} (runbot's "
+                     f"install build turns yellow); first: {first['logger']}: {_first(first['message'])}")
+    return found
 
 
 def template_key(version: str, shas: dict[str, str], content_key: str, scope: list[str],
@@ -72,18 +91,19 @@ class TemplateManager:
         self.pg.drop(tmp)
         self.pg.drop(final)
         log = logdir / "template.log"
-        errors: list[dict] = []
+        events: list[dict] = []
         started = time.monotonic()
         result = run_odoo(env, odoo_args(env, db=tmp, logfile=log, install=roots),
                           logdir / "template.events",
-                          on_event=lambda ev: errors.append(ev) if ev["event"] == "log_error" else None,
+                          on_event=lambda ev: events.append(ev) if ev["event"] in ("log_error", "log_warning")
+                          else None,
                           cancel=cancel, timeout=self.cfg.run_timeout, stdout=logdir / "template.out")
         if result.cancelled:
             self.pg.drop(tmp)
             raise RunCancelled()
         if result.timed_out or result.returncode != 0:
             self.pg.drop(tmp)
-            first = install_error(errors)
+            first = install_error([ev for ev in events if ev["event"] == "log_error"])
             self.store.put_template(key, final, project_id, "failed", error=first)
             reason = "timed out" if result.timed_out else f"exit {result.returncode}"
             raise TemplateError(f"installing {', '.join(roots)} at the base revision failed ({reason}): "
@@ -94,7 +114,7 @@ class TemplateManager:
                                 snapshot={name: str(rev.path) for name, rev in snapshot.revs.items()},
                                 tree=str(tree), build_seconds=time.monotonic() - started)
         self.gc()
-        warnings = install_warnings(errors)
+        warnings = install_warnings(events, stray_tracebacks(logdir / "template.out"))
         return Template(key, final, installed, warnings)
 
     def gc(self) -> list[str]:
