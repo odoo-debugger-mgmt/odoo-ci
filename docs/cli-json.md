@@ -46,6 +46,12 @@ meaning.
 - `mode`: `fast` (default: the tests the change can affect), `full`, `changed`, `module`, `tags`,
   `failed`, `baseline` (a full run of the base branch, queued in the background), `basecheck`
   (the failures of another run, rerun on the base branch).
+- `selection.reasons`: why each spec was selected, one text per rule: `changed in this branch`,
+  `client module depending on a changed module`, `newly in scope: …`, `uses <model>, changed in …`,
+  `uses <model>; high-impact change: …`, `opens a form or runs a browser on <model>, view changed in …`,
+  `ran <Class.method>, changed in <path>` (traced baselines, `[general] trace = true`),
+  `checks every view|model|settings model; changed: …`, `renders every report; changed: …`,
+  `browser test; assets changed: …`.
 - `labels`: failing results (fail + error) by label; only the labels that have failures appear
   (`{}` when nothing failed). `new`: does not fail on the base branch —
   yours. `changed`: the same test also fails on the base branch, but with another error (another
