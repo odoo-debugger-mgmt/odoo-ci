@@ -265,6 +265,14 @@ class Store:
                            (project_id, base_sha, json.dumps(snapshot, sort_keys=True), RESULTS_VERSION))
         return self._with_counts(rows[0]) if rows else None
 
+    def baselines_for_base(self, project_id: int, base_sha: str) -> list[dict]:
+        """Finished baselines of this base commit on any snapshot, recorded by this RESULTS_VERSION,
+        newest first: candidates to carry over an Odoo update."""
+        rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' "
+                           "AND r.status IN ('passed', 'failed') AND r.base_sha = ? AND r.results_version = ? "
+                           "ORDER BY r.id DESC LIMIT 5", (project_id, base_sha, RESULTS_VERSION))
+        return [self._with_counts(r) for r in rows]
+
     def pending_baseline(self, project_id: int) -> dict | None:
         rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' "
                            "AND r.status IN ('queued', 'running') ORDER BY r.id DESC LIMIT 1", (project_id,))

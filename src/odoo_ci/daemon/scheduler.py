@@ -6,7 +6,9 @@ import logging
 from collections.abc import Callable
 
 from ..config import Config
+from ..invalidation import affected
 from ..store import Store
+from ..testspec import spec_modules
 
 _logger = logging.getLogger(__name__)
 FINISHED = ("passed", "failed", "error")
@@ -44,6 +46,23 @@ def label_against(store: Store, run_id: int, base_run_id: int, *, rerun_only: bo
     store.set_labels(labels, changed)
 
 
+def find_reference(cfg: Config, store: Store, project_id: int, version: str, snapshot: dict,
+                   base_sha: str) -> dict | None:
+    """The baseline that labels runs on (snapshot, base commit): the one recorded on exactly these
+    sources, else the latest one on other sources when the Odoo update between them touches
+    neither the framework nor a module it ran (spec §9). A carried one has `carried_from_snapshot`."""
+    exact = store.find_baseline(project_id, snapshot, base_sha)
+    if exact is not None:
+        return exact
+    for baseline in store.baselines_for_base(project_id, base_sha):
+        if not baseline["snapshot"] or not baseline["tags_spec"]:
+            continue
+        scope = spec_modules(baseline["tags_spec"].split(","))
+        if not affected(cfg, version, baseline["snapshot"], snapshot, scope):
+            return {**baseline, "carried_from_snapshot": baseline["snapshot"]}
+    return None
+
+
 def label_warnings(store: Store, run_id: int, base_keys: set[tuple[str, str]]) -> None:
     """Label `run_id`'s unlabelled warnings: `baseline` when the base branch logged the same one
     (same logger and cleaned message, in any test: which test logs it first depends on
@@ -68,18 +87,22 @@ class Scheduler:
         elif run["mode"] == "basecheck":
             self._label_from_check(run)
         elif run["snapshot"] and run["base_sha"]:
-            baseline = self.store.find_baseline(run["project_id"], run["snapshot"], run["base_sha"])
+            baseline = find_reference(self.cfg, self.store, run["project_id"], run["version"], run["snapshot"],
+                                      run["base_sha"])
             if baseline is not None:
                 label_against(self.store, run_id, baseline["id"])
                 label_warnings(self.store, run_id, self.store.warning_keys(baseline["id"]))
             elif self.store.failing_keys(run_id):
                 self._queue(run["project_id"], "basecheck", run["project_root"], from_run=run_id)
-            self.ensure_baseline(run["project_id"], run["project_root"], run["snapshot"], run["base_sha"])
+            self.ensure_baseline(run["project_id"], run["project_root"], run["snapshot"], run["base_sha"],
+                                 run["version"])
 
-    def ensure_baseline(self, project_id: int, root: str, snapshot: dict, base_sha: str) -> int | None:
+    def ensure_baseline(self, project_id: int, root: str, snapshot: dict, base_sha: str,
+                        version: str) -> int | None:
         if not self.cfg.background_baselines:
             return None
-        if self.store.find_baseline(project_id, snapshot, base_sha) or self.store.pending_baseline(project_id):
+        if (find_reference(self.cfg, self.store, project_id, version, snapshot, base_sha)
+                or self.store.pending_baseline(project_id)):
             return None
         return self._queue(project_id, "baseline", root)
 

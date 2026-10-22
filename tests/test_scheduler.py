@@ -343,3 +343,42 @@ def test_a_log_error_in_a_test_whose_base_error_is_gone_is_changed(env):
 
     assert [(r["label"], r["base_message"]) for r in store.results(run, ["fail", "error"])] == \
         [("changed", "known")]
+
+
+SNAP2 = {"odoo": "o2", "enterprise": "e1"}
+
+
+def test_a_baseline_carries_over_an_update_that_misses_its_scope(env, monkeypatch):
+    from odoo_ci.daemon import scheduler as scheduler_mod
+
+    store, pid, scheduler, _ = env
+    seen = []
+    monkeypatch.setattr(scheduler_mod, "affected",
+                        lambda cfg, version, old, new, scope: seen.append((old, new, scope)) or [])
+    baseline = finished(store, pid, "baseline", fails=["test_a"])
+    store.update_run(baseline, tags_spec="/m,/base")
+    run = finished(store, pid, "fast", fails=["test_a", "test_b"], snapshot=SNAP2)
+
+    scheduler.after_run(run)
+
+    assert labels(store, run) == {"test_a": "baseline", "test_b": "new"}
+    assert seen and all(call == (SNAP, SNAP2, {"m", "base"}) for call in seen)
+    assert queued(store, pid) == []  # no basecheck, no new baseline
+    reference = scheduler_mod.find_reference(scheduler.cfg, store, pid, "18.0", SNAP2, "b1")
+    assert reference["id"] == baseline and reference["carried_from_snapshot"] == SNAP
+
+
+def test_a_baseline_does_not_carry_over_an_update_in_its_scope(env, monkeypatch):
+    from odoo_ci.daemon import scheduler as scheduler_mod
+
+    store, pid, scheduler, _ = env
+    monkeypatch.setattr(scheduler_mod, "affected", lambda cfg, version, old, new, scope: ["odoo: m (x.py)"])
+    baseline = finished(store, pid, "baseline", fails=["test_a"])
+    store.update_run(baseline, tags_spec="/m")
+    run = finished(store, pid, "fast", fails=["test_a"], snapshot=SNAP2)
+
+    scheduler.after_run(run)
+
+    assert labels(store, run) == {"test_a": None}
+    assert ("basecheck", run) in queued(store, pid) and ("baseline", None) in queued(store, pid)
+    assert scheduler_mod.find_reference(scheduler.cfg, store, pid, "18.0", SNAP2, "b1") is None

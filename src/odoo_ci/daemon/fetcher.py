@@ -49,7 +49,8 @@ class Fetcher:
                 if self.scheduler is not None:
                     base = merge_base(resolved.root, "HEAD", resolved.base_ref)
                     snapshot = self.sources.current(resolved.version).shas()
-                    self.scheduler.ensure_baseline(project["id"], str(resolved.root), snapshot, base)
+                    self.scheduler.ensure_baseline(project["id"], str(resolved.root), snapshot, base,
+                                                   resolved.version)
             except OdooCiError as e:
                 results[key] = str(e)
         self.store.set_meta("last_fetch", str(now))

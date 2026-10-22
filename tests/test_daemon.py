@@ -255,8 +255,8 @@ def test_fetcher_ensures_a_baseline_for_each_active_project(tmp_path):
 
     Fetcher(cfg, store, FakeSources(), scheduler=scheduler).tick(1_000_000.0)
 
-    [(project_id, root, snapshot, base)] = calls
-    assert (project_id, root, snapshot) == (pid, str(repo), {"odoo": "abc"}) and len(base) == 40
+    [(project_id, root, snapshot, base, version)] = calls
+    assert (project_id, root, snapshot, version) == (pid, str(repo), {"odoo": "abc"}, "18.0") and len(base) == 40
 
 
 def test_results_can_be_filtered_by_label(api):

@@ -19,6 +19,7 @@ from ..gitutil import merge_base, repo_root
 from ..project import resolve_project
 from ..runner import MODES, ON_BASE_MODES, screenshots_for
 from ..store import Store
+from .scheduler import find_reference
 
 DASHBOARD = Path(__file__).parent.parent / "dashboard.html"  # served at /: odoo-ci dashboard
 
@@ -127,7 +128,8 @@ def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
         base = merge_base(project.root, "HEAD", project.base_ref)
         snapshot = sources.current(project.version).shas()
         return {"project": project.name, "base_ref": project.base_ref, "base_sha": base,
-                "snapshot": snapshot, "baseline": store.find_baseline(project_id, snapshot, base),
+                "snapshot": snapshot,
+                "baseline": find_reference(cfg, store, project_id, project.version, snapshot, base),
                 "pending": store.pending_baseline(project_id)}
 
     @app.get("/sources")
