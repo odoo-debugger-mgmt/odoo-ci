@@ -114,7 +114,7 @@ def test_summary_variants_say_what_to_do():
 
     only_base = squash(render(ui.render_run, run(labels={"baseline": 2}), [FAIL_BASE], now=NOW))
     assert only_base[0].startswith("✗ run 42 failed in 6m40s (0 yours, 2 not yours) ·")
-    assert "✓ nothing of yours failed: every failure also fails on the base branch" in only_base
+    assert "✓ nothing of yours failed: every failure also fails on the base branch or passed on a retry" in only_base
     assert not any(line.startswith("next:") for line in only_base)
 
     unlabelled = squash(render(ui.render_run, run(labels={"unlabelled": 2}), [], now=NOW))
@@ -602,3 +602,18 @@ def test_explain_groups_view_and_report_reasons():
     assert "forms and tours on changed views 2" in lines
     assert "sale.order 2 ← psae_x/views/sale.xml: view v1" in lines
     assert "standard checks TestReports (reports)" in lines
+
+
+FAIL_FLAKY = {**FAIL_NEW, "id": 349, "klass": "TestTour", "message": "tour timed out", "label": "flaky"}
+
+
+def test_flaky_failures_are_counted_and_collapsed():
+    lines = squash(render(ui.render_run, run(labels={"new": 1, "flaky": 1}), [FAIL_NEW, FAIL_FLAKY], now=NOW))
+    assert lines[0].startswith("✗ run 42 failed in 6m40s (1 yours, 1 flaky) ·")
+    assert "flaky (failed, then passed on a retry) 1 · odoo-ci failures 42 --label flaky" in lines
+    only = squash(render(ui.render_run, run(labels={"flaky": 2}), [FAIL_FLAKY], now=NOW))
+    assert only[0].startswith("✗ run 42 failed in 6m40s (0 yours, 2 flaky) ·")
+    assert "✓ nothing of yours failed: every failure also fails on the base branch or passed on a retry" in only
+    detail = render(ui.render_failure, FAIL_FLAKY, root=None)
+    assert "flaky: failed, then passed when retried on a fresh database" in detail
+    assert ui.run_result(run(labels={"new": 1, "flaky": 2})) == "1 new · 2 flaky"

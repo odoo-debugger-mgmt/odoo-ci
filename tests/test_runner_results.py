@@ -176,3 +176,37 @@ def test_screenshots_of_a_reused_result_come_from_the_run_that_took_them(tmp_pat
 
     assert screenshots_for(cfg, reused) == [str(shots / "test_tour_failure.png")]
     assert screenshots_for(cfg, {**reused, "logfile": None}) == []
+
+
+def browser_index():
+    from odoo_ci.index import ModuleIndex
+    from odoo_ci.index import TestClass as IndexedClass
+    return {"web": ModuleIndex("web", (), (IndexedClass("web", "TestTours", True, True, True, ()),
+                                           IndexedClass("web", "TestPlain", True, True, False, ())))}
+
+
+def failed(rid, klass, method="test_a", worker=0, test_id=None, status="fail"):
+    return {"id": rid, "test_id": test_id or f"odoo.addons.web.tests.t.{klass}.{method}", "module": "web",
+            "klass": klass, "method": method, "status": status, "worker": worker}
+
+
+def test_retry_candidates():
+    from odoo_ci.runner import retry_candidates
+
+    results = [failed(1, "TestTours"), failed(2, "TestPlain"), failed(3, "TestTours", "test_b", worker=2),
+               failed(4, "TestTours", test_id="log:odoo.addons.web"), failed(5, "TestTours", "test_c", status="error")]
+
+    assert retry_candidates(results, browser_index(), workers=2) == ["/web:TestTours.test_a", "/web:TestTours.test_c"]
+    many = [failed(i, "TestTours", f"test_{i}") for i in range(11)]
+    assert retry_candidates(many, browser_index(), workers=2) == []  # a shared cause, not flakiness
+
+
+def test_retry_labels_only_tests_that_pass_again():
+    from odoo_ci.runner import flaky_ids
+
+    results = [failed(1, "TestTours"), failed(2, "TestTours", "test_b"),
+               failed(3, "TestTours", test_id="log:odoo.addons.web"),  # logged during test_a
+               failed(4, "TestTours", "test_b", test_id="log:odoo.addons.web")]
+    retried = {"web:TestTours.test_a": "pass", "web:TestTours.test_b": "fail"}
+
+    assert flaky_ids(results, retried) == [1, 3]

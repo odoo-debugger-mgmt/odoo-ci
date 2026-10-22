@@ -225,11 +225,12 @@ def yours_text(run: dict) -> str:
     labels = run.get("labels") or {}
     if run["mode"] in ON_BASE or not any(labels.values()):
         return ""
-    new, changed, unlabelled, baseline = (labels.get(key, 0)
-                                          for key in ("new", "changed", "unlabelled", "baseline"))
+    new, changed, unlabelled, baseline, flaky = (labels.get(key, 0) for key in
+                                                 ("new", "changed", "unlabelled", "baseline", "flaky"))
     parts = [f"{new} yours" if new or not unlabelled else "",
              f"{changed} changed" if changed else "",
              f"{unlabelled} not labelled yet" if unlabelled else "",
+             f"{flaky} flaky" if flaky else "",
              f"{baseline} not yours" if baseline else ""]
     return ", ".join(p for p in parts if p)
 
@@ -330,12 +331,15 @@ def _label_groups(con: Console, run: dict, failures: list[dict]) -> None:
             con.print(failure_line(r, indent=4))
         if n > NEW_SHOWN:
             con.print(f"    … {n - NEW_SHOWN} more: odoo-ci failures {rid} --label unlabelled")
+    if labels.get("flaky"):
+        con.print(f"  {FLAKY_TITLE} {labels['flaky']} {DOT} odoo-ci failures {rid} --label flaky")
     if labels.get("baseline"):
         con.print(f"  not yours (baseline: also failing on the base branch) {labels['baseline']} "
                   f"{DOT} odoo-ci failures {rid} --label baseline")
-        if not labels.get("new") and not labels.get("changed") and not labels.get("unlabelled"):
-            con.print(Text(f"  {OK} nothing of yours failed: every failure also fails on the base branch",
-                           style="green"))
+    if (labels.get("baseline") or labels.get("flaky")) and not any(
+            labels.get(key) for key in ("new", "changed", "unlabelled")):
+        con.print(Text(f"  {OK} nothing of yours failed: every failure also fails on the base branch "
+                       "or passed on a retry", style="green"))
 
 
 def render_run(con: Console, run: dict, failures: list[dict], *, now: float, new_warnings=()) -> None:
@@ -409,7 +413,8 @@ def run_result(run: dict) -> str:
     failing = counts.get("fail", 0) + counts.get("error", 0)
     if run["mode"] in ON_BASE:
         return f"base branch: {failing} failing" if failing else "base branch: all passed"
-    parts = [f"{labels[key]} {key}" for key in ("new", "changed", "unlabelled", "baseline") if labels.get(key)]
+    parts = [f"{labels[key]} {key}" for key in ("new", "changed", "unlabelled", "flaky", "baseline")
+             if labels.get(key)]
     new_warnings = (run.get("log_warnings") or {}).get("new")
     if new_warnings:
         parts.append(plural(new_warnings, "new warning"))
@@ -435,9 +440,12 @@ def render_runs(con: Console, runs: list[dict], *, now: float) -> None:
 
 
 CHANGED_TITLE = "changed (fails on the base branch with another error)"
-LABEL_GROUPS = (("new", "yours (new)"), ("changed", CHANGED_TITLE), (None, "not labelled yet"),
+FLAKY_TITLE = "flaky (failed, then passed on a retry)"
+LABEL_GROUPS = (("new", "yours (new)"), ("changed", CHANGED_TITLE), (None, "not labelled yet"), ("flaky", FLAKY_TITLE),
                 ("baseline", "not yours (baseline: also failing on the base branch)"))
 LABEL_MEANING = {"new": "yours: does not fail on the base branch",
+                 "flaky": "flaky: failed, then passed when retried on a fresh database (not yours; "
+                          "a tour or JS suite that does not always pass)",
                  "changed": "changed: fails on the base branch too, with another error "
                             "(check whether this change caused it)",
                  "baseline": "not yours: also fails on the base branch with the same sources",

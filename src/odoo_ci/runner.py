@@ -129,6 +129,35 @@ def inputs_key(*, mode: str, tree_key: str, base_sha: str, snapshot: dict, specs
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
 
 
+MAX_RETRIED = 10  # more failed browser tests than this: a shared cause (assets, a broken view), no retry
+
+
+def retry_candidates(results: list[dict], test_index: dict[str, ModuleIndex], workers: int,
+                     limit: int | None = MAX_RETRIED) -> list[str]:
+    """Specs of the failed post_install browser tests (tours, JS suites) to retry once: worker
+    results (not the at_install part, `worker == workers`) of classes the index marks `browser`.
+    None when more than MAX_RETRIED failed."""
+    specs: list[str] = []
+    for r in results:
+        if (r["status"] not in ("fail", "error") or r["test_id"].startswith(("log:", "stderr"))
+                or r.get("worker") is None or r["worker"] >= workers or not r.get("klass") or not r.get("method")):
+            continue
+        entry = test_index.get(r["module"])
+        if entry and any(t.klass == r["klass"] and t.browser for t in entry.tests):
+            spec = f"/{r['module']}:{r['klass']}.{r['method']}"
+            if spec not in specs:
+                specs.append(spec)
+    return specs if limit is None or len(specs) <= limit else []
+
+
+def flaky_ids(results: list[dict], retried: dict[str, str]) -> list[int]:
+    """Results to label `flaky`: failures of a test that passed on its retry (`retried`:
+    "module:Class.method" → status), and the errors logged while it ran."""
+    passed = {key for key, status in retried.items() if status == "pass"}
+    return [r["id"] for r in results if r["status"] in ("fail", "error") and r.get("klass") and r.get("method")
+            and f"{r['module']}:{r['klass']}.{r['method']}" in passed]
+
+
 def result_from_event(event: dict, worker: int | None, logfile: Path) -> dict:
     failed = event["status"] in ("fail", "error")
     return {"test_id": event["test"], "module": event.get("module"), "klass": event.get("klass"),
@@ -407,7 +436,8 @@ class Runner:
         shards = self._shards(run, specs, index,
                               lambda modules: self._test_index(modules, index, project, snapshot, tree))
         return self._run_tests(run_id, env, prepared, shards, rdir, cancel, dbs,
-                               exclude=exclude, at_install=at_install, found=found, known=known)
+                               exclude=exclude, at_install=at_install, found=found, known=known,
+                               test_index=lambda modules: self._test_index(modules, index, project, snapshot, tree))
 
     @staticmethod
     def _packages(python: Path) -> dict[str, str] | None:
@@ -572,7 +602,7 @@ class Runner:
     def _run_tests(self, run_id: int, env: OdooEnv, prepared: str, shards: list[list[str]],
                    rdir: Path, cancel: threading.Event, dbs: list[str], *,
                    exclude: tuple[str, ...] = (), at_install: AtInstall | None = None,
-                   found: WarningCollector, known: list[dict] = ()) -> str:
+                   found: WarningCollector, known: list[dict] = (), test_index=None) -> str:
         """`known`: install errors and printed tracebacks the run already has (the head install of a
         `--full` run), which its at_install part, installing the same tree, would report again."""
         self.store.update_run(run_id, workers=len(shards))
@@ -582,11 +612,9 @@ class Runner:
         problems: list[str] = []
 
         def work(i: int, specs: list[str]) -> None:
-            db = prepared
-            if len(shards) > 1:
-                db = f"{prepared}_w{i}"
-                dbs.append(db)
-                self.pg.clone(prepared, db)
+            db = f"{prepared}_w{i}"  # a clone even for one worker: `prepared` stays fresh for retries
+            dbs.append(db)
+            self.pg.clone(prepared, db)
             log = rdir / f"worker-{i}.log"
 
             def on_event(event: dict) -> None:
@@ -633,6 +661,9 @@ class Runner:
                 t.start()
             for t in threads:
                 t.join()
+        self._check(cancel)
+        if not problems and test_index is not None:
+            self._retry_browser_failures(run_id, env, prepared, len(shards), rdir, cancel, dbs, exclude, test_index)
         for result in found.results():  # one per distinct warning: prepare, workers, at_install part
             self.store.add_result(run_id, result)
         self._check(cancel)
@@ -641,6 +672,43 @@ class Runner:
             return "error"
         counts = self.store.get_run(run_id)["counts"]
         return "failed" if counts.get("fail") or counts.get("error") else "passed"
+
+    def _retry_browser_failures(self, run_id: int, env: OdooEnv, prepared: str, workers: int, rdir: Path,
+                                cancel: threading.Event, dbs: list[str], exclude: tuple[str, ...],
+                                test_index) -> None:
+        """Retry the failed browser tests once, in one process on a fresh clone of the prepared
+        database (spec "Tours"): a test that passes then is labelled `flaky`, with what it logged.
+        The retry's own results are not stored."""
+        results = self.store.results(run_id, ["fail", "error"])
+        modules = {r["module"] for r in results if r.get("module")}
+        if not modules:
+            return
+        specs = retry_candidates(results, test_index(modules), workers, limit=None)
+        if len(specs) > MAX_RETRIED:
+            self.store.add_warning(run_id, f"{len(specs)} browser tests failed: not retried (more than "
+                                           f"{MAX_RETRIED} points to a shared cause, not flakiness)")
+            return
+        if not specs:
+            return
+        db = f"{prepared}_retry"
+        dbs.append(db)
+        self.pg.clone(prepared, db)
+        retried: dict[str, str] = {}
+
+        def on_event(event: dict) -> None:
+            if event["event"] == "result":
+                retried[f"{event.get('module')}:{event.get('klass')}.{event.get('method')}"] = event["status"]
+
+        run_odoo(env, odoo_args(env, db=db, logfile=rdir / "retry.log", test_tags=worker_tags(specs, exclude),
+                                http_port=self.cfg.http_port_base + workers + 1, screenshots=rdir / "screenshots"),
+                 rdir / "retry.events", on_event=on_event, cancel=cancel, timeout=self.cfg.run_timeout,
+                 stdout=rdir / "retry.out")
+        ids = flaky_ids(results, retried)
+        if ids:
+            self.store.set_labels({result_id: "flaky" for result_id in ids})
+            passed = sum(1 for status in retried.values() if status == "pass")
+            self.store.add_warning(run_id, f"{passed} of {len(specs)} failed browser tests passed on a retry "
+                                           "on a fresh database: labelled flaky")
 
     def _at_install_part(self, run_id: int, env: OdooEnv, plan: AtInstall, exclude: tuple[str, ...],
                          worker: int, rdir: Path, cancel: threading.Event, dbs: list[str],

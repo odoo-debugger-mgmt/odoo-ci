@@ -511,3 +511,38 @@ def test_an_identical_second_run_reuses_the_results(stack):
     rdir = stack.runner.cfg.data_dir / "runs"
     assert not list((rdir / str(second["id"])).glob("worker-*.log"))
     assert third["reused_from"] is None and list((rdir / str(third["id"])).glob("worker-*.log"))
+
+
+def test_a_browser_test_that_fails_once_is_flaky(stack, tmp_path):
+    import uuid
+
+    marker = f"odooci-flaky-{uuid.uuid4().hex}"
+    files = {
+        "psae_flaky/__init__.py": "",
+        "psae_flaky/__manifest__.py": manifest(license="LGPL-3"),
+        "psae_flaky/tests/__init__.py": "from . import test_flaky\n",
+        "psae_flaky/tests/test_flaky.py": (
+            "import os\nimport tempfile\n\nfrom odoo.tests import TransactionCase, tagged\n\n\n"
+            "@tagged('post_install', '-at_install')\n"
+            "class TestFlakyTour(TransactionCase):\n"
+            "    def _never_called(self):\n"
+            "        self.browser_js('/', '')  # the index counts the class as a browser test\n\n"
+            "    def test_once(self):\n"
+            f"        path = os.path.join(tempfile.gettempdir(), {marker!r})\n"
+            "        if not os.path.exists(path):\n"
+            "            open(path, 'w').close()\n"
+            "            self.fail('the first attempt fails')\n"),
+    }
+    repo = make_repo(tmp_path / "psae-flaky", files, branch=f"{stack.version}-flaky")
+    add_origin(repo, tmp_path / "psae-flaky-origin.git", ["staging"])
+    pid = stack.store.upsert_project(repo, repo.name, stack.version)
+    run_id = stack.store.create_run(pid, "module", {"repo": str(repo), "mode": "module", "modules": ["psae_flaky"],
+                                                    "tags": None, "from_run": None, "reuse": False})
+    shutil.rmtree(stack.runner.cfg.data_dir / "runs" / str(run_id), ignore_errors=True)
+    stack.runner.execute(run_id, threading.Event())
+    run = stack.store.get_run(run_id)
+
+    [result] = [r for r in stack.store.results(run_id) if r["method"] == "test_once"]
+    assert result["status"] == "fail" and result["label"] == "flaky", result
+    assert any("passed on a retry" in w for w in run["warnings"])
+    assert run_databases(stack, run_id) == []

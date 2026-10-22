@@ -87,7 +87,7 @@ app.add_typer(hook_app, name="hook")
 EXIT_BY_STATUS = {"passed": 0, "failed": 1}
 FINISHED = ("passed", "failed", "error")
 ON_BASE_MODES = ("baseline", "basecheck")  # runs of the base branch, not of your working tree
-LABELS = ("new", "changed", "baseline", "unlabelled")
+LABELS = ("new", "changed", "flaky", "baseline", "unlabelled")
 ODOOLS = Path("~/Dev/odools.toml")
 
 
@@ -285,7 +285,7 @@ def results(
 @app.command(epilog=_examples("failures"))
 def failures(
     run_id: int = _run_id_argument(),
-    label: Optional[str] = typer.Option(None, "--label", help="new, changed, baseline or unlabelled.",
+    label: Optional[str] = typer.Option(None, "--label", help="new, changed, flaky, baseline or unlabelled.",
                                         autocompletion=_complete_labels),
     show_all: bool = typer.Option(False, "--all", help="Also list the baseline failures one by one."),
     as_json: bool = _json_option(),
@@ -294,7 +294,7 @@ def failures(
     params = {"status": "fail,error"}
     if label is not None:
         if label not in LABELS:
-            _fail("--label must be new, changed, baseline or unlabelled")
+            _fail("--label must be new, changed, flaky, baseline or unlabelled")
         params["label"] = label
     client = _get_client()
 
