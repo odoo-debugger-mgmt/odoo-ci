@@ -317,3 +317,13 @@ def test_fields_declared_with_imported_field_classes_are_indexed():
     node = _ast.parse("class P(models.Model):\n    _inherit = 'res.partner'\n    x_code = Char()\n"
                       "    x_ref = Many2one('res.users')\n    helper = make_helper()\n").body[0]
     assert class_members(node) == (["x_code", "x_ref"], [])
+
+
+def test_methods_every_model_gets_from_the_base_model_are_defined_elsewhere():
+    from odoo_ci.index import Members
+    members = Members(by_model={"base": {"web": frozenset({"web_read"})},
+                                "sale.order": {"psae_x": frozenset({"web_read", "x_own"})}},
+                      parents={}, orm=frozenset())
+
+    assert members.defined_elsewhere("sale.order", "web_read", "psae_x")  # `_inherit = 'base'` in web
+    assert not members.defined_elsewhere("sale.order", "x_own", "psae_x")

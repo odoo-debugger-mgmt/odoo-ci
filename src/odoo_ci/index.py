@@ -164,11 +164,12 @@ class Members:
     orm: frozenset[str]
 
     def defined_elsewhere(self, model: str, name: str, module: str) -> bool:
-        """Whether `name` exists on `model` without `module`: in another module, a mixin or the ORM."""
+        """Whether `name` exists on `model` without `module`: in another module, a mixin, the `base`
+        model or the ORM."""
         if name in self.orm:
             return True
         seen: set[str] = set()
-        todo = [model]
+        todo = [model, "base"]  # every model inherits the `base` model (`_inherit = 'base'` extends it)
         while todo:
             current = todo.pop()
             if current in seen:
