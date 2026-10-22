@@ -5,6 +5,7 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .fingerprint import result_fingerprint
@@ -134,6 +135,18 @@ class Store:
         with self._lock:
             rows = self._db.execute(sql, params).fetchall()
         return [_decode(r) for r in rows]
+
+    @contextmanager
+    def _transaction(self):
+        """One transaction for many writes: in autocommit mode each row is synced to disk on its own."""
+        with self._lock:
+            self._db.execute("BEGIN")
+            try:
+                yield
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._db.execute("COMMIT")
 
     def _exec(self, sql: str, params=()) -> int:
         with self._lock:
@@ -281,12 +294,13 @@ class Store:
             changed = [(fp, r["id"]) for r in rows
                        if (fp := result_fingerprint(r["test_id"], r["message"], r["traceback"]))
                        != r["fingerprint"]]
-            self._db.executemany("UPDATE results SET fingerprint = ? WHERE id = ?", changed)
+            with self._transaction():
+                self._db.executemany("UPDATE results SET fingerprint = ? WHERE id = ?", changed)
         return len(changed)
 
     def set_labels(self, labels: dict[int, str], base_messages: dict[int, str | None] | None = None) -> None:
         """Set `label`, and `base_message` (the base branch's error) for the ids in `base_messages`."""
-        with self._lock:
+        with self._transaction():
             self._db.executemany("UPDATE results SET label = ? WHERE id = ?",
                                  [(label, result_id) for result_id, label in labels.items()])
             self._db.executemany("UPDATE results SET base_message = ? WHERE id = ?",

@@ -454,3 +454,43 @@ def test_base_messages_and_changed_labels_are_stored(store, tmp_path):
     listed = store.results(run_id, ["fail"])
     assert [(r["label"], r["base_message"]) for r in listed] == [("changed", "NameError: x"), (None, None)]
     assert store.result(first)["base_message"] == "NameError: x"
+
+
+def traced(store) -> list[str]:
+    statements: list[str] = []
+    store._db.set_trace_callback(statements.append)
+    return statements
+
+
+def in_one_transaction(statements: list[str], update: str) -> bool:
+    """Every `update` statement runs between one BEGIN and the COMMIT after it (autocommit would
+    sync the file once per row: seconds on the first start after an upgrade)."""
+    updates = [i for i, s in enumerate(statements) if s.startswith(update)]
+    begins = [i for i, s in enumerate(statements) if s.startswith("BEGIN")]
+    commits = [i for i, s in enumerate(statements) if s.startswith("COMMIT")]
+    return bool(updates and begins and commits) and begins[0] < updates[0] and updates[-1] < commits[0] \
+        and not any(begins[0] < i < updates[-1] for i in commits)
+
+
+def test_back_filling_fingerprints_is_one_transaction(tmp_path):
+    path = tmp_path / "s.sqlite"
+    store = Store(path)
+    _, run_id = new_run(store, tmp_path / "repo")
+    for n in range(3):
+        store.add_result(run_id, fail_result(message=f"boom {n}", fingerprint=None))
+    statements = traced(store)
+
+    assert store.refresh_fingerprints() == 3
+
+    assert in_one_transaction(statements, "UPDATE results SET fingerprint")
+
+
+def test_labels_are_set_in_one_transaction(store, tmp_path):
+    _, run_id = new_run(store, tmp_path / "repo")
+    ids = [store.add_result(run_id, fail_result(message=f"boom {n}")) for n in range(3)]
+    statements = traced(store)
+
+    store.set_labels({i: "changed" for i in ids}, {i: "old" for i in ids})
+
+    assert in_one_transaction(statements, "UPDATE results SET")
+    assert {r["label"] for r in store.results(run_id)} == {"changed"}

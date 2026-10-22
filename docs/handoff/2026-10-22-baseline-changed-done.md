@@ -59,7 +59,7 @@
   - the replay number is 38, not the plan's 29 (see above);
   - `test_log_errors_match_the_baseline_only_with_the_same_fingerprint` is back to `"other": "new"`.
 - **Tests:**
-  - unit: 451 passed, 28 skipped (433 before);
+  - unit: 453 passed, 28 skipped (433 before);
   - real-Odoo suite (18.0): 476 passed in 17 min, 0 skipped (run on b8df3ed, before the review fix; the fix touches only `label_against`, which no real-Odoo test exercises, and the unit suite after it is green);
   - new tests:
     - `test_failures_are_stored_with_a_fingerprint`, `test_reopening_fills_in_fingerprints_of_old_failures`,
@@ -77,12 +77,14 @@
     logger, so a new error read `changed` with an unrelated `base_message`. Also fixed: an extra error next to
     the base's own one in the same test.
   - Deferred minors:
-    - `refresh_fingerprints` and `set_labels` commit row by row (`isolation_level=None`, ~2 ms/row).
-      - The user's first start after upgrading back-fills 1,849 rows, about 4 s.
-      - A store with 20k such rows would exceed `client.ensure_running`'s 15 s wait.
-      - Fix: wrap the UPDATEs in `BEGIN`/`COMMIT`.
     - The next step for a run with only `changed` failures does not mention `rerun-failed`.
     - The `failures` examples in `cli.py` do not mention `changed`.
+- **Fixed after the review, at the user's request:** `refresh_fingerprints` and `set_labels` committed row by row
+  (`isolation_level=None`). They now run in one transaction (`Store._transaction`).
+  - On a copy of the user's store on `/home`, the first open after the upgrade back-fills fingerprints. It took
+    21.3 s before the fix (more than `client.ensure_running`'s 15 s wait) and takes 0.7 s now.
+  - In `$TMPDIR` (in memory) both take under 1 s: time disk-bound things on `/home`.
+  - Tests: `test_back_filling_fingerprints_is_one_transaction`, `test_labels_are_set_in_one_transaction`.
 - **Known limit** (Covered 31): the cleaners keep record ids on purpose. An assertion naming a record id that
   differs between base and branch reads `changed`. The replay found none.
 
@@ -91,9 +93,6 @@ The timeline is `docs/roadmap.md`. Next three:
 1. **Template builds: stray tracebacks/warnings; "no network on runbot"** (roadmap #4, gap 9).
 2. **`--full` from a template of the head tree** (roadmap #5–6, gap 3).
 3. **Parity check** of one `--full` run against a real psxrunbot build (roadmap #7).
-
-Before the next session, consider the one-line transaction fix for the back-fill (deferred minor above). The
-user's daemon back-fills on its first start after reinstalling.
 
 ## Lessons (new this session)
 - A result's "identity" `(test_id, klass, method)` names a test only when `klass` is set. `stderr` and `log:`
