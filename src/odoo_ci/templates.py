@@ -12,6 +12,7 @@ from pathlib import Path
 from .config import Config
 from .errors import RunCancelled, TemplateError
 from .fingerprint import last_line, result_fingerprint
+from .invalidation import affected
 from .manifest import ModuleInfo
 from .odoo_cmd import OdooEnv, odoo_args
 from .pgdb import PgAdmin
@@ -128,9 +129,35 @@ class TemplateManager:
         if row and row["status"] == "ready" and self.pg.exists(row["dbname"]):
             self.store.touch_template(key)
             return Template(key, row["dbname"], row["installed"], [])
+        params = {"version": env.version, "shas": snapshot.shas(), "client": content_key, "scope": sorted(scope),
+                  "demo": env.demo}
+        carried = self._carry(key, project_id, params, snapshot, tree)
+        if carried is not None:
+            return carried
         if on_build is not None:
             on_build()
-        return self._build(key, project_id, env, snapshot, tree, roots, logdir, cancel)
+        return self._build(key, project_id, env, snapshot, tree, roots, logdir, cancel, params)
+
+    def _carry(self, key: str, project_id: int, params: dict, snapshot: Snapshot, tree: Path) -> Template | None:
+        """A ready template of the same client tree, scope and demo on other Odoo sources, when the
+        update between them touches neither the framework nor a module in scope (spec §9): reused
+        under this key, same database."""
+        same = {k: v for k, v in params.items() if k != "shas"}
+        for row in self.store.list_templates():  # most recently used first
+            old = row["params"] or {}
+            if (row["status"] != "ready" or row["kind"] is not None or row["project_id"] != project_id
+                    or {k: v for k, v in old.items() if k != "shas"} != same or not self.pg.exists(row["dbname"])):
+                continue
+            if affected(self.cfg, params["version"], old["shas"], params["shas"], set(params["scope"])):
+                continue
+            self.store.put_template(key, row["dbname"], project_id, "ready", installed=row["installed"],
+                                    snapshot={name: str(rev.path) for name, rev in snapshot.revs.items()},
+                                    tree=str(tree), params=params, carried_from=row["key"])
+            moved = ", ".join(f"{name}@{sha[:8]}" for name, sha in sorted(old["shas"].items())
+                              if params["shas"].get(name) != sha)
+            return Template(key, row["dbname"], row["installed"],
+                            [f"template carried over from {moved} (the Odoo update touches nothing in this scope)"])
+        return None
 
     def ensure_head(self, *, project_id: int, env: OdooEnv, snapshot: Snapshot, tree: Path,
                     roots: list[str], scope: list[str], index: dict[str, ModuleInfo], logdir: Path,
@@ -182,7 +209,7 @@ class TemplateManager:
             raise RunCancelled()
         return result, events, stray_tracebacks(logdir / "template.out")
 
-    def _build(self, key, project_id, env, snapshot, tree, roots, logdir, cancel) -> Template:
+    def _build(self, key, project_id, env, snapshot, tree, roots, logdir, cancel, params=None) -> Template:
         tmp, final = f"odooci_tmp_{key}", f"odooci_tpl_{key}"
         log = logdir / "template.log"
         started = time.monotonic()
@@ -198,7 +225,7 @@ class TemplateManager:
         self.pg.rename(tmp, final)
         self.store.put_template(key, final, project_id, "ready", installed=installed,
                                 snapshot={name: str(rev.path) for name, rev in snapshot.revs.items()},
-                                tree=str(tree), build_seconds=time.monotonic() - started)
+                                tree=str(tree), build_seconds=time.monotonic() - started, params=params)
         self.gc()
         warnings = install_warnings(events, strays)
         return Template(key, final, installed, warnings)
@@ -209,8 +236,10 @@ class TemplateManager:
         head = [t for t in ready if t["kind"] == "head"]
         dropped = []
         for template in base[self.cfg.max_templates:] + head[MAX_HEAD_TEMPLATES:]:
-            self.pg.drop(template["dbname"])
             self.store.delete_template(template["key"])
+            if any(t["dbname"] == template["dbname"] for t in self.store.list_templates() if t["status"] == "ready"):
+                continue  # a carried-over template still uses this database
+            self.pg.drop(template["dbname"])
             dropped.append(template["dbname"])
         keep: set[Path] = set()
         for template in self.store.list_templates():

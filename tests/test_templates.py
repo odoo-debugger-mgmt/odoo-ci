@@ -365,3 +365,58 @@ def test_the_head_key_covers_in_tree_modules_the_roots_depend_on(tmp_path, monke
     tm.ensure_head(**kwargs)
 
     assert len(builds) == 2
+
+
+def base_manager(tmp_path, monkeypatch, affected_reasons):
+    from types import SimpleNamespace
+
+    from odoo_ci import templates
+    from odoo_ci.worker import WorkerResult
+
+    builds, dropped = [], []
+    monkeypatch.setattr(templates, "run_odoo", lambda env, args, events, **kw: builds.append(args)
+                        or WorkerResult(returncode=0))
+    monkeypatch.setattr(templates, "odoo_args", lambda env, **kw: ["-i", ",".join(kw["install"])])
+    monkeypatch.setattr(templates, "affected", lambda cfg, version, old, new, scope: affected_reasons)
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    pg = SimpleNamespace(drop=dropped.append, installed_modules=lambda name: ["base", "m"],
+                         rename=lambda a, b: None, exists=lambda name: True)
+    tm = TemplateManager(make_config(tmp_path / "data", max_templates=1), store, pg, FakeSources())
+    old_key = template_key("18.0", {"odoo": "a"}, "c", ["base", "m"], None)
+    store.put_template(old_key, f"odooci_tpl_{old_key}", pid, "ready", installed=["base", "m"], snapshot={},
+                       tree="/t", params={"version": "18.0", "shas": {"odoo": "a"}, "client": "c",
+                                          "scope": ["base", "m"], "demo": None})
+    kwargs = dict(project_id=pid, env=SimpleNamespace(version="18.0", demo=None),
+                  snapshot=SimpleNamespace(shas=lambda: {"odoo": "b"}, revs={}), content_key="c", tree=tmp_path,
+                  roots=["m"], scope=["base", "m"], logdir=tmp_path, cancel=threading.Event())
+    return tm, store, kwargs, builds, dropped, old_key
+
+
+def test_a_template_is_carried_over_when_the_update_misses_the_scope(tmp_path, monkeypatch):
+    tm, store, kwargs, builds, dropped, old_key = base_manager(tmp_path, monkeypatch, [])
+
+    template = tm.ensure(**kwargs)
+
+    assert builds == [] and template.dbname == f"odooci_tpl_{old_key}"
+    assert template.warnings and "carried over" in template.warnings[0]
+    assert store.get_template(template.key)["carried_from"] == old_key
+
+
+def test_a_template_is_rebuilt_when_the_update_touches_the_scope(tmp_path, monkeypatch):
+    tm, store, kwargs, builds, dropped, old_key = base_manager(tmp_path, monkeypatch, ["odoo: m (x.py)"])
+
+    template = tm.ensure(**kwargs)
+
+    assert len(builds) == 1 and template.dbname != f"odooci_tpl_{old_key}"
+
+
+def test_gc_keeps_a_database_another_row_uses(tmp_path, monkeypatch):
+    tm, store, kwargs, builds, dropped, old_key = base_manager(tmp_path, monkeypatch, [])
+    time.sleep(0.01)
+    template = tm.ensure(**kwargs)  # carried: two rows, one database; max_templates is 1
+
+    tm.gc()
+
+    assert {t["key"] for t in store.list_templates()} == {template.key}
+    assert dropped == []  # the old row went, its database stays: the carried row uses it
