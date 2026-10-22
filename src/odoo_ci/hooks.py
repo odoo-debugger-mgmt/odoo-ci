@@ -89,7 +89,8 @@ MODES = ("warn", "block")
 def read_push_refs(stdin_text: str, head: str) -> tuple[bool, str | None]:
     """From the refs git gives a pre-push hook (`<local ref> <local sha> <remote ref> <remote sha>`
     per line): whether to run, and a note when HEAD (what gets tested) is not what is pushed."""
-    pushed = [line.split()[1] for line in stdin_text.splitlines() if len(line.split()) == 4]
+    pushed = [line.split()[1] for line in stdin_text.splitlines()
+              if len(line.split()) == 4 and not line.split()[0].startswith("refs/tags/")]  # tags: no new code
     pushed = [sha for sha in pushed if sha != ZERO_SHA]  # deleting a remote branch pushes nothing
     if not pushed:
         return False, None

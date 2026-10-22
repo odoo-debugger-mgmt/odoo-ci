@@ -203,3 +203,12 @@ def config_hook(tmp_path, general: str) -> tuple[str, int]:
     path.write_text(f"[general]\n{general}\n" + MINIMAL)
     cfg = load_config(path)
     return cfg.hook, cfg.hook_timeout
+
+
+def test_hook_timeout_must_be_positive(tmp_path):
+    from odoo_ci.errors import ConfigError
+    import pytest as _pytest
+    path = tmp_path / "config.toml"
+    path.write_text("[general]\nhook_timeout = 0\n" + MINIMAL)
+    with _pytest.raises(ConfigError, match="hook_timeout"):
+        load_config(path)

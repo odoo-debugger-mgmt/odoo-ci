@@ -478,11 +478,20 @@ def hook_install(
     """Install the pre-push hook: each push runs the tests of the pushed commit. Whether `new`
     failures block the push or only warn: `hook = "block"` or `"warn"` (default) in the repo's
     .odoo-ci.toml or in config.toml's [general]."""
+    root = _repo_root(repo)
     try:
-        path = install_hook(_repo_root(repo), force=force)
+        path = install_hook(root, force=force)
+        mode = load_settings(root).hook
     except OdooCiError as e:
         _fail(str(e), hint=e.hint)
-    typer.echo(f"installed {path} {ui.DOT} skip it once: git push --no-verify")
+    if mode is None:
+        try:
+            mode = load_config().hook
+        except OdooCiError:
+            mode = "warn"
+    what = ("blocks a push with failures of yours" if mode == "block"
+            else "warns about failures of yours; the push goes on")
+    typer.echo(f"installed {path} {ui.DOT} it {what} (hook = \"{mode}\") {ui.DOT} skip it once: git push --no-verify")
 
 
 @hook_app.command("run", epilog=_examples("hook run"))
@@ -505,7 +514,8 @@ def hook_run(
         refs = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
         run_it, note = read_push_refs(refs, rev_parse(root, "HEAD") or "")
         if not run_it:
-            finish("skip", "no pushed commit to test (no refs on stdin, or only deletions)")
+            finish("skip", "no pushed refs on stdin (git gives them to a pre-push hook)" if not refs.strip()
+                   else "nothing to test: only deletions or tags are pushed")
         if note:
             typer.echo(f"odoo-ci pre-push: {note}", err=True)
         client = _client()

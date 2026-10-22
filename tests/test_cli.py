@@ -676,3 +676,20 @@ def test_daemon_stop_does_not_warn_about_the_daemon_it_stops(fake, monkeypatch):
     fake.responses[("POST", "/shutdown")] = {}
     result = runner.invoke(cli.app, ["daemon", "stop"])
     assert result.exit_code == 0 and "older odoo-ci code" not in result.output
+
+
+def test_hook_run_by_hand_says_no_refs_were_given(fake, tmp_path):
+    repo, _ = hook_repo(tmp_path)
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"], input="")
+    assert json.loads(result.stdout)["reason"] == "no pushed refs on stdin (git gives them to a pre-push hook)"
+
+
+def test_hook_install_says_which_mode_applies(tmp_path):
+    repo = make_repo(tmp_path / "psae-x", {"README.md": "x\n", ".odoo-ci.toml": 'hook = "block"\n'}, branch="18.0-x")
+    result = runner.invoke(cli.app, ["hook", "install", "--repo", str(repo)])
+    assert "blocks a push with failures of yours" in result.stdout
+
+
+def test_tag_only_pushes_are_skipped():
+    from odoo_ci.hooks import read_push_refs
+    assert read_push_refs(f"refs/tags/v1 {'a' * 40} refs/tags/v1 {'0' * 40}\n", "b" * 40) == (False, None)
