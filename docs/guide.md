@@ -67,6 +67,12 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
 - `--detach` returns at once; piped or with `--json`, `run` always returns at once.
 - The first run of a project, or after the Odoo sources moved, builds the template database:
   10–30 minutes. Later runs start from it in seconds.
+- `--full` runs its post_install tests on a fresh install of your tree (`-i` of every client
+  module, no tests), as runbot's install build: changed `noupdate` data is loaded, `post_init_hook`s
+  run, `migrations/` scripts do not. The first `--full` of a tree builds that install (as long as a
+  template build); a later `--full` of the same files reuses it. Other modes, `rerun-failed`
+  included, start from the base branch's template and update the changed modules: confirm a
+  failure that only `--full` shows with `--full`.
 - `odoo-ci status` lists this repo's runs; `odoo-ci status 42` shows one run's summary again.
 - Other modes: `--module NAME` (repeatable), `--tags "/module:Class.test_method"`, `--failed`
   (the failures of this repo's latest run).

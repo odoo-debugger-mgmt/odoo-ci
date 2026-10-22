@@ -50,6 +50,7 @@ Each finding says what it is based on:
 | 30 | Builds the pushed commit: `git archive` + `git ls-files --with-tree` (`commit.py:69-136`) [S] | `uncommitted.py`: a run warning and `uncommitted_files` for untracked/ignored files in module folders, with what they break; `upstream` (unpushed commits) in the summary; `run --committed` tests the `HEAD` export; containers of a checkout come from tracked folders only (2026-10-21) | `export-ignore` files not warned about (backlog) |
 | 31 | Errors are keyed by (message fingerprint, canonical test tag) (`build_error.py:813-829`) [S] | Every failure has a fingerprint (`Store.add_result`, back-filled on start); `scheduler.label_against` labels a test failing on base with another error `changed` and keeps the base's message (`base_message`) (2026-10-22) | Cleaners keep record ids on purpose: a test whose message names a record id that differs between base and branch reads `changed` |
 | 32 | An install step's printed tracebacks fail it and its WARNINGs turn it yellow (`build_config.py:1412-1447`) [S] | `templates.install_warnings`: run warnings for the template build's ERROR records, printed tracebacks and WARNING lines (one summary line) (2026-10-22) | Reported only by the run that builds the template |
+| 33 | post_install tests run on a fresh install of the head (`install_all` restored, 17.0–19.0) [L] | `--full`: `TemplateManager.ensure_head` installs the run's tree fresh (`-i <roots>`, no tests), cached per tree (`tree_key`); its install errors, printed tracebacks and WARNINGs are results of every run using it (2026-10-22) | Other modes, `rerun-failed` included, keep the base template plus `-u` (speed) |
 
 ## Missing
 
@@ -79,7 +80,7 @@ Sorted by importance. "Green where red" means odoo-ci can pass a change psxrunbo
 - fix idea: compare with Odoo's and the client's `requirements.txt` plus a snapshot of psxrunbot's
   package list. Also flag skips whose reason is a missing module or binary.
 
-### 3. post_install DB = base install + `-u`, not a fresh install of the head — high · M
+### 3. post_install DB = base install + `-u`, not a fresh install of the head — high · M — **covered for `--full` 2026-10-22 (Covered 33)**
 - runbot: a build only has the head sources, so its post_install DB is the head installed from
   scratch. [L/S] On 17.0–19.0, psxrunbot's post_install and JS-suite builds restore the DB of an
   `install_all` build (`-i <client roots>`, no tests) of the head [L, 2026-10-21: `runbot-builds-2026-10-21.md`].

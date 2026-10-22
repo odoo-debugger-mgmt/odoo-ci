@@ -18,7 +18,7 @@ those break the tool's promise. Then full-run fidelity, then speed, then the pla
 | 3 ✓ | Thu 10-22 | "Baseline, different error": match failures on message fingerprint too (done: label `changed`, `base_message`; replay on the user's store: 38 of 91 `baseline` test failures become `changed`) | S | gap 5; backlog "Labels and baselines" | — |
 | 4 ✓ | Tue 10-27 | Check template builds for stray tracebacks/warnings; document "no network on runbot" (done 10-22: `install_warnings`, guide) | S | gap 9; backlog "Errors and warnings" | — |
 | **M2** | | **Full-run fidelity** | | | |
-| 5–6 | Wed 10-28 → Thu 10-29 | `--full` builds its post_install DB from a template of the head tree (fresh install, as runbot) | M | gap 3; backlog "Runbot parity" | accept the extra template build time per `--full` |
+| 5–6 ✓ | Wed 10-28 → Thu 10-29 | `--full` builds its post_install DB from a template of the head tree (fresh install, as runbot; done 10-22: `ensure_head`, cached per tree) | M | gap 3; backlog "Runbot parity" | accept the extra template build time per `--full` |
 | 7 | Fri 10-30 | Parity check: one `--full` run vs one real psxrunbot build of the same commit | S | spec "Assumptions" | a branch with a recent psxrunbot build |
 | — | Mon 11-02 | **Minors sweep 1** (at_install part, errors/warnings, CLI polish) | S | backlog | — |
 | **M3** | | **Speed** | | | |
