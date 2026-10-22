@@ -148,8 +148,11 @@ async function showRun(id) {
   for (const warning of run.warnings || []) parts.push(el("p", {class: "warn"}, `⚠ ${warning}`));
   const onBase = run.mode === "baseline" || run.mode === "basecheck";
   const groups = onBase ? [[undefined, "failing on the base branch"]] : LABELS;
-  for (const [label, title] of groups) {
-    const group = results.filter(r => label === undefined || (r.label ?? null) === label);
+  const known = new Set(LABELS.map(([label]) => label));
+  const other = results.filter(r => !known.has(r.label ?? null));
+  for (const [label, title] of [...groups, ...(onBase || !other.length ? [] : [["*", "other labels"]])]) {
+    const group = label === "*" ? other
+      : results.filter(r => label === undefined || (r.label ?? null) === label);
     if (!group.length) continue;
     parts.push(el("div", {class: `group ${label || ""}`}, `${title} ${group.length}`));
     parts.push(el("table", {}, el("tbody", {}, group.map(r => el("tr", {},
@@ -193,7 +196,9 @@ async function route() {
     else await showRuns();
     document.getElementById("note").textContent = `updated ${new Date().toLocaleTimeString()}`;
   } catch (error) {
-    view.replaceChildren(el("p", {class: "empty"}, `could not load: ${error.message}`));
+    view.replaceChildren(el("p", {class: "empty"}, `could not load: ${error.message} (retrying)`));
+    document.getElementById("note").textContent = `not updated since ${new Date().toLocaleTimeString()}`;
+    poll(true);  // the daemon may be restarting: keep trying
   }
 }
 
