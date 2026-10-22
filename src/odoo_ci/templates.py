@@ -135,9 +135,11 @@ class TemplateManager:
     def ensure_head(self, *, project_id: int, env: OdooEnv, snapshot: Snapshot, tree: Path,
                     roots: list[str], scope: list[str], index: dict[str, ModuleInfo], logdir: Path,
                     cancel: threading.Event, on_build=None) -> HeadTemplate:
-        """A fresh install of `roots` from `tree` (no tests), reused while the tree's module files
-        stay the same (`on_build()` is called before building). A failed install is not kept."""
-        key = template_key(env.version, snapshot.shas(), tree_key(tree, roots, index), scope, env.demo,
+        """A fresh install of `roots` from `tree` (no tests), reused while the files of the tree's
+        modules in scope stay the same, roots and the in-tree modules they depend on (submodules,
+        a `modules =` subset). `on_build()` is called before building. A failed install is not kept."""
+        in_tree = sorted(m for m in set(roots) | set(scope) if m in index and index[m].path.is_relative_to(tree))
+        key = template_key(env.version, snapshot.shas(), tree_key(tree, in_tree, index), scope, env.demo,
                            kind="head")
         row = self.store.get_template(key)
         if row and row["status"] == "ready" and self.pg.exists(row["dbname"]):

@@ -434,8 +434,9 @@ def fresh_repo(stack, tmp_path):
     """A module whose `noupdate` record the branch changes: `-u` keeps the old value, a fresh install
     (runbot's) loads the new one. Committed with "old" at the base; the working tree says "new"."""
     files = {
-        "psae_fresh/__init__.py": "",
-        "psae_fresh/__manifest__.py": manifest(data=["data.xml"], license="LGPL-3"),
+        "psae_fresh/__init__.py": ("import logging\n\n\ndef post_init(*args):\n"
+                                   "    logging.getLogger(__name__).warning('psae_fresh installed')\n"),
+        "psae_fresh/__manifest__.py": manifest(data=["data.xml"], license="LGPL-3", post_init_hook="post_init"),
         "psae_fresh/data.xml": FRESH_DATA.format(name="old"),
         "psae_fresh/tests/__init__.py": "from . import test_fresh\n",
         "psae_fresh/tests/test_fresh.py": (
@@ -476,6 +477,9 @@ def test_a_full_run_installs_the_head_tree_fresh_and_reuses_it(stack, tmp_path):
     install_time = lambda run: sorted((r["test_id"], r["message"]) for r in stack.store.results(run["id"])
                                       if r["klass"] is None and r["test_id"] != "install")
     assert install_time(first) == install_time(second)
+    for run in (first, second):  # from the head install (replayed in the second run), not the at_install part
+        [hook] = [r for r in stack.store.results(run["id"], ["warn"]) if r["message"] == "psae_fresh installed"]
+        assert hook["worker"] is None, hook
 
 
 def test_a_failing_head_install_is_an_install_error(stack, tmp_path):

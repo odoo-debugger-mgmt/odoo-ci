@@ -352,3 +352,16 @@ def test_a_failing_head_install_leaves_no_ready_template(tmp_path, monkeypatch):
     assert store.get_template(head.key)["status"] == "failed"
     tm.ensure_head(**kwargs)
     assert len(builds) == 2  # a failed install is built again
+
+
+def test_the_head_key_covers_in_tree_modules_the_roots_depend_on(tmp_path, monkeypatch):
+    tm, store, kwargs, builds = head_manager(tmp_path, monkeypatch)
+    tree = kwargs["tree"]
+    module(tree, "dep", {"models.py": "y = 1"})  # in the tree and in scope, not a root (submodules, `modules =`)
+    kwargs = {**kwargs, "scope": ["base", "dep", "m"], "index": scan_addons([tree])}
+
+    tm.ensure_head(**kwargs)
+    (tree / "dep" / "models.py").write_text("y = 2")
+    tm.ensure_head(**kwargs)
+
+    assert len(builds) == 2

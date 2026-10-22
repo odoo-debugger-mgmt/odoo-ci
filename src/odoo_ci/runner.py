@@ -177,6 +177,13 @@ def stray_results(blocks: list[str], worker: int | None, logfile: Path) -> list[
     return list(found.values())
 
 
+def without_known(results: list[dict], known: list[dict]) -> list[dict]:
+    """`results` but those `known` already has (same test id and fingerprint): the at_install part of
+    a `--full` run installs the same tree as its head template and logs the same install errors."""
+    keys = {(r["test_id"], r.get("fingerprint")) for r in known}
+    return [r for r in results if (r["test_id"], r.get("fingerprint")) not in keys]
+
+
 def head_results(events: dict, found: WarningCollector) -> list[dict]:
     """What the fresh install of the head tree (`--full`) logged and printed, as this run's results:
     runbot's install build fails on errors and printed tracebacks and turns yellow on warnings.
@@ -327,9 +334,9 @@ class Runner:
         dbs.append(prepared)
         self.pg.clone(source_db, prepared)
         found = WarningCollector()
-        if fresh is not None:
-            for result in head_results(fresh.events, found):
-                self.store.add_result(run_id, result)
+        known = head_results(fresh.events, found) if fresh is not None else []
+        for result in known:
+            self.store.add_result(run_id, result)
         if (to_install or to_update) and not self._prepare(run_id, env, prepared, to_install,
                                                             to_update, rdir, cancel, found):
             return "error"
@@ -354,7 +361,7 @@ class Runner:
 
         self.store.update_run(run_id, phase="tests")
         return self._run_tests(run_id, env, prepared, self._shards(run, specs, index), rdir, cancel, dbs,
-                               exclude=exclude, at_install=at_install, found=found)
+                               exclude=exclude, at_install=at_install, found=found, known=known)
 
     def _head_install_failed(self, run_id: int, fresh: HeadTemplate, roots: list[str]) -> str:
         """The fresh install of the head tree failed: what it logged and printed, and an `install`
@@ -496,7 +503,9 @@ class Runner:
     def _run_tests(self, run_id: int, env: OdooEnv, prepared: str, shards: list[list[str]],
                    rdir: Path, cancel: threading.Event, dbs: list[str], *,
                    exclude: tuple[str, ...] = (), at_install: AtInstall | None = None,
-                   found: WarningCollector) -> str:
+                   found: WarningCollector, known: list[dict] = ()) -> str:
+        """`known`: install errors and printed tracebacks the run already has (the head install of a
+        `--full` run), which its at_install part, installing the same tree, would report again."""
         self.store.update_run(run_id, workers=len(shards))
         if not any(shutil.which(b) for b in CHROME_BINARIES):
             self.store.add_warning(run_id, "Chrome not found: browser tours are skipped here, "
@@ -543,7 +552,8 @@ class Runner:
         jobs = [(work, (i, s), f"odoo-ci-worker-{i}") for i, s in enumerate(shards)]
         if at_install is not None:
             jobs.append((self._at_install_part,
-                         (run_id, env, at_install, exclude, len(shards), rdir, cancel, dbs, problems, found),
+                         (run_id, env, at_install, exclude, len(shards), rdir, cancel, dbs, problems, found,
+                          list(known)),
                          "odoo-ci-at-install"))
         if len(jobs) == 1:
             target, job_args, _ = jobs[0]
@@ -565,7 +575,7 @@ class Runner:
 
     def _at_install_part(self, run_id: int, env: OdooEnv, plan: AtInstall, exclude: tuple[str, ...],
                          worker: int, rdir: Path, cancel: threading.Event, dbs: list[str],
-                         problems: list[str], found: WarningCollector) -> None:
+                         problems: list[str], found: WarningCollector, known: list[dict] = ()) -> None:
         """Mirror runbot's at_install build: install `plan.install` on a fresh DB, running the
         planned at_install tests in install order."""
         db = f"odooci_run_{run_id}_ati"
@@ -579,7 +589,8 @@ class Runner:
                 self.store.add_result(run_id, result_from_event(event, worker, log))
             elif event["event"] == "log_error":
                 errors.append(event)
-                self.store.add_result(run_id, log_error_result(event, worker, log))
+                for logged in without_known([log_error_result(event, worker, log)], known):
+                    self.store.add_result(run_id, logged)
             elif event["event"] == "log_warning":
                 found.add(event, worker, log)
 
@@ -591,7 +602,7 @@ class Runner:
                           timeout=self.cfg.run_timeout, stdout=rdir / "at_install.out")
         if result.cancelled:
             return
-        for stray in stray_traceback_results(rdir / "at_install.out", worker):
+        for stray in without_known(stray_traceback_results(rdir / "at_install.out", worker), known):
             self.store.add_result(run_id, stray)
         for test_id in result.unfinished:
             self.store.add_result(run_id, {"test_id": test_id, **parse_test_id(test_id),

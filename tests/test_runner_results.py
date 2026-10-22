@@ -128,3 +128,15 @@ def test_head_template_events_become_results(tmp_path):
         ("log:odoo.addons.m.models", "boom", None), ("stderr", "KeyError: k", None)]
     assert got[0]["logfile"] == str(log) and got[1]["logfile"] == str(tmp_path / "template.out")
     assert [(r["test_id"], r["message"]) for r in found.results()] == [("log:odoo.fields", "Field a.b: unknown parameter")]
+
+
+def test_results_the_head_install_already_reported_are_dropped():
+    from odoo_ci.runner import without_known
+
+    head = [{"test_id": "log:odoo.sql_db", "fingerprint": "f1"}, {"test_id": "stderr", "fingerprint": "f2"}]
+    again = [{"test_id": "log:odoo.sql_db", "fingerprint": "f1", "worker": 2},
+             {"test_id": "log:odoo.sql_db", "fingerprint": "f3", "worker": 2},
+             {"test_id": "stderr", "fingerprint": "f2", "worker": 2}]
+
+    assert without_known(again, head) == [again[1]]
+    assert without_known(again, []) == again
