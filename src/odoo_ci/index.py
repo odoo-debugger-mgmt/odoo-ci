@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .manifest import ModuleInfo
 
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 DEFAULT_TAGS = frozenset({"standard", "at_install"})
 DOTTED = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
 SKIP_DIRS = {"tests", "migrations", "upgrades", "static", "__pycache__"}
@@ -32,6 +32,7 @@ class TestClass:
     standard: bool
     browser: bool
     models: tuple[str, ...]
+    forms: bool = False  # opens a form (`Form(`): what a view change can break
 
 
 @dataclass(frozen=True)
@@ -232,6 +233,7 @@ def _test_classes(info: ModuleInfo, notes: list[str]) -> list[TestClass]:
                 "has_tests": any(isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
                                  and s.name.startswith("test") for s in node.body),
                 "browser": any(call in segment for call in BROWSER_CALLS),
+                "forms": any(isinstance(c, ast.Call) and _base_name(c.func) == "Form" for c in ast.walk(node)),
                 "models": {c.value for c in ast.walk(node) if isinstance(c, ast.Constant)
                            and isinstance(c.value, str) and DOTTED.match(c.value)},
             }
@@ -243,12 +245,13 @@ def _test_classes(info: ModuleInfo, notes: list[str]) -> list[TestClass]:
             return resolved[name]
         data = classes[name]
         inherited, has_tests, browser, models = None, data["has_tests"], data["browser"], set(data["models"])
+        forms = data["forms"]
         for base in data["bases"]:
             if base in classes and base not in seen and base != name:
-                b_tags, b_tests, b_browser, b_models = resolve(base, seen | {name})
+                b_tags, b_tests, b_browser, b_models, b_forms = resolve(base, seen | {name})
                 if inherited is None:  # Odoo reads test_tags through the MRO: first base wins
                     inherited = b_tags
-                has_tests, browser = has_tests or b_tests, browser or b_browser
+                has_tests, browser, forms = has_tests or b_tests, browser or b_browser, forms or b_forms
                 models |= b_models
         tags = set(inherited if inherited is not None else DEFAULT_TAGS)
         for tag in data["tags"]:
@@ -256,15 +259,15 @@ def _test_classes(info: ModuleInfo, notes: list[str]) -> list[TestClass]:
                 tags.discard(tag[1:])
             else:
                 tags.add(tag)
-        resolved[name] = (frozenset(tags), has_tests, browser, frozenset(models))
+        resolved[name] = (frozenset(tags), has_tests, browser, frozenset(models), forms)
         return resolved[name]
 
     out = []
     for name in classes:
-        tags, has_tests, browser, models = resolve(name, frozenset())
+        tags, has_tests, browser, models, forms = resolve(name, frozenset())
         if has_tests:
             out.append(TestClass(info.name, name, "post_install" in tags, "standard" in tags,
-                                 browser, tuple(sorted(models))))
+                                 browser, tuple(sorted(models)), forms))
     return out
 
 

@@ -32,6 +32,8 @@ class ChangeSet:
     blast: dict[str, list[str]] = field(default_factory=dict)
     additive: dict[str, list[str]] = field(default_factory=dict)
     views: list[str] = field(default_factory=list)
+    view_touched: dict[str, list[str]] = field(default_factory=dict)  # models changed only in their views
+    reports: list[str] = field(default_factory=list)  # report actions and templates
     assets: list[str] = field(default_factory=list)
     patched: dict[str, list[str]] = field(default_factory=dict)
     added_deps: dict[str, list[str]] = field(default_factory=dict)
@@ -394,6 +396,11 @@ def _records(text: str | None) -> dict[str, dict]:
     return out
 
 
+# templates calling one of these render a report (QWeb PDF/HTML)
+REPORT_LAYOUTS = tuple(name.encode() for name in ("web.html_container", "web.external_layout",
+                                                  "web.internal_layout", "web.basic_layout"))
+
+
 def _xml(changes: ChangeSet, path: str, old: str | None, new: str | None,
          by_flat: dict[str, list[str]]) -> None:
     before, after = _records(old), _records(new)
@@ -404,7 +411,11 @@ def _xml(changes: ChangeSet, path: str, old: str | None, new: str | None,
         if record["kind"] == "ir.ui.view":
             changes.views.append(f"{path}: {rid}")
             if record["fields"].get("model"):
-                changes.add("touched", record["fields"]["model"], f"{path}: view {rid}")
+                changes.add("view_touched", record["fields"]["model"], f"{path}: view {rid}")
+            if any(layout in record["raw"] for layout in REPORT_LAYOUTS):
+                changes.reports.append(f"{path}: {rid}")
+        elif record["kind"] == "ir.actions.report":
+            changes.reports.append(f"{path}: {rid}")
         elif record["kind"] == "ir.rule":
             model = _model_from_ref(record["fields"].get("model_id", ""), by_flat)
             if model:

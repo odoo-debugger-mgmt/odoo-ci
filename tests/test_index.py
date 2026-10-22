@@ -213,3 +213,27 @@ def test_annotated_field_declarations_are_members(tmp_path):
                                                  '    country_id: ResCountry = fields.Many2one("res.country")\n',
                                   "tests/__init__.py": ""})
     assert index_module(info).decls == (ModelDecl("res.partner", ("country_id",), (), ()),)
+
+
+FORMS = '''
+from odoo.tests import TransactionCase, Form
+
+
+class TestWithForm(TransactionCase):
+    def test_a(self):
+        with Form(self.env["sale.order"]) as order:
+            order.note = "x"
+
+
+class TestPlain(TransactionCase):
+    def test_b(self):
+        self.env["sale.order"].create({})
+'''
+
+
+def test_test_classes_know_whether_they_open_a_form(tmp_path):
+    info = make_module(tmp_path, {"tests/__init__.py": "from . import test_forms\n", "tests/test_forms.py": FORMS})
+    tests = {t.klass: t for t in index_module(info).tests}
+
+    assert tests["TestWithForm"].forms and not tests["TestPlain"].forms
+    assert index_cache_dir(tmp_path, "18.0", {"odoo": "a"}).name.endswith("-v3")
