@@ -5,10 +5,6 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 ## Setup and configuration
 - **Venv parity beyond the requirements.** Runs and doctor compare the venv with every `requirements.txt` of the build and runbot's three test packages; doctor also lists `venvcheck.RUNBOT_IMAGE_PACKAGES` (runbot's default image, `dockerfile_data.xml:74`). Left: psxrunbot's own image list may differ from runbot's default (needs a psxrunbot build log); system tools of the image (`faketime`, `ocrmypdf`, `openssl`) are not checked; the venv's Python version is not compared with the image's; `rl-renderPM` (one extra `base` barcode failure in `venv-18.0`) is in neither list. (Step 0; runbot source, 2026-10-13; 2026-10-07; 2026-10-21)
 
-## Sharding
-- **First-run weights.** The test-count heuristic (`sharding.heuristic_weight`) counts at_install tests, which workers never run (`base` got a worker to itself in the first parity run). Count post_install tests only, or ship per-module seed times. (Step 0, Task 14)
-- **Split threshold.** "Heavier than its share" is knife-edge (`web` 1381 s vs a 1387 s share was not split). Also split modules above about half a share. (Task 14)
-
 ## Runbot parity (from `docs/measurements/runbot-coverage.md`, 2026-10-20)
 - **`git archive` drops `export-ignore` files** (`.gitattributes`): runbot never sees them. `odoo-ci run --committed` matches that (it exports with `git archive` too); the uncommitted-files warning does not check it. (2026-10-21)
 - **Files referenced only from XML or Python are `other` in the uncommitted-files warning** (`t-call`/`t-name` templates in a file not listed in the manifest, `file_open(...)`, images in views): runbot still breaks on them. (2026-10-21)
