@@ -255,8 +255,9 @@ def stray_results(blocks: list[str], worker: int | None, logfile: Path) -> list[
 def install_traceback(errors: list[dict]) -> str | None:
     """The traceback of an `install` result: the last ERROR/CRITICAL record's, else the last one
     (a traceback logged at INFO, e.g. mail's "Failed to render template", rarely says why)."""
-    serious = [e for e in errors if e.get("level") in ("ERROR", "CRITICAL")]
-    return (serious or errors)[-1]["traceback"] if errors else None
+    with_tb = [e for e in errors if e.get("traceback")]
+    serious = [e for e in with_tb if e.get("level") in ("ERROR", "CRITICAL")]
+    return (serious or with_tb)[-1]["traceback"] if with_tb else None
 
 
 def without_known(results: list[dict], known: list[dict]) -> list[dict]:

@@ -90,6 +90,13 @@ def template_key(version: str, shas: dict[str, str], content_key: str, scope: li
 
 
 SKIPPED_DIRS = {"__pycache__", ".git"}
+
+
+def _junk(name: str) -> bool:
+    """Bytecode, hidden files and editor leftovers: Odoo never loads them, and they change with
+    every keystroke (a new key would rebuild the head template)."""
+    return (name.endswith((".pyc", "~", ".swp", ".swo")) or name.startswith(".")
+            or (name.startswith("#") and name.endswith("#")))
 MAX_HEAD_TEMPLATES = 2  # fresh installs of a run's tree (`--full`) kept beside the base templates
 
 
@@ -101,8 +108,8 @@ def tree_key(tree: Path, roots: list[str], index: dict[str, ModuleInfo]) -> str:
     for name in sorted(r for r in roots if r in index):
         folder = index[name].path
         for current, dirs, files in os.walk(folder):
-            dirs[:] = sorted(d for d in dirs if d not in SKIPPED_DIRS)
-            for file in sorted(f for f in files if not f.endswith(".pyc")):
+            dirs[:] = sorted(d for d in dirs if d not in SKIPPED_DIRS and not d.startswith("."))
+            for file in sorted(f for f in files if not _junk(f)):
                 path = Path(current) / file
                 digest.update(f"{name}/{path.relative_to(folder)}\0".encode())
                 try:

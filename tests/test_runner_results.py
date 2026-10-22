@@ -254,3 +254,11 @@ def test_reuse_copies_results_and_says_so_but_not_another_runs_selection(tmp_pat
     assert run["selection"] is None  # a module run selects nothing: a fast run's reasons would mislead
     assert [r["test_id"] for r in store.results(target)] == ["t"]
     assert any(f"reused from run {source}" in w for w in run["warnings"])
+
+
+def test_an_install_failure_prefers_a_record_with_a_traceback():
+    from odoo_ci.runner import install_traceback
+
+    errors = [{"level": "ERROR", "traceback": "TB registry"}, {"level": "ERROR", "traceback": None},
+              {"level": "INFO", "traceback": "TB info"}]
+    assert install_traceback(errors) == "TB registry"
