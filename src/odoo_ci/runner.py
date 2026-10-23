@@ -1,14 +1,18 @@
 """Executes one run end to end: resolve → sources → template → prepare → tests."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
+import io
 import json
 import logging
 import os
-import subprocess
 import re
 import shutil
+import signal
+import subprocess
+import tarfile
 import threading
 import time
 from dataclasses import dataclass
@@ -112,12 +116,15 @@ def at_install_plan(mode: str, specs: list[str], *, roots: list[str], to_install
 
 PRECOMMIT_CONFIG = ".pre-commit-config.yaml"
 PRECOMMIT_TIMEOUT = 1800
+PRECOMMIT_MODES = ("fast", "changed", "module", "tags", "full")  # runs of the branch (not base, not reruns)
 
 
-def run_precommit(root: Path, head: str, workdir: Path, data_dir: Path, which=shutil.which) -> dict | str | None:
-    """psxrunbot's `precommit` build (gap 13): `pre-commit run --all-files` on an export of `head`
-    when it has a .pre-commit-config.yaml, never in the checkout (hooks rewrite files). An `error`
-    result when it fails, a warning text when pre-commit is not installed, else None."""
+def run_precommit(root: Path, head: str, workdir: Path, data_dir: Path, which=shutil.which,
+                  cancel: threading.Event | None = None, dirty: bool = False) -> dict | str | None:
+    """psxrunbot's `precommit` build (gap 13): `pre-commit run --all-files` on a `git archive` export of
+    `head` (no submodule content, as runbot's export) when it has a .pre-commit-config.yaml, never in the
+    checkout (hooks rewrite files). An `error` result when a hook fails (exit 1); a warning text when
+    pre-commit is missing or could not run (no network for its hook repos, exit 3); else None."""
     if show_file(root, head, PRECOMMIT_CONFIG) is None:
         return None
     tool = which("pre-commit")
@@ -125,30 +132,51 @@ def run_precommit(root: Path, head: str, workdir: Path, data_dir: Path, which=sh
         return (f"{PRECOMMIT_CONFIG}: psxrunbot runs `pre-commit run --all-files` on this repo; install pre-commit "
                 "(`pipx install pre-commit`) to check it here")
     shutil.rmtree(workdir, ignore_errors=True)
+    workdir.mkdir(parents=True)
+    out = workdir.with_name(workdir.name + ".out")
     try:
-        export_tree(root, head, workdir)
-        for args in (["init", "-q"], ["add", "-A"]):  # pre-commit needs a git repository: a throwaway one
+        archive = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", head], capture_output=True,
+                                 check=True)
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+            tar.extractall(workdir, filter="data")
+        for args in (["init", "-q"], ["add", "-A", "-f"]):  # pre-commit needs a git repository: a throwaway one
             subprocess.run(["git", "-C", str(workdir), *args], check=True, capture_output=True)
-        proc = subprocess.run([tool, "run", "--all-files", "--color", "never"], cwd=workdir, capture_output=True,
-                              text=True, errors="replace", timeout=PRECOMMIT_TIMEOUT,
-                              env={**os.environ, "PRE_COMMIT_HOME": str(data_dir / "pre-commit")})
-    except subprocess.TimeoutExpired:
-        return {"test_id": "precommit", "module": None, "klass": None, "method": None, "status": "error",
-                "message": f"pre-commit run --all-files timed out after {PRECOMMIT_TIMEOUT}s", "log_tail": None}
-    except (subprocess.CalledProcessError, OdooCiError) as e:
+        with out.open("wb") as fh:
+            proc = subprocess.Popen([tool, "run", "--all-files", "--color", "never"], cwd=workdir, stdout=fh,
+                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+                                    env={**os.environ, "PRE_COMMIT_HOME": str(data_dir / "pre-commit")})
+            deadline = time.monotonic() + PRECOMMIT_TIMEOUT
+            while proc.poll() is None:
+                if (cancel is not None and cancel.is_set()) or time.monotonic() > deadline:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)  # its hooks (pylint, eslint) too
+                    proc.wait()
+                    if cancel is not None and cancel.is_set():
+                        raise RunCancelled()
+                    return f"pre-commit run --all-files timed out after {PRECOMMIT_TIMEOUT}s: not checked"
+                time.sleep(0.2)
+        output = out.read_text(errors="replace").strip()
+    except subprocess.CalledProcessError as e:
+        return f"could not run pre-commit on an export of {head[:12]}: {(e.stderr or b'').decode(errors='replace').strip() or e}"
+    except (OSError, tarfile.TarError) as e:
         return f"could not run pre-commit on an export of {head[:12]}: {e}"
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+        out.unlink(missing_ok=True)
+    tail = "\n".join(output.splitlines()[-60:])
     if proc.returncode == 0:
         return None
-    output = (proc.stdout + proc.stderr).strip()
+    if proc.returncode != 1:  # pre-commit itself failed (fetching its hook repos, installing them)
+        return f"could not run pre-commit (exit {proc.returncode}): {tail[-500:]}"
+    unchecked = "; uncommitted changes are not checked" if dirty else ""
     return {"test_id": "precommit", "module": None, "klass": None, "method": None, "status": "error",
-            "message": f"pre-commit run --all-files failed (exit {proc.returncode}): psxrunbot's precommit build "
-                       "fails the same way", "log_tail": "\n".join(output.splitlines()[-60:])}
+            "message": f"pre-commit run --all-files failed on {head[:12]}{unchecked}: psxrunbot's precommit "
+                       "build fails the same way", "log_tail": tail}
 
 
 # warnings about a run itself, not about its inputs: a reused run does not take them over
-RUN_NOTES = ("results reused from run", "could not check the failures on the base branch",
+RUN_NOTES = ("results reused from run", ".pre-commit-config.yaml:", "could not run pre-commit",
+             "pre-commit run --all-files timed out", "could not check the failures on the base branch",
              "the base-branch check (run", "failure could not be rerun", "failures could not be rerun",
              "preempted by an interactive run")
 
@@ -453,6 +481,7 @@ class Runner:
         roots = client_modules(tree, settings.modules, settings.exclude_modules)
         if not on_base and not committed:
             self._report_uncommitted(run_id, root, roots, index)
+        self._precommit(run_id, run, root, head, rdir, cancel)  # whatever the run tests, before any reuse
         if not settings.submodules:
             missing = submodule_only_deps(roots, tree, index)
             if missing:
@@ -505,7 +534,7 @@ class Runner:
                                 changed=changed, index=index)
         self.store.update_run(run_id, tags_spec=",".join(specs))
         if not specs:
-            return "passed"
+            return self._status_so_far(run_id)
         warning = venv_warning(env.python, requirement_files(snapshot, tree), project.version)
         if warning:
             self.store.add_warning(run_id, warning)
@@ -522,12 +551,6 @@ class Runner:
             if source is not None:
                 return self._reuse(run_id, source)
 
-        if mode in ("fast", "changed", "module", "tags", "full"):  # the branch's own check, as psxrunbot
-            checked = run_precommit(root, head, rdir / "precommit", self.cfg.data_dir)
-            if isinstance(checked, str):
-                self.store.add_warning(run_id, checked)
-            elif checked is not None:
-                self.store.add_result(run_id, checked)
         self.store.update_run(run_id, phase="prepare")
         prepared = f"odooci_run_{run_id}"
         dbs.append(prepared)
@@ -547,7 +570,7 @@ class Runner:
                 self.store.add_warning(run_id, "Odoo did not install the selected modules (their "
                                                "auto_install conditions are not met, as on runbot); "
                                                "nothing to run")
-                return "passed"
+                return self._status_so_far(run_id)
         needed = index_modules(mode, specs, to_install=to_install, may_install=may_install, to_update=to_update)
         tests = self._test_index(needed, index, project, snapshot, tree) if needed else {}
         source_mode = root_mode(self.store, run) if mode in ("failed", "basecheck") else None
@@ -580,9 +603,44 @@ class Runner:
         except OdooCiError:
             return None
 
+    def _status_so_far(self, run_id: int) -> str:
+        """A run that ends before its tests: failed when it already has a failure (pre-commit)."""
+        counts = self.store.get_run(run_id)["counts"]
+        return "failed" if counts.get("fail") or counts.get("error") else "passed"
+
+    def _precommit(self, run_id: int, run: dict, root: Path, head: str, rdir: Path, cancel: threading.Event) -> None:
+        """Pre-commit on HEAD (run_precommit), for the runs of the branch, and for a rerun of a run that failed
+        it. The outcome of a commit and config is kept: the same HEAD is not checked twice."""
+        mode, args = run["mode"], run["args"]
+        if mode == "failed":
+            if not any(r["test_id"] == "precommit" for r in self.store.results(args["from_run"], ["error"])):
+                return
+        elif mode not in PRECOMMIT_MODES:
+            return
+        config = show_file(root, head, PRECOMMIT_CONFIG)
+        if config is None:
+            return
+        key = "precommit:" + hashlib.sha256(f"{head}\0{config}".encode()).hexdigest()[:20]
+        cached = self.store.get_meta(key)
+        if cached is not None:
+            outcome = json.loads(cached)
+        else:
+            self.store.update_run(run_id, phase="precommit")
+            outcome = run_precommit(root, head, rdir / "precommit", self.cfg.data_dir, cancel=cancel)
+            if not isinstance(outcome, str):  # a hook verdict is the commit's; a warning is this machine's
+                self.store.set_meta(key, json.dumps(outcome))
+        if isinstance(outcome, str):
+            self.store.add_warning(run_id, outcome)
+        elif outcome is not None:
+            if is_dirty(root):
+                outcome = {**outcome, "message": outcome["message"].replace(
+                    ": psxrunbot", "; uncommitted changes are not checked: psxrunbot", 1)}
+            self.store.add_result(run_id, outcome)
+
     def _reuse(self, run_id: int, source: dict) -> str:
-        """Same inputs as `source`: its results, unlabelled (the scheduler labels them as usual)."""
-        self.store.copy_results(source["id"], run_id)
+        """Same inputs as `source`: its results, unlabelled (the scheduler labels them as usual); not its
+        pre-commit result, which this run checked itself."""
+        self.store.copy_results(source["id"], run_id, skip=("precommit",))
         # the run the results come from: a reuse of a reuse names the first (its basecheck labels them)
         self.store.update_run(run_id, reused_from=source.get("reused_from") or source["id"], workers=source["workers"])
         own = set(self.store.get_run(run_id)["warnings"] or [])

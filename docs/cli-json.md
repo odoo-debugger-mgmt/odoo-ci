@@ -110,9 +110,11 @@ id prints `{"runs": [<run>, …]}` (newest first).
 ```
 
 - `status`: `pass` | `fail` | `error` | `skip` | `warn`.
-- `test_id` `precommit` (since 2026-10-23): the repo has a `.pre-commit-config.yaml` and
-  `pre-commit run --all-files` failed on an export of `HEAD`, as psxrunbot's precommit build;
-  `log_tail` has its output.
+- `test_id` `precommit` (since 2026-10-23): the repo has a `.pre-commit-config.yaml` and a hook of
+  `pre-commit run --all-files` failed on a `git archive` export of `HEAD` (named in `message`), as
+  psxrunbot's precommit build; `log_tail` has its output. pre-commit missing, or unable to run (its
+  hook repos need the network), is a run warning instead. A commit and config are checked once; a
+  reused run checks again, a `rerun-failed` only when its source failed it.
 - `test_id` `install`: the module install/upgrade failed before tests. `log:<logger>`: an ERROR
   log line outside an assertion, or a traceback logged below WARNING (runbot fails on any
   `Traceback` line) (`klass`/`method`: the test running at the time, if any).

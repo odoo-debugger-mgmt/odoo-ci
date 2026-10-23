@@ -460,15 +460,17 @@ class Store:
                            (project_id, key, before))
         return self._with_counts(rows[0]) if rows else None
 
-    def copy_results(self, source_run: int, run_id: int) -> int:
+    def copy_results(self, source_run: int, run_id: int, skip: tuple[str, ...] = ()) -> int:
         """Copy `source_run`'s results into `run_id`, unlabelled (labelled again against the current
-        baseline) but for `flaky`, which comes from the source's own retry. Rows copied."""
+        baseline) but for `flaky`, which comes from the source's own retry; not those whose test_id is in
+        `skip`. Rows copied."""
         columns = [c for c in RESULT_COLUMNS if c not in ("label", "base_message", "odoo_update")]
         listed = ", ".join(columns)
+        skipped = f" AND test_id NOT IN ({', '.join('?' * len(skip))})" if skip else ""
         with self._lock:
             cursor = self._db.execute(f"INSERT INTO results (run_id, {listed}, label) SELECT ?, {listed}, "
                                       "CASE WHEN label = 'flaky' THEN 'flaky' END FROM results "
-                                      "WHERE run_id = ? ORDER BY id", (run_id, source_run))
+                                      f"WHERE run_id = ?{skipped} ORDER BY id", (run_id, source_run, *skip))
         return cursor.rowcount
 
     def module_durations(self, project_id: int) -> dict[str, float]:

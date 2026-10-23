@@ -95,6 +95,8 @@ def specs_for_failures(results: list[dict]) -> tuple[list[str], list[str]]:
     specs: list[str] = []
     warnings: list[str] = []
     for r in results:
+        if r["test_id"] == "precommit":  # rerun with the run itself (runner.run_precommit)
+            continue
         if r["module"] is None:
             warnings.append(f"cannot rerun {r['test_id']} on its own; rerun its module or do a full run")
             continue
