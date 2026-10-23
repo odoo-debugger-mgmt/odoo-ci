@@ -416,3 +416,49 @@ def test_a_baseline_stopped_with_the_daemon_is_queued_again(env):
     scheduler.after_run(finished(store, pid, "fast", fails=["test_a"]))
 
     assert ("baseline", None) in queued(store, pid)
+
+
+def odoo_updates(store, run_id):
+    return {r["method"]: r["odoo_update"] for r in store.results(run_id, ["fail", "error"])}
+
+
+SNAP2 = {"odoo": "o2" * 8, "enterprise": "e1"}
+SNAP1 = {"odoo": "o1" * 8, "enterprise": "e1"}
+
+
+def test_a_failure_new_on_the_base_branch_since_an_odoo_update_says_so(env):
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", fails=["test_old"], snapshot=SNAP1)
+    finished(store, pid, "baseline", fails=["test_old", "test_broken"], snapshot=SNAP2)
+    run = finished(store, pid, "fast", fails=["test_old", "test_broken", "test_mine"], snapshot=SNAP2)
+
+    scheduler.after_run(run)
+
+    assert labels(store, run) == {"test_old": "baseline", "test_broken": "baseline", "test_mine": "new"}
+    assert odoo_updates(store, run) == {"test_old": None, "test_broken": "odoo o1o1o1o1 → o2o2o2o2",
+                                        "test_mine": None}
+
+
+def test_no_odoo_update_claim_when_the_base_commit_changed_too(env):
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", snapshot=SNAP1, base="b0")
+    finished(store, pid, "baseline", fails=["test_broken"], snapshot=SNAP2)
+    run = finished(store, pid, "fast", fails=["test_broken"], snapshot=SNAP2)
+
+    scheduler.after_run(run)
+
+    assert labels(store, run) == {"test_broken": "baseline"}
+    assert odoo_updates(store, run) == {"test_broken": None}
+
+
+def test_a_baseline_labelled_later_also_says_since_the_odoo_update(env):
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", snapshot=SNAP1)
+    run = finished(store, pid, "fast", fails=["test_broken"], snapshot=SNAP2)
+    scheduler.after_run(run)  # no baseline for SNAP2 yet: waits (a basecheck is queued)
+    baseline = finished(store, pid, "baseline", fails=["test_broken"], snapshot=SNAP2)
+
+    scheduler.after_run(baseline)
+
+    assert labels(store, run) == {"test_broken": "baseline"}
+    assert odoo_updates(store, run) == {"test_broken": "odoo o1o1o1o1 → o2o2o2o2"}

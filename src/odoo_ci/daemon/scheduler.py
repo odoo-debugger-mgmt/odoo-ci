@@ -49,6 +49,31 @@ def label_against(store: Store, run_id: int, base_run_id: int, *, rerun_only: bo
     store.set_labels(labels, changed)
 
 
+def describe_update(old: dict, new: dict) -> str:
+    """`odoo 36ae520f → 840e84e9`: the sources that differ between two snapshots."""
+    return ", ".join(f"{name} {(old.get(name) or '-')[:8]} → {(new.get(name) or '-')[:8]}"
+                     for name in sorted(set(old) | set(new)) if old.get(name) != new.get(name))
+
+
+def mark_odoo_breaks(store: Store, run_id: int, base_run: dict) -> None:
+    """Spec §10, "base branch red on current Odoo": `run_id`'s `baseline` failures that the base
+    branch did not have before the last Odoo update (the previous baseline of the same base commit,
+    on other sources, passed them) get `odoo_update`: a standard change broke client code, or a
+    standard bug. Nothing when the base commit has no earlier baseline: the client may have changed."""
+    if not base_run.get("snapshot") or not base_run.get("base_sha"):
+        return
+    previous = store.previous_baseline(base_run["project_id"], base_run["base_sha"], base_run["id"],
+                                       base_run["snapshot"])
+    if previous is None:
+        return
+    before = store.failing_keys(previous["id"])
+    update = describe_update(previous["snapshot"], base_run["snapshot"])
+    store.set_odoo_updates({
+        r["id"]: update for r in store.results(run_id, ["fail", "error"], label="baseline")
+        if (r["test_id"], r["klass"], r["method"], r["fingerprint"]) not in before
+        and (r["test_id"], r["klass"], r["method"], None) not in before})
+
+
 def find_reference(cfg: Config, store: Store, project_id: int, version: str, snapshot: dict,
                    base_sha: str) -> dict | None:
     """The baseline that labels runs on (snapshot, base commit): the one recorded on exactly these
@@ -94,6 +119,7 @@ class Scheduler:
                                       run["base_sha"])
             if baseline is not None:
                 label_against(self.store, run_id, baseline["id"])
+                mark_odoo_breaks(self.store, run_id, baseline)
                 label_warnings(self.store, run_id, self.store.warning_keys(baseline["id"]))
             elif self.store.failing_keys(run_id):
                 self._queue(run["project_id"], "basecheck", run["project_root"], from_run=run_id)
@@ -122,6 +148,7 @@ class Scheduler:
         for run_id in self.store.runs_awaiting_labels(baseline["project_id"], baseline["snapshot"],
                                                       baseline["base_sha"]):
             label_against(self.store, run_id, baseline["id"])
+            mark_odoo_breaks(self.store, run_id, baseline)
             label_warnings(self.store, run_id, warning_keys)
 
     def _label_from_check(self, check: dict) -> None:
@@ -139,6 +166,7 @@ class Scheduler:
                                            "for this run's key exists")
             return
         label_against(self.store, source, check["id"], rerun_only=True)
+        mark_odoo_breaks(self.store, source, check)
         left = len(self.store.results(source, ["fail", "error"], label="unlabelled"))
         if left:
             self.store.add_warning(source, f"{left} failure{'' if left == 1 else 's'} could not be rerun "

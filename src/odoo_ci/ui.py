@@ -334,7 +334,9 @@ def _label_groups(con: Console, run: dict, failures: list[dict]) -> None:
     if labels.get("flaky"):
         con.print(f"  {FLAKY_TITLE} {labels['flaky']} {DOT} odoo-ci failures {rid} --label flaky")
     if labels.get("baseline"):
-        con.print(f"  not yours (baseline: also failing on the base branch) {labels['baseline']} "
+        since = sum(1 for r in failures if r.get("label") == "baseline" and r.get("odoo_update"))
+        con.print(f"  not yours (baseline: also failing on the base branch) {labels['baseline']}"
+                  f"{f', {since} since the Odoo update' if since else ''} "
                   f"{DOT} odoo-ci failures {rid} --label baseline")
     if (labels.get("baseline") or labels.get("flaky")) and not any(
             labels.get(key) for key in ("new", "changed", "unlabelled")):
@@ -523,6 +525,8 @@ def render_failure(con: Console, r: dict, *, root: str | None, on_base: bool = F
         con.print(f"  {LABEL_MEANING.get(r.get('label'), LABEL_MEANING[None])}")
         if r.get("label") == "changed" and r.get("base_message"):
             con.print(Text(f"  on the base branch: {r['base_message']}"))
+        if r.get("label") == "baseline" and r.get("odoo_update"):
+            con.print(Text(f"  red on the base branch since the Odoo update ({r['odoo_update']})"))
     elif r["status"] == "warn" and not on_base:
         con.print(f"  {WARN_LABEL_MEANING.get(r.get('label'), WARN_LABEL_MEANING[None])}")
     if kind_text(r):

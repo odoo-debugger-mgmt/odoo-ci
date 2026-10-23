@@ -177,6 +177,7 @@ async function showResult(id) {
     el("p", {class: "muted"}, [`result ${r.id}`, el("a", {href: `#/run/${r.run_id}`}, `run ${r.run_id}`),
                                r.status, r.label || "not labelled"].flatMap((x, i) => i ? [" · ", x] : [x]))];
   if (r.base_message) parts.push(el("p", {}, "on the base branch: ", el("code", {}, r.base_message)));
+  if (r.odoo_update) parts.push(el("p", {}, "red on the base branch since the Odoo update (", el("code", {}, r.odoo_update), ")"));
   if (r.message) parts.push(el("h2", {}, "message"), el("pre", {}, r.message));
   if (r.traceback) parts.push(el("h2", {}, "traceback"), el("pre", {}, r.traceback));
   if (r.log_tail) parts.push(el("h2", {}, `log tail (${r.logfile || ""})`), el("pre", {}, r.log_tail));

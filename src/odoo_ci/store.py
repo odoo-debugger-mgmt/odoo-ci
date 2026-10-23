@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS results (
     fingerprint TEXT,
     level TEXT,
     occurrences INTEGER,
-    base_message TEXT
+    base_message TEXT,
+    odoo_update TEXT
 );
 CREATE INDEX IF NOT EXISTS results_by_run ON results(run_id, status);
 CREATE INDEX IF NOT EXISTS results_by_module ON results(module, run_id);
@@ -94,7 +95,8 @@ MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TE
               ("runs", "upstream_json", "TEXT"), ("results", "base_message", "TEXT"),
               ("templates", "kind", "TEXT"), ("templates", "events_json", "TEXT"),
               ("runs", "inputs_key", "TEXT"), ("runs", "reused_from", "INTEGER"),
-              ("templates", "params_json", "TEXT"), ("templates", "carried_from", "TEXT")]
+              ("templates", "params_json", "TEXT"), ("templates", "carried_from", "TEXT"),
+              ("results", "odoo_update", "TEXT")]
 # What a run reports. Bump it when runs start reporting errors older runs did not (2: tracebacks
 # logged at INFO; 3: WARNING records): a baseline recorded with another version is not reused
 # for labels.
@@ -113,9 +115,9 @@ RUN_FIELDS = {"status", "phase", "head_sha", "base_sha", "dirty", "snapshot", "t
               "uncommitted_files", "upstream", "inputs_key", "reused_from"}
 RESULT_COLUMNS = ("test_id", "module", "klass", "method", "status", "duration", "message",
                   "traceback", "log_tail", "label", "worker", "logfile", "fingerprint", "level",
-                  "occurrences", "base_message")
+                  "occurrences", "base_message", "odoo_update")
 LIST_COLUMNS = ("id, run_id, test_id, module, klass, method, status, duration, message, label, worker, "
-                "fingerprint, level, occurrences, base_message")
+                "fingerprint, level, occurrences, base_message, odoo_update")
 RUN_SELECT = ("SELECT r.*, p.root AS project_root, p.name AS project_name, p.version AS version "
               "FROM runs r JOIN projects p ON p.id = r.project_id")
 _IN = lambda values: ", ".join(f"'{v}'" for v in values)  # noqa: E731 - constants only, never user input
@@ -284,6 +286,16 @@ class Store:
                            "ORDER BY r.id DESC LIMIT 5", (project_id, base_sha, RESULTS_VERSION))
         return [self._with_counts(r) for r in rows]
 
+    def previous_baseline(self, project_id: int, base_sha: str, before_id: int, snapshot: dict) -> dict | None:
+        """The latest finished baseline of this base commit before run `before_id`, on other sources
+        than `snapshot`, recorded by this RESULTS_VERSION: the base branch before an Odoo update."""
+        rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' "
+                           "AND r.status IN ('passed', 'failed') AND r.base_sha = ? AND r.id < ? "
+                           "AND r.snapshot_json IS NOT NULL AND r.snapshot_json != ? AND r.results_version = ? "
+                           "ORDER BY r.id DESC LIMIT 1",
+                           (project_id, base_sha, before_id, json.dumps(snapshot, sort_keys=True), RESULTS_VERSION))
+        return rows[0] if rows else None
+
     def latest_baseline(self, project_id: int) -> dict | None:
         """The project's latest baseline run, whatever its status and sources."""
         rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' ORDER BY r.id DESC LIMIT 1",
@@ -338,6 +350,12 @@ class Store:
                                  [(label, result_id) for result_id, label in labels.items()])
             self._db.executemany("UPDATE results SET base_message = ? WHERE id = ?",
                                  [(message, result_id) for result_id, message in (base_messages or {}).items()])
+
+    def set_odoo_updates(self, updates: dict[int, str]) -> None:
+        """Set `odoo_update` (the source update after which the base branch started failing)."""
+        with self._transaction():
+            self._db.executemany("UPDATE results SET odoo_update = ? WHERE id = ?",
+                                 [(update, result_id) for result_id, update in updates.items()])
 
     def runs_awaiting_labels(self, project_id: int, snapshot: dict, base_sha: str) -> list[int]:
         """Finished non-baseline runs on this key that still have unlabelled failures or warnings."""
@@ -414,7 +432,7 @@ class Store:
     def copy_results(self, source_run: int, run_id: int) -> int:
         """Copy `source_run`'s results into `run_id`, unlabelled (labelled again against the current
         baseline) but for `flaky`, which comes from the source's own retry. Rows copied."""
-        columns = [c for c in RESULT_COLUMNS if c not in ("label", "base_message")]
+        columns = [c for c in RESULT_COLUMNS if c not in ("label", "base_message", "odoo_update")]
         listed = ", ".join(columns)
         with self._lock:
             cursor = self._db.execute(f"INSERT INTO results (run_id, {listed}, label) SELECT ?, {listed}, "

@@ -638,3 +638,19 @@ def test_explain_groups_traced_reasons():
                           show_all=False))
     assert "classes that ran a changed method 2" in lines
     assert "SaleOrder.write 2 ← psae_x/models/sale.py" in lines
+
+
+FAIL_ODOO = {**FAIL_BASE, "id": 349, "klass": "TestBroken", "odoo_update": "odoo 36ae520f → 840e84e9"}
+
+
+def test_a_baseline_failure_since_an_odoo_update_says_so():
+    lines = render(ui.render_failure, FAIL_ODOO, root=None).splitlines()
+    assert "  red on the base branch since the Odoo update (odoo 36ae520f → 840e84e9)" in lines
+    assert "since the Odoo update" not in render(ui.render_failure, FAIL_BASE, root=None)
+
+
+def test_the_summary_counts_failures_red_since_the_odoo_update():
+    lines = squash(render(ui.render_run, run(labels={"new": 1, "baseline": 2}), [FAIL_NEW, FAIL_BASE, FAIL_ODOO],
+                          now=NOW))
+    assert ("not yours (baseline: also failing on the base branch) 2, 1 since the Odoo update "
+            "· odoo-ci failures 42 --label baseline") in lines
