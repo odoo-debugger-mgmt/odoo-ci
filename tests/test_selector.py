@@ -201,3 +201,15 @@ def test_without_impact_data_selection_is_unchanged():
     assert select_tests(SALE_CHANGE, TESTS, SCOPE, ROOTS, INDEX, "18.0").specs == \
         select_tests(ChangeSet(modules=SALE_CHANGE.modules, touched=SALE_CHANGE.touched), TESTS, SCOPE, ROOTS,
                      INDEX, "18.0").specs
+
+
+def test_a_touched_model_with_a_client_report_selects_test_reports():
+    tests = {**TESTS, "psae_a": ModuleIndex("psae_a", ("sale.order",), (tc("psae_a", "TestA", ("sale.order",)),),
+                                            reports=("sale.order",))}
+    sel = select_tests(ChangeSet(modules=["psae_c"], touched={"sale.order": ["psae_c/models/x.py: field x"]}),
+                       tests, SCOPE, ROOTS, INDEX, "18.0")
+    assert sel.reasons["/base:TestReports"] == [
+        "renders every report; sale.order has a client report in psae_a"]
+    plain = select_tests(ChangeSet(modules=["psae_c"], touched={"stock.picking": ["psae_c/models/x.py: f"]}),
+                         tests, SCOPE, ROOTS, INDEX, "18.0")
+    assert "/base:TestReports" not in plain.specs

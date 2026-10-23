@@ -10,6 +10,7 @@ import ast
 import hashlib
 import json
 import re
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -54,6 +55,7 @@ class ModuleIndex:
     notes: tuple[str, ...] = ()
     decls: tuple[ModelDecl, ...] = ()
     form_helpers: tuple[str, ...] = ()  # non-test methods in its tests/ that open a form (`Form(`)
+    reports: tuple[str, ...] = ()  # models it declares a report on (`ir.actions.report`)
 
 
 def _strings(value) -> list[str]:
@@ -315,7 +317,28 @@ def index_module(info: ModuleInfo) -> ModuleIndex:
                 models.update(model_names(node))
                 decls += _model_decls(node)
     return ModuleIndex(info.name, tuple(sorted(models)), tuple(_test_classes(info, notes)), tuple(notes),
-                       tuple(decls), _form_helpers(info))
+                       tuple(decls), _form_helpers(info), _report_models(info))
+
+
+def _report_models(info: ModuleInfo) -> tuple[str, ...]:
+    """Models the module's data files declare a report on: `<record model="ir.actions.report">` with
+    a `model` field, or the old `<report model="…"/>` shortcut."""
+    found: set[str] = set()
+    for path in sorted(info.path.rglob("*.xml")):
+        if SKIP_DIRS & set(path.relative_to(info.path).parts[:-1]):
+            continue
+        try:
+            root = ET.fromstring(path.read_bytes())
+        except ET.ParseError:
+            continue
+        for el in root.iter():
+            if el.tag == "report" and el.get("model"):
+                found.add(el.get("model"))
+            elif el.tag == "record" and el.get("model") == "ir.actions.report":
+                model = next((f.text for f in el.findall("field") if f.get("name") == "model"), None)
+                if model and model.strip():
+                    found.add(model.strip())
+    return tuple(sorted(found))
 
 
 def _form_helpers(info: ModuleInfo) -> tuple[str, ...]:
@@ -345,7 +368,7 @@ def _from_json(data: dict) -> ModuleIndex:
                        tuple(data["notes"]),
                        tuple(ModelDecl(d["model"], tuple(d["fields"]), tuple(d["methods"]), tuple(d["parents"]))
                              for d in data["decls"]),
-                       tuple(data["form_helpers"]))
+                       tuple(data["form_helpers"]), tuple(data["reports"]))
 
 
 def load_index(modules: dict[str, ModuleInfo], cache_dir: Path | None,

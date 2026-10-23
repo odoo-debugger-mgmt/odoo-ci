@@ -138,9 +138,15 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
         if why and spec.split(":")[0][1:] in in_scope:
             add(spec, f"{what}; changed: {why[0]}")
 
-    # (g) reports: the test that renders every report
-    if changes.reports and REPORTS_TEST.split(":")[0][1:] in in_scope:
-        add(REPORTS_TEST, f"renders every report; changed: {changes.reports[0]}")
+    # (g) reports: the test that renders every report, when a report changed or a model changed that a
+    # client module reports on (the report reads its fields)
+    if REPORTS_TEST.split(":")[0][1:] in in_scope:
+        if changes.reports:
+            add(REPORTS_TEST, f"renders every report; changed: {changes.reports[0]}")
+        for model in sorted(set(changes.touched) | set(changes.blast)):
+            reporting = [m for m in roots if m in in_scope and m in tests and model in tests[m].reports]
+            if reporting:
+                add(REPORTS_TEST, f"renders every report; {model} has a client report in {', '.join(reporting)}")
 
     # (e) assets: browser tests of web (JS suites), the client modules and patched modules
     if changes.assets:

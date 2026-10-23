@@ -327,3 +327,20 @@ def test_methods_every_model_gets_from_the_base_model_are_defined_elsewhere():
 
     assert members.defined_elsewhere("sale.order", "web_read", "psae_x")  # `_inherit = 'base'` in web
     assert not members.defined_elsewhere("sale.order", "x_own", "psae_x")
+
+
+REPORTS_XML = """<odoo>
+    <record id="action_report_thing" model="ir.actions.report">
+        <field name="name">Thing</field>
+        <field name="model">sale.order</field>
+        <field name="report_name">acme.report_thing</field>
+    </record>
+    <report id="old_style" model="res.partner" string="Old" report_type="qweb-pdf" name="acme.old"/>
+    <record id="not_a_report" model="ir.ui.view"><field name="model">stock.picking</field></record>
+</odoo>"""
+
+
+def test_index_lists_the_models_a_module_reports_on(tmp_path):
+    info = make_module(tmp_path, {"report/reports.xml": REPORTS_XML, "tests/data.xml": REPORTS_XML.replace(
+        "sale.order", "account.move")})
+    assert index_module(info).reports == ("res.partner", "sale.order")
