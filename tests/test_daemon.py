@@ -476,3 +476,12 @@ def test_a_users_cancel_during_a_preemption_is_not_undone(tmp_path):
     executor.stop()
     assert holder["fast"] in seen
     assert [r["id"] for r in store.list_runs() if r["mode"] == "baseline"] == [baseline]
+
+
+def test_runs_filter_normalizes_a_known_projects_path(api, tmp_path):
+    gone = tmp_path / "deleted-worktree"
+    pid = api.store.upsert_project(gone, "deleted-worktree", "18.0")  # its folder no longer exists
+    run_id = api.store.create_run(pid, "fast", {})
+    for spelling in (f"{gone}/", f"{tmp_path}/./deleted-worktree", f"{tmp_path}//deleted-worktree/"):
+        listed = api.http.get("/runs", params={"repo": spelling}).json()
+        assert [r["id"] for r in listed["runs"]] == [run_id], spelling

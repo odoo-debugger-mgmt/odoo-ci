@@ -86,10 +86,13 @@ def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
 
     @app.get("/runs")
     def list_runs(repo: str | None = None, limit: int = 20):
+        wanted = os.path.normpath(repo) if repo else None
+        known = next((p["root"] for p in store.list_projects()
+                      if wanted and wanted in (os.path.normpath(p["root"]), os.path.realpath(p["root"]))), None)
         if not repo:
             root = None
-        elif any(p["root"] == repo for p in store.list_projects()):
-            root = Path(repo)  # a known project, even when its folder is gone (a deleted worktree)
+        elif known is not None:
+            root = Path(known)  # a known project, even when its folder is gone (a deleted worktree)
         else:
             root = repo_root(Path(repo))
         return {"runs": store.list_runs(root, limit)}

@@ -89,7 +89,7 @@ def template_key(version: str, shas: dict[str, str], content_key: str, scope: li
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
 
 
-SKIPPED_DIRS = {"__pycache__", ".git"}
+SKIPPED_DIRS = {"__pycache__"}  # and every hidden directory (.git, .idea): see tree_key
 
 
 def _junk(name: str) -> bool:
@@ -102,8 +102,9 @@ MAX_HEAD_TEMPLATES = 2  # fresh installs of a run's tree (`--full`) kept beside 
 
 def tree_key(tree: Path, roots: list[str], index: dict[str, ModuleInfo]) -> str:
     """Hash of every file in the module folders of `roots` as they are on disk (uncommitted files
-    included: odoo-ci tests the checkout), without bytecode: a fresh install of this tree is
-    reusable while it stays the same. Only reads."""
+    included: odoo-ci tests the checkout), without bytecode, hidden directories and editor files: a
+    fresh install of this tree is reusable while it stays the same. Directory links inside `tree`
+    are followed once; a link out of it counts by its target text. Only reads."""
     digest = hashlib.sha256()
     for name in sorted(r for r in roots if r in index):
         folder = index[name].path
