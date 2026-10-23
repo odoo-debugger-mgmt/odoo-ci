@@ -117,7 +117,7 @@ def test_nothing_changed_passes_with_a_warning(stack):
 
 def test_broken_new_module_ends_in_error_with_an_install_result(stack):
     write_files(stack.repo, {
-        "odooci_broken/__init__.py": "",
+        "odooci_broken/__init__.py": "import logging\nlogging.getLogger(__name__).warning('odooci_broken imported')\n",
         "odooci_broken/__manifest__.py": repr({"name": "broken", "version": "1.0", "depends": ["base"],
                                                "data": ["data.xml"], "license": "LGPL-3"}),
         "odooci_broken/data.xml": "<odoo><record id='x' model='res.partner'>"
@@ -133,6 +133,8 @@ def test_broken_new_module_ends_in_error_with_an_install_result(stack):
     assert "odooci_broken" in install["message"]
     assert stack.store.result(install["id"])["log_tail"]
     assert run_databases(stack, run["id"]) == []
+    assert [r["message"] for r in stack.store.results(run["id"], ["warn"])
+            if r["message"] == "odooci_broken imported"]  # a run that stops early keeps its warnings
 
 
 def test_cancel_marks_the_run_cancelled_and_drops_its_databases(stack):
@@ -488,13 +490,16 @@ def test_a_full_run_installs_the_head_tree_fresh_and_reuses_it(stack, tmp_path):
 def test_a_failing_head_install_is_an_install_error(stack, tmp_path):
     repo = fresh_repo(stack, tmp_path)
     write_files(repo, {"psae_fresh/data.xml": "<odoo><record id='x' model='res.partner'>"
-                                              "<field name='no_such_field'>1</field></record></odoo>"})
+                                              "<field name='no_such_field'>1</field></record></odoo>",
+                       "psae_fresh/__init__.py": ("import logging\nlogging.getLogger(__name__).warning('psae_fresh imported')\n\n\n"
+                                                 "def post_init(*args):\n    pass\n")})
 
     run, _ = start_in(stack, repo, "full")
 
     assert run["status"] == "error"
     [install] = [r for r in stack.store.results(run["id"]) if r["test_id"] == "install"]
     assert "psae_fresh" in install["message"] and stack.store.result(install["id"])["log_tail"]
+    assert [r for r in stack.store.results(run["id"], ["warn"]) if r["message"] == "psae_fresh imported"]
     assert not [t for t in stack.store.list_templates() if t["kind"] == "head" and t["status"] == "ready"
                 and t["tree"] == str(repo)]
     assert run_databases(stack, run["id"]) == []

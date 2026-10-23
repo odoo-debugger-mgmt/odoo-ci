@@ -334,6 +334,16 @@ class Runner:
             raise RunCancelled()
 
     def _execute(self, run: dict, cancel: threading.Event, dbs: list[str]) -> str:
+        """The run; the warnings its Odoo processes logged are stored however it ends (an install
+        that failed, nothing left to run, a cancel): runbot turns those builds yellow too."""
+        found = WarningCollector()
+        try:
+            return self._execute_run(run, cancel, dbs, found)
+        finally:
+            for result in found.results():  # one per distinct warning: install, prepare, workers, at_install
+                self.store.add_result(run["id"], result)
+
+    def _execute_run(self, run: dict, cancel: threading.Event, dbs: list[str], found: WarningCollector) -> str:
         run_id, args, mode = run["id"], run["args"], run["mode"]
         rdir = self.cfg.data_dir / "runs" / str(run_id)
         rdir.mkdir(parents=True, exist_ok=True)
@@ -366,12 +376,12 @@ class Runner:
         if not on_base and not committed:
             self._report_uncommitted(run_id, root, roots, index)
         if not settings.submodules:
-            found = submodule_only_deps(roots, tree, index)
-            if found:
+            missing = submodule_only_deps(roots, tree, index)
+            if missing:
                 raise ScopeError("\n".join(
                     f"runbot will fail to install: {dep} (needed by {module}) is only in submodule "
                     f"{sub}, which runbot does not mount; set submodules = true in .odoo-ci.toml "
-                    "if your runbot provides it" for dep, module, sub in found))
+                    "if your runbot provides it" for dep, module, sub in missing))
 
         scope = compute_scope(roots, index)
         diff_head = head if committed else None
@@ -383,7 +393,7 @@ class Runner:
                 on_build=lambda: self.store.update_run(run_id, phase="template"))  # only when building
             self._check(cancel)
             if fresh.dbname is None:
-                return self._head_install_failed(run_id, fresh, roots)
+                return self._head_install_failed(run_id, fresh, roots, found)
             source_db, base_scope = fresh.dbname, scope
             installed, may_install, to_install, to_update = set(fresh.installed), [], [], []
         else:
@@ -436,7 +446,6 @@ class Runner:
         prepared = f"odooci_run_{run_id}"
         dbs.append(prepared)
         self.pg.clone(source_db, prepared)
-        found = WarningCollector()
         known = head_results(fresh.events, found) if fresh is not None else []
         for result in known:
             self.store.add_result(run_id, result)
@@ -490,10 +499,11 @@ class Runner:
                                        "and tests; odoo-ci run --no-reuse to run again)")
         return source["status"]
 
-    def _head_install_failed(self, run_id: int, fresh: HeadTemplate, roots: list[str]) -> str:
+    def _head_install_failed(self, run_id: int, fresh: HeadTemplate, roots: list[str],
+                             found: WarningCollector) -> str:
         """The fresh install of the head tree failed: what it logged and printed, and an `install`
         result, as when `_prepare` fails (runbot's install build is red)."""
-        for result in head_results(fresh.events, WarningCollector()):
+        for result in head_results(fresh.events, found):
             self.store.add_result(run_id, result)
         errors = [e for e in fresh.events["events"] if e["event"] == "log_error"]
         log = Path(fresh.events["log"])
@@ -704,8 +714,6 @@ class Runner:
         self._check(cancel)
         if not problems and test_index is not None:
             self._retry_browser_failures(run_id, env, prepared, len(shards), rdir, cancel, dbs, exclude, test_index)
-        for result in found.results():  # one per distinct warning: prepare, workers, at_install part
-            self.store.add_result(run_id, result)
         self._check(cancel)
         if problems:
             self.store.update_run(run_id, error="; ".join(problems))
