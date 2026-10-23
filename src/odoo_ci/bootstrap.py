@@ -203,11 +203,11 @@ def install_hooks(result_cls, emitter: Emitter, tracer: Tracer | None = None) ->
 
 def shortened(message: str, limit: int = MAX_MESSAGE) -> str:
     """`message` within `limit` chars: its start and its end (a py.warnings stack ends with the
-    client's call site), around a note of what was cut."""
+    client's call site), around a note that does not depend on the length (messages are fingerprinted)."""
     if len(message) <= limit:
         return message
-    half = (limit - 40) // 2
-    return f"{message[:half]}\n[… {len(message) - 2 * half} chars cut …]\n{message[-half:]}"
+    half = (limit - 20) // 2
+    return f"{message[:half]}\n[… cut …]\n{message[-half:]}"
 
 
 def install_stray_hooks(emitter: Emitter) -> None:

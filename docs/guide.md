@@ -112,9 +112,9 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
   "Failed to render template"). Runbot fails on them too. `odoo-ci failure <id>` names the test
   they happened in and the command to rerun it.
 - **`stderr` results** are tracebacks Odoo printed without logging them, e.g. a thread that died.
-  Runbot fails on them too. A thread's or `__del__`'s exception names the test that was running;
-  others name no test: `odoo-ci failure <id>` shows the traceback, the line printed before it
-  ("Exception in thread …") and the worker output file. On runbot, a
+  Runbot fails on them too. They name no test (a thread's or `__del__`'s exception says in its
+  message which test was running): `odoo-ci failure <id>` shows the traceback, the line printed
+  before it ("Exception in thread …") and the worker output file. On runbot, a
   traceback (printed, or logged at INFO) in a build already yellow from a WARNING line only keeps
   it yellow; odoo-ci reports it either way.
 - **Warnings** in the summary matter: a fast selection that covers most of the scope (run `--full`),

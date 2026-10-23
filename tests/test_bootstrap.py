@@ -426,4 +426,10 @@ def test_a_long_message_keeps_its_start_and_its_end(log_events):
 
     [ev] = [e for e in events() if e["event"] == "log_warning"]
     assert ev["message"].startswith("start ") and ev["message"].endswith(" the client call site")
-    assert len(ev["message"]) < 4100 and "chars cut" in ev["message"]
+    assert len(ev["message"]) <= 4000 and "[… cut …]" in ev["message"]
+
+
+def test_the_cut_note_does_not_depend_on_the_length():
+    # the message is fingerprinted: two runs whose cut parts differ in length must keep one fingerprint
+    a, b = bootstrap.shortened("s" + "x" * 5000 + "e"), bootstrap.shortened("s" + "x" * 6000 + "e")
+    assert a == b

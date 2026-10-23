@@ -118,14 +118,21 @@ def test_paths_under_configured_roots_lose_their_directories():
 
 
 def test_load_config_registers_its_paths(tmp_path):
-    from odoo_ci import fingerprint as fp
     from odoo_ci.config import load_config
 
     path = tmp_path / "config.toml"
     path.write_text('[general]\ndata_dir = "/dataroot/ci"\n'
                     '[versions."18.0"]\nvenv = "/venvroot/v18"\n[versions."18.0".sources.odoo]\npath = "/srcroot/odoo"\n')
     load_config(path)
-    assert {"dataroot", "venvroot", "srcroot"} <= fp.FILESYSTEM_ROOTS
+    assert clean('at "/dataroot/ci/src/odoo@1/x.py" "/venvroot/v18/lib/y.py" "/srcroot/odoo/z.py"') == 'at "x.py" "y.py" "z.py"'
+
+
+def test_a_configured_path_does_not_make_its_first_directory_a_root():
+    from odoo_ci.fingerprint import add_filesystem_roots
+
+    add_filesystem_roots([Path("/odoo/src")])  # sources in a devcontainer
+    assert clean("/odoo/src/addons/sale/models/x.py") == "x.py"
+    assert clean("tour failed at /odoo/action-12/5") == "tour failed at /odoo/action-12/5"  # an Odoo 17.2+ route
 
 
 def test_warnings_naming_processes_have_one_fingerprint_across_runs():

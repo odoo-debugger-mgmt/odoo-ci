@@ -17,13 +17,16 @@ FILESYSTEM_ROOTS = {"home", "tmp", "usr", "opt", "srv", "var", "data", "mnt", "r
                     "Users", "private"}
 
 
+FILESYSTEM_PREFIXES: set[str] = set()  # configured directories (data dir, venvs, sources, repos)
+
+
 def add_filesystem_roots(paths: Iterable[Path]) -> None:
-    """Make the first directory of each absolute path a filesystem root, for sources, venvs and
-    repos outside the usual ones (`/workspaces`, `/app`, `/code`): their exports move per commit."""
+    """Paths under these directories lose their directories too: sources, venvs and repos outside the
+    usual roots (`/workspaces`, `/app`, `/odoo`), whose exports move per commit. The whole directory
+    counts, not its first part: `/odoo/action-12` stays a route when the sources are in `/odoo/src`."""
     for path in paths:
-        parts = Path(path).parts
-        if Path(path).is_absolute() and len(parts) > 1:
-            FILESYSTEM_ROOTS.add(parts[1])
+        if Path(path).is_absolute() and len(Path(path).parts) > 1:
+            FILESYSTEM_PREFIXES.add(str(Path(path)).rstrip("/"))
 SEGMENT = r"[^/\s\"':,()\[\]<>]+"
 # a path that starts a token: at the start, or after whitespace, a quote, a bracket or `=`
 TOKEN_PATH = re.compile(rf"(?<![^\s\"'(\[<=])((?:/{SEGMENT})+)/({SEGMENT})")
@@ -32,7 +35,10 @@ TOKEN_PATH = re.compile(rf"(?<![^\s\"'(\[<=])((?:/{SEGMENT})+)/({SEGMENT})")
 def _strip_directories(match: re.Match) -> str:
     """`/home/u/x.py` -> `x.py`; routes (`/my/orders/5`) are not under a filesystem root."""
     directories, name = match.groups()
-    return name if directories.split("/")[1] in FILESYSTEM_ROOTS else match.group(0)
+    if directories.split("/")[1] in FILESYSTEM_ROOTS or any(
+            directories == prefix or directories.startswith(prefix + "/") for prefix in FILESYSTEM_PREFIXES):
+        return name
+    return match.group(0)
 
 
 CLEANERS = (

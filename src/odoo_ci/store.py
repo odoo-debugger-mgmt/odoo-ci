@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .fingerprint import result_fingerprint
+from .fingerprint import add_filesystem_roots, result_fingerprint
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
@@ -144,6 +144,7 @@ class Store:
                 existing = {row[1] for row in self._db.execute(f"PRAGMA table_info({table})")}
                 if column not in existing:
                     self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+        add_filesystem_roots(Path(p["root"]) for p in self.list_projects())  # before fingerprints are recomputed
         self.refresh_fingerprints()
 
     def _query(self, sql: str, params=()) -> list[dict]:

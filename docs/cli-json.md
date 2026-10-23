@@ -113,9 +113,10 @@ id prints `{"runs": [<run>, …]}` (newest first).
   `stderr`: a traceback Odoo printed without logging it (a dying thread, an exception in
   `__del__`); runbot fails on these. `message` is the exception line, with "(printed N times)"
   when it repeated; `logfile` is the worker's stdout/stderr file; `traceback` starts with the
-  line printed before it ("Exception in thread …") when there is one. Since 2026-10-23 an
-  exception that ends a thread or cannot be raised (`__del__`) names the test running at the time
-  in `module`/`klass`/`method`; other printed tracebacks have none.
+  line printed before it ("Exception in thread …") when there is one; no `module`, `klass` or
+  `method`. Since 2026-10-23 an exception that ends a thread or cannot be raised (`__del__`) says
+  the test running at the time in its message (`… (during psae_x:TestFoo.test_bar)`): which test
+  that is depends on timing, so it is not part of the result's identity.
 - `label`: `new` | `changed` | `flaky` | `baseline` | `null` (not labelled yet). Filter with
   `odoo-ci failures N --label new|changed|flaky|baseline|unlabelled` (`?label=` on the API).
   `flaky`: a browser test (tour, JS suite) that failed in a worker and passed when retried once on a
@@ -130,10 +131,8 @@ id prints `{"runs": [<run>, …]}` (newest first).
   yellow, never red. One result per distinct warning in the run; `klass`/`method`/`worker` say where
   it was first logged. `occurrences`: how many times it was logged in the run (prepare, workers and
   the at_install part together); null for other results. `label` and `fingerprint` as for `log:`
-  errors; it matches the baseline in any test. A logger with more than 20 distinct warnings in a run
-  gets one more result, message `more distinct warnings from this logger`, whose `occurrences`
-  counts the rest. A run that stops early (install failure, nothing to run, cancelled) keeps its
-  warnings (since 2026-10-23).
+  errors; it matches the baseline in any test. A run that stops early (install failure, nothing to
+  run, cancelled) keeps its warnings (since 2026-10-23).
 - `level` is also in these listings (see the detail).
 
 ## Result detail (`odoo-ci failure ID --json`)

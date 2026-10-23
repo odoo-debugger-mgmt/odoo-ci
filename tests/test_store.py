@@ -1,5 +1,6 @@
 import sqlite3
 import time
+from pathlib import Path
 
 import pytest
 
@@ -602,3 +603,20 @@ def test_impact_rows_are_unique_and_only_the_latest_traced_baseline_keeps_them(s
     store.prune_impact(pid, keep=new)
 
     assert store._query("SELECT run_id, COUNT(*) AS n FROM impact GROUP BY run_id") == [{"run_id": new, "n": 1}]
+
+
+def test_stored_fingerprints_are_refreshed_with_the_known_projects_roots(tmp_path):
+    from odoo_ci import fingerprint
+
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(Path("/workspaces/acme"), "acme", "18.0")
+    run = store.create_run(pid, "fast", {})
+    message = 'bad value in "/workspaces/acme/psae_x/models/a.py"'
+    store.add_result(run, {"test_id": "log:odoo.addons.psae_x.models.a", "module": "psae_x", "klass": None,
+                           "method": None, "status": "error", "message": message})
+    fingerprint.FILESYSTEM_PREFIXES.clear()  # a new daemon process: only the config's paths are known
+
+    reopened = Store(tmp_path / "s.sqlite")
+
+    [r] = reopened.results(run)
+    assert r["fingerprint"] == fingerprint.fingerprint('bad value in "a.py"')

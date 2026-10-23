@@ -205,35 +205,24 @@ def log_warning_result(event: dict, worker: int | None, logfile: Path) -> dict:
     return {**log_error_result(event, worker, logfile), "status": "warn", "occurrences": 1}
 
 
-MAX_WARNINGS_PER_LOGGER = 20  # distinct warnings kept per logger; the rest are counted together
-MORE_WARNINGS = "more distinct warnings from this logger"
-
-
 class WarningCollector:
     """A run's WARNING records, one result per distinct warning (logger and cleaned message) with
     how often it was logged: every process repeats the warnings of a registry load. Shared by the
-    prepare step, the workers and the at_install part; stored once they are done. A logger with
-    more than MAX_WARNINGS_PER_LOGGER distinct warnings gets one more result counting the rest."""
+    prepare step, the workers and the at_install part; stored once they are done."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._found: dict[tuple[str, str], dict] = {}
-        self._distinct: dict[str, int] = {}
 
     def add(self, event: dict, worker: int | None, logfile: Path) -> None:
         test_id = f"log:{event['logger']}"
         key = (test_id, result_fingerprint(test_id, event["message"], event.get("traceback")))
         with self._lock:
-            if key not in self._found and self._distinct.get(test_id, 0) >= MAX_WARNINGS_PER_LOGGER:
-                event = {**event, "message": MORE_WARNINGS, "traceback": None}
-                key = (test_id, result_fingerprint(test_id, MORE_WARNINGS, None))
             known = self._found.get(key)
             if known is not None:
                 known["occurrences"] += 1
             else:
                 self._found[key] = log_warning_result(event, worker, logfile)
-                if event["message"] != MORE_WARNINGS:
-                    self._distinct[test_id] = self._distinct.get(test_id, 0) + 1
 
     def results(self) -> list[dict]:
         with self._lock:
@@ -248,7 +237,9 @@ def stray_traceback_results(out: Path, worker: int | None) -> list[dict]:
 
 def stray_results(blocks: list[str | tuple[str, str | None]], worker: int | None, logfile: Path) -> list[dict]:
     """`stderr` results for printed traceback `blocks` read from `logfile`: a block, or a (block, test
-    id) pair when bootstrap knew the test that was running (the first one names the result)."""
+    id) pair when bootstrap knew the test that was running. That test is said in the message, never
+    set as module/klass/method: which test runs when a thread dies or `__del__` runs is timing, and
+    labels and reruns key on those."""
     found: dict[str, dict] = {}
     counts: dict[str, int] = {}
     for entry in blocks:
@@ -256,8 +247,10 @@ def stray_results(blocks: list[str | tuple[str, str | None]], worker: int | None
         exception = last_line(block)
         fp = result_fingerprint("stderr", None, block)
         counts[fp] = counts.get(fp, 0) + 1
-        during = parse_test_id(test) if test else {"module": None, "klass": None, "method": None}
-        found.setdefault(fp, {"test_id": "stderr", **during,
+        during = parse_test_id(test) if test else None
+        if during and during["klass"]:
+            exception += f" (during {during['module']}:{during['klass']}.{during['method']})"
+        found.setdefault(fp, {"test_id": "stderr", "module": None, "klass": None, "method": None,
                               "status": "error", "duration": None, "message": exception,
                               "traceback": block, "log_tail": None, "worker": worker,
                               "logfile": str(logfile), "fingerprint": fp})

@@ -52,7 +52,8 @@ def _filesystem_roots():
     """Configs and projects register their paths as fingerprint roots: keep that within each test."""
     from odoo_ci import fingerprint
 
-    saved = set(fingerprint.FILESYSTEM_ROOTS)
+    saved = set(fingerprint.FILESYSTEM_ROOTS), set(fingerprint.FILESYSTEM_PREFIXES)
     yield
-    fingerprint.FILESYSTEM_ROOTS.clear()
-    fingerprint.FILESYSTEM_ROOTS.update(saved)
+    for current, before in zip((fingerprint.FILESYSTEM_ROOTS, fingerprint.FILESYSTEM_PREFIXES), saved):
+        current.clear()
+        current.update(before)
