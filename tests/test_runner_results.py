@@ -278,3 +278,19 @@ def test_stray_results_name_the_test_the_traceback_happened_in(tmp_path):
     assert (r["test_id"], r["module"], r["klass"], r["method"]) == ("stderr", "acme", "TestX", "test_y")
     assert r["message"] == "ValueError: 2 (printed 2 times)"
     assert r["fingerprint"] == stray_results([tb], 3, tmp_path / "w.out")[0]["fingerprint"]
+
+
+def test_distinct_warnings_are_capped_per_logger(tmp_path):
+    from odoo_ci.runner import MAX_WARNINGS_PER_LOGGER
+
+    found = WarningCollector()
+    for n in range(MAX_WARNINGS_PER_LOGGER + 5):
+        found.add(warning_event(f"Field a.f{n}: unknown parameter"), 0, tmp_path / "w.log")
+    found.add(warning_event("other logger", logger="odoo.models"), 0, tmp_path / "w.log")
+
+    results = found.results()
+    fields = [r for r in results if r["test_id"] == "log:odoo.fields"]
+    assert len(fields) == MAX_WARNINGS_PER_LOGGER + 1
+    [more] = [r for r in fields if r["message"] == "more distinct warnings from this logger"]
+    assert more["occurrences"] == 5 and more["fingerprint"]
+    assert [r["message"] for r in results if r["test_id"] == "log:odoo.models"] == ["other logger"]

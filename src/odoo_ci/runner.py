@@ -205,24 +205,35 @@ def log_warning_result(event: dict, worker: int | None, logfile: Path) -> dict:
     return {**log_error_result(event, worker, logfile), "status": "warn", "occurrences": 1}
 
 
+MAX_WARNINGS_PER_LOGGER = 20  # distinct warnings kept per logger; the rest are counted together
+MORE_WARNINGS = "more distinct warnings from this logger"
+
+
 class WarningCollector:
     """A run's WARNING records, one result per distinct warning (logger and cleaned message) with
     how often it was logged: every process repeats the warnings of a registry load. Shared by the
-    prepare step, the workers and the at_install part; stored once they are done."""
+    prepare step, the workers and the at_install part; stored once they are done. A logger with
+    more than MAX_WARNINGS_PER_LOGGER distinct warnings gets one more result counting the rest."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._found: dict[tuple[str, str], dict] = {}
+        self._distinct: dict[str, int] = {}
 
     def add(self, event: dict, worker: int | None, logfile: Path) -> None:
         test_id = f"log:{event['logger']}"
         key = (test_id, result_fingerprint(test_id, event["message"], event.get("traceback")))
         with self._lock:
+            if key not in self._found and self._distinct.get(test_id, 0) >= MAX_WARNINGS_PER_LOGGER:
+                event = {**event, "message": MORE_WARNINGS, "traceback": None}
+                key = (test_id, result_fingerprint(test_id, MORE_WARNINGS, None))
             known = self._found.get(key)
             if known is not None:
                 known["occurrences"] += 1
             else:
                 self._found[key] = log_warning_result(event, worker, logfile)
+                if event["message"] != MORE_WARNINGS:
+                    self._distinct[test_id] = self._distinct.get(test_id, 0) + 1
 
     def results(self) -> list[dict]:
         with self._lock:

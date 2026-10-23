@@ -126,3 +126,16 @@ def test_load_config_registers_its_paths(tmp_path):
                     '[versions."18.0"]\nvenv = "/venvroot/v18"\n[versions."18.0".sources.odoo]\npath = "/srcroot/odoo"\n')
     load_config(path)
     assert {"dataroot", "venvroot", "srcroot"} <= fp.FILESYSTEM_ROOTS
+
+
+def test_warnings_naming_processes_have_one_fingerprint_across_runs():
+    a = clean("Killing chrome descendants-or-self of 4242: 2 remaining\n- chrome (zombie)")
+    b = clean("Killing chrome descendants-or-self of 977: 1 remaining\n- chrome (zombie)")
+    assert a == b
+    a = clean("A child process was found, terminating it: psutil.Process(pid=49, name='python', "
+              "status='running', started='11:09:52')")
+    b = clean("A child process was found, terminating it: psutil.Process(pid=7, name='python', "
+              "status='running', started='09:01:02')")
+    assert a == b and "name='python'" in a
+    assert clean("A child process was found, pid is 123, process may hang") == \
+        clean("A child process was found, pid is 9, process may hang")

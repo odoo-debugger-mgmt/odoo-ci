@@ -3,7 +3,7 @@
 Like runbot's build errors (runbot/models/build_error.py `_parse_logs`): a hash of the message
 after removing what differs between two runs of the same code (line numbers, addresses, the
 directories of filesystem paths, timestamps and dates, odoo-ci database names, worker HTTP ports,
-asset bundle ids and positions in JS bundles). Record ids, URL routes and relative paths are kept: merging two
+asset bundle ids and positions in JS bundles, process ids). Record ids, URL routes and relative paths are kept: merging two
 different errors would hide a regression.
 """
 from __future__ import annotations
@@ -46,6 +46,11 @@ CLEANERS = (
     (re.compile(r"\bodooci_\w+"), "odooci_?"),
     (re.compile(r"\b(127\.0\.0\.1|localhost):\d+"), r"\1:P"),  # each worker has its own HTTP port
     (re.compile(r"(\.js):\d+(?::\d+)?"), r"\1:N"),  # positions in a JS bundle move with any JS change
+    # process ids, start times and counts (Odoo's chrome and child-process warnings)
+    (re.compile(r"\bpid=\d+"), "pid=?"),
+    (re.compile(r"\bpid is \d+"), "pid is ?"),
+    (re.compile(r"\bstarted='[^']*'"), "started=?"),
+    (re.compile(r"(descendants-or-self of )\d+: \d+ remaining"), r"\1?: N remaining"),
 )
 
 
