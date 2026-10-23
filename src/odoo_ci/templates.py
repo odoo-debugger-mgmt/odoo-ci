@@ -108,6 +108,7 @@ def tree_key(tree: Path, roots: list[str], index: dict[str, ModuleInfo]) -> str:
     for name in sorted(r for r in roots if r in index):
         folder = index[name].path
         seen: set[str] = set()  # real directories: a symlink loop is walked once
+        inside = os.path.realpath(tree)
         for current, dirs, files in os.walk(folder, followlinks=True):
             real = os.path.realpath(current)
             if real in seen:
@@ -115,6 +116,11 @@ def tree_key(tree: Path, roots: list[str], index: dict[str, ModuleInfo]) -> str:
                 continue
             seen.add(real)
             dirs[:] = sorted(d for d in dirs if d not in SKIPPED_DIRS and not d.startswith("."))
+            for d in list(dirs):  # a link out of the tree: its target, not its files (a venv, the repo's parent)
+                target = os.path.realpath(os.path.join(current, d))
+                if os.path.islink(os.path.join(current, d)) and os.path.commonpath([target, inside]) != inside:
+                    dirs.remove(d)
+                    digest.update(f"{name}/{Path(current, d).relative_to(folder)} -> {os.readlink(Path(current, d))}\0".encode())
             for file in sorted(f for f in files if not _junk(f)):
                 path = Path(current) / file
                 digest.update(f"{name}/{path.relative_to(folder)}\0".encode())

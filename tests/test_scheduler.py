@@ -561,3 +561,21 @@ def test_a_reused_run_is_labelled_by_its_sources_basecheck(env):
 
     assert labels(store, reused) == {"test_a": "baseline"}
     assert ("basecheck", reused) not in queued(store, pid)
+
+
+def test_a_reused_run_waits_for_its_sources_pending_basecheck(env):
+    store, pid, scheduler, _ = env
+    source = finished(store, pid, "fast", fails=["test_a"], base="b8")
+    scheduler.after_run(source)  # queues the source's basecheck
+    reused = finished(store, pid, "fast", fails=["test_a"], base="b8")
+    store.update_run(reused, reused_from=source)
+    scheduler.after_run(reused)
+    assert [m for m, frm in queued(store, pid) if m == "basecheck"] == ["basecheck"]  # no second one
+    [check_id] = [r["id"] for r in store.list_runs() if r["mode"] == "basecheck"]
+    store.add_result(check_id, {"test_id": "odoo.addons.m.tests.t.C.test_a", "module": "m", "klass": "C",
+                                "method": "test_a", "status": "fail"})
+    store.update_run(check_id, status="failed", snapshot=SNAP, base_sha="b8", finished_at=time.time())
+
+    scheduler.after_run(check_id)
+
+    assert labels(store, source) == {"test_a": "baseline"} and labels(store, reused) == {"test_a": "baseline"}

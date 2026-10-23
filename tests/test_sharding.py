@@ -132,3 +132,15 @@ def test_setupclass_rows_are_not_leaves():
     tests = {("web", "A", "t1"): 40.0, ("web", "A", "setUpClass"): 5.0, ("web", "B", "t"): 40.0}
     shards = plan_shards(["/web"], 2, {"web": 85.0}, {}, tests)
     assert not any("setUpClass" in spec for shard in shards for spec in shard)
+
+
+def test_a_class_without_tests_is_no_leaf(tmp_path):
+    from odoo_ci.index import ModuleIndex
+    from odoo_ci.index import TestClass as IndexedClass
+
+    module(tmp_path, "a", 30)
+    module(tmp_path, "b", 1)
+    entries = {"a": ModuleIndex("a", (), (IndexedClass("a", "Common", True, True, False, (), tests=0),
+                                          IndexedClass("a", "TestA", True, True, False, (), tests=30)))}
+    shards = plan_shards(["/a", "/b"], 2, {}, scan_addons([tmp_path]), None, entries)
+    assert shards == [["/a"], ["/b"]]  # one real class: nothing to split

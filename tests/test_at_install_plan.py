@@ -83,3 +83,13 @@ def test_the_index_is_loaded_only_for_the_modules_the_plan_reads():
     assert index_modules("full", ["/sale"], **kw) == set()
     assert index_modules("tags", ["/sale:TestX", "post_install"], **kw) == {"sale"}
     assert index_modules("fast", ["/sale:TestX", "/stock"], **kw) == {"new", "auto", "changed"}
+
+
+def test_exact_specs_are_filtered_item_by_item():
+    tests = {**TESTS, **index_of(sale=[("A", False)])}
+    have = {"changed", "new", "post_only"}
+    assert plan("tags", ["/changed,/new"], tests=tests, available=have) == \
+        AtInstall(["changed", "new"], ["/changed", "/new"])
+    assert plan("tags", ["/changed:A,/sale"], tests=tests, available=have) == AtInstall(["changed"], ["/changed:A"])
+    assert plan("tags", ["at_install/sale"], tests=tests, available=have) is None
+    assert plan("tags", ["/changed.test_x"], tests=tests, available=have) == AtInstall(["changed"], ["/changed.test_x"])

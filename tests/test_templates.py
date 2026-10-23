@@ -504,8 +504,8 @@ def test_gc_removes_failed_rows_after_a_day(tmp_path):
 def test_tree_key_follows_directory_symlinks_once(tmp_path):
     from odoo_ci.manifest import ModuleInfo
 
-    shared = tmp_path / "shared"
-    shared.mkdir()
+    shared = tmp_path / "repo" / "shared"  # inside the repo: followed
+    shared.mkdir(parents=True)
     (shared / "data.xml").write_text("<odoo/>")
     module = tmp_path / "repo" / "m"
     module.mkdir(parents=True)
@@ -517,3 +517,19 @@ def test_tree_key_follows_directory_symlinks_once(tmp_path):
     before = tree_key(tmp_path / "repo", ["m"], index)
     (shared / "data.xml").write_text("<odoo><data/></odoo>")
     assert tree_key(tmp_path / "repo", ["m"], index) != before
+
+
+def test_tree_key_hashes_a_link_out_of_the_tree_by_its_target(tmp_path):
+    from odoo_ci.manifest import ModuleInfo
+
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "big.bin").write_text("v1")
+    module = tmp_path / "repo" / "m"
+    module.mkdir(parents=True)
+    (module / "lib").symlink_to(outside, target_is_directory=True)
+    index = {"m": ModuleInfo("m", module, (), False, True)}
+
+    before = tree_key(tmp_path / "repo", ["m"], index)
+    (outside / "big.bin").write_text("v2")  # outside the repo: not read
+    assert tree_key(tmp_path / "repo", ["m"], index) == before

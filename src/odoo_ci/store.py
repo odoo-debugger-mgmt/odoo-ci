@@ -317,11 +317,15 @@ class Store:
                            (project_id,))
         return rows[0] if rows else None
 
-    def finished_basecheck(self, from_run: int) -> dict | None:
-        """The latest finished (passed/failed) basecheck of run `from_run`'s failures."""
-        rows = self._query(f"{RUN_SELECT} WHERE r.mode = 'basecheck' AND r.status IN ('passed', 'failed') "
+    def finished_basecheck(self, from_run: int, statuses: tuple[str, ...] = ("passed", "failed")) -> dict | None:
+        """The latest basecheck of run `from_run`'s failures in one of `statuses` (finished by default)."""
+        rows = self._query(f"{RUN_SELECT} WHERE r.mode = 'basecheck' AND r.status IN ({_IN(statuses)}) "
                            "AND json_extract(r.args_json, '$.from_run') = ? ORDER BY r.id DESC LIMIT 1", (from_run,))
         return rows[0] if rows else None
+
+    def reused_runs(self, source: int) -> list[int]:
+        """Runs whose results were copied from run `source`."""
+        return [r["id"] for r in self._query("SELECT id FROM runs WHERE reused_from = ?", (source,))]
 
     def pending_baseline(self, project_id: int) -> dict | None:
         rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' "

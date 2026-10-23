@@ -308,3 +308,36 @@ def test_a_reused_run_keeps_the_sources_warnings(tmp_path):
     assert [w for w in warnings if w.startswith("results reused from run")] == [
         f"results reused from run {source} (same tree, sources, base commit and tests; odoo-ci run --no-reuse "
         "to run again)"]
+
+
+def test_a_rerun_of_a_rerun_of_a_full_run_is_still_a_full_rerun(tmp_path):
+    from odoo_ci.runner import root_mode
+    from odoo_ci.store import Store
+
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    full = store.create_run(pid, "full", {})
+    first = store.create_run(pid, "failed", {"from_run": full})
+    second = store.create_run(pid, "failed", {"from_run": first})
+    fast = store.create_run(pid, "fast", {})
+    assert root_mode(store, store.get_run(second)) == "full"
+    assert root_mode(store, store.get_run(store.create_run(pid, "failed", {"from_run": fast}))) == "fast"
+
+
+def test_a_reused_run_does_not_repeat_its_own_warnings(tmp_path):
+    from odoo_ci.runner import Runner
+    from odoo_ci.store import Store
+
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    source = store.create_run(pid, "fast", {})
+    for warning in ("venv lacks x", "could not check the failures on the base branch (run 3 ended in error); …"):
+        store.add_warning(source, warning)
+    store.update_run(source, status="failed", workers=1)
+    run = store.create_run(pid, "fast", {})
+    store.add_warning(run, "venv lacks x")  # the run logged it before finding the source
+
+    Runner(None, store, None, None, None)._reuse(run, store.get_run(source))
+
+    warnings = store.get_run(run)["warnings"]
+    assert warnings.count("venv lacks x") == 1 and not any(w.startswith("could not check") for w in warnings)

@@ -169,6 +169,8 @@ class Scheduler:
         same sources and base commit. False when there is none."""
         if not run.get("reused_from"):
             return False
+        if self.store.finished_basecheck(run["reused_from"], ("queued", "running")):
+            return True  # it labels this run too when it finishes (_label_from_check)
         check = self.store.finished_basecheck(run["reused_from"])
         if check is None or (check["snapshot"], check["base_sha"]) != (run["snapshot"], run["base_sha"]):
             return False
@@ -192,6 +194,11 @@ class Scheduler:
             return
         label_against(self.store, source, check["id"], rerun_only=True)
         mark_odoo_breaks(self.store, source, check)
+        for reused in self.store.reused_runs(source):  # same inputs: same labels
+            other = self.store.get_run(reused)
+            if other and (other["snapshot"], other["base_sha"]) == (check["snapshot"], check["base_sha"]):
+                label_against(self.store, reused, check["id"], rerun_only=True)
+                mark_odoo_breaks(self.store, reused, check)
         left = len(self.store.results(source, ["fail", "error"], label="unlabelled"))
         if left:
             how = "" if self.cfg.background_baselines else " (odoo-ci baseline run: background baselines are off)"

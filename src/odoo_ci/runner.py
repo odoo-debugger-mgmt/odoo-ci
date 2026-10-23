@@ -32,8 +32,8 @@ from .sharding import plan_shards
 from .sources import Snapshot, SourceManager
 from .store import RESULTS_VERSION, Store
 from .templates import HeadTemplate, TemplateManager, tree_key
-from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_modules,
-                       specs_for_failures, specs_for_modules, specs_without_modules, worker_tags)
+from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_modules, specs_for_failures,
+                       specs_for_modules, specs_within, specs_without_modules, worker_tags)
 from .uncommitted import find_uncommitted, stored_json, uncommitted_warning
 from .venvcheck import probe, requirement_files, venv_warning
 from .worker import run_odoo, stray_blocks, tail_lines
@@ -90,7 +90,7 @@ def at_install_plan(mode: str, specs: list[str], *, roots: list[str], to_install
         return AtInstall(roots, None, client_modules=True)
     if mode in EXACT_MODES:
         if available is not None:
-            specs = [s for s in specs if not s.startswith("/") or s[1:].split(":")[0] in available]
+            specs, _ = specs_within(specs, available)
             if not specs:
                 return None
         kept = at_install_specs(specs, tests)
@@ -107,6 +107,25 @@ def at_install_plan(mode: str, specs: list[str], *, roots: list[str], to_install
     tested = sorted((set(to_install) | set(may_install) | set(to_update)) - skipped)
     kept = at_install_specs(specs_for_modules(tested), tests)
     return AtInstall(install, kept) if kept and install else None
+
+
+# warnings about a run itself, not about its inputs: a reused run does not take them over
+RUN_NOTES = ("results reused from run", "could not check the failures on the base branch",
+             "the base-branch check (run", "failure could not be rerun", "failures could not be rerun",
+             "preempted by an interactive run")
+
+
+def root_mode(store: Store, run: dict) -> str | None:
+    """The mode of the run a `failed`/`basecheck` run's failures come from, through reruns of reruns."""
+    seen: set[int] = set()
+    current = run
+    while current["mode"] in ("failed", "basecheck") and current["args"].get("from_run") not in (None, *seen):
+        seen.add(current["id"])
+        source = store.get_run(current["args"]["from_run"])
+        if source is None:
+            return None
+        current = source
+    return current["mode"] if current is not run else None
 
 
 def index_modules(mode: str, specs: list[str], *, to_install: list[str], may_install: list[str],
@@ -407,9 +426,7 @@ class Runner:
         scope = compute_scope(roots, index)
         diff_head = head if committed else None
         changed = [] if on_base else changed_modules(changed_paths(root, base, head=diff_head), tree, index)
-        source_run = self.store.get_run(args["from_run"]) if mode in ("failed", "basecheck") and args.get("from_run") \
-            else None
-        if mode == "full" or (mode == "failed" and source_run and source_run["mode"] == "full"):
+        if mode == "full" or (mode == "failed" and root_mode(self.store, run) == "full"):
             # as runbot: the post_install tests run on a fresh install of this tree (a rerun of a
             # `--full` run too: `-u` on the base template would keep what a fresh install changes)
             fresh = self.templates.ensure_head(
@@ -489,14 +506,12 @@ class Runner:
                 return "passed"
         needed = index_modules(mode, specs, to_install=to_install, may_install=may_install, to_update=to_update)
         tests = self._test_index(needed, index, project, snapshot, tree) if needed else {}
-        source_mode = self.store.get_run(args["from_run"])["mode"] if mode in ("failed", "basecheck") \
-            else None
+        source_mode = root_mode(self.store, run) if mode in ("failed", "basecheck") else None
         installed_now = available - skipped
         if mode in EXACT_MODES:
-            for spec in specs:
-                if spec.startswith("/") and spec[1:].split(":")[0] not in installed_now:
-                    self.store.add_warning(run_id, f"{spec}: not installed in this project; its at_install "
-                                                   "tests are not run")
+            for module in sorted(specs_within(specs, installed_now)[1]):
+                self.store.add_warning(run_id, f"{module}: not installed in this project; its at_install "
+                                               "tests are not run")
         at_install = at_install_plan(mode, specs, roots=roots, to_install=to_install,
                                      to_update=to_update, may_install=may_install, skipped=skipped,
                                      tests=tests, source_mode=source_mode, available=installed_now)
@@ -524,9 +539,11 @@ class Runner:
     def _reuse(self, run_id: int, source: dict) -> str:
         """Same inputs as `source`: its results, unlabelled (the scheduler labels them as usual)."""
         self.store.copy_results(source["id"], run_id)
-        self.store.update_run(run_id, reused_from=source["id"], workers=source["workers"])
-        for warning in source.get("warnings") or []:  # what the source said ("nothing to run", the venv, …)
-            if not warning.startswith("results reused from run"):
+        # the run the results come from: a reuse of a reuse names the first (its basecheck labels them)
+        self.store.update_run(run_id, reused_from=source.get("reused_from") or source["id"], workers=source["workers"])
+        own = set(self.store.get_run(run_id)["warnings"] or [])
+        for warning in source.get("warnings") or []:  # what the source said ("nothing to run", …), once
+            if warning not in own and not warning.startswith(RUN_NOTES):
                 self.store.add_warning(run_id, warning)
         self.store.add_warning(run_id, f"results reused from run {source['id']} (same tree, sources, base commit "
                                        "and tests; odoo-ci run --no-reuse to run again)")

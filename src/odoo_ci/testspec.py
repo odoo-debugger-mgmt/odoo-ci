@@ -38,6 +38,24 @@ def _items(specs: list[str]) -> list[str]:
     return [item for spec in specs for item in spec.split(",") if item]
 
 
+def specs_within(specs: list[str], modules: set[str]) -> tuple[list[str], set[str]]:
+    """`specs` without their inclusion items naming a module outside `modules` (`/m`, `/m:K`,
+    `tag/m`), comma lists kept item by item; a spec left without inclusion items is dropped. Also
+    returns the modules dropped."""
+    kept, missing = [], set()
+    for spec in specs:
+        items = []
+        for item in spec.split(","):
+            m = SPEC.match(item) if item and not item.startswith("-") else None
+            if m and m["module"] not in modules:
+                missing.add(m["module"])
+            elif item:
+                items.append(item)
+        if any(not item.startswith("-") for item in items):
+            kept.append(",".join(items))
+    return kept, missing
+
+
 def spec_modules(specs: list[str]) -> set[str]:
     """The modules the inclusion items of `specs` name."""
     return {m["module"] for item in _items(specs) if not item.startswith("-")

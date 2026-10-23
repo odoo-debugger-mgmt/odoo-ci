@@ -51,7 +51,7 @@ def _leaves(module: str, tests: dict[tuple[str, str, str], float], target: float
         if m == module and not method.startswith(("setUp", "tearDown")):  # a setUpClass error row is no test
             classes.setdefault(klass, {})[method] = seconds
     if not classes and entry is not None:
-        return {f"/{module}:{t.klass}": class_weight(t) for t in entry.tests if t.post_install}
+        return {f"/{module}:{t.klass}": class_weight(t) for t in entry.tests if t.post_install and t.tests}
     leaves: dict[str, float] = {}
     for klass, methods in classes.items():
         total = sum(methods.values())
