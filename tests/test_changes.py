@@ -241,11 +241,13 @@ def test_overrides_of_other_modules_mixins_and_the_orm_touch(tmp_path):
          "    def action_confirm(self):\n        return super().action_confirm()\n\n"
          "    def message_post(self, **kwargs):\n        return super().message_post(**kwargs)\n\n"
          "    def copy(self, default=None):\n        return super().copy(default)\n\n"
+         "    def default_get(self, fields):\n        return {}\n\n"  # replaces the ORM's, no super()
          "    def action_x(self):")
     changes = classify(repo, base)
     assert changes.touched == {"sale.order": ["psae_x/models/sale.py: action_confirm() override in SaleOrder",
                                               "psae_x/models/sale.py: message_post() override in SaleOrder",
-                                              "psae_x/models/sale.py: copy() override in SaleOrder"]}
+                                              "psae_x/models/sale.py: copy() override in SaleOrder",
+                                              "psae_x/models/sale.py: default_get() override in SaleOrder"]}
     assert changes.additive == {}
 
 

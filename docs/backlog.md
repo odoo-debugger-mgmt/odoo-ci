@@ -16,12 +16,8 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - **First-run weights of web's JS suites.** `heuristic_weight` counts `web:WebSuite` and `web:MobileWebSuite` as one browser test each, so a first `--full` can put both on one worker (aimshee: 924 s + 435 s, that worker 47 min, the others 26–32 min). Give HttpCase classes known to run a whole suite a fixed heavy weight, or never pair them. Duration history fixes it from the second run. (`docs/measurements/parity-aimshee-2026-10-23.md`, 2026-10-23)
 
 ## Selection
-- `base:TestReports` is selected when a report action or report template changes (2026-10-22), not yet when a model with a client report changes (needs a model → client reports map; aimshee #6). (2026-10-08)
-- Classification gaps (`changes.py`, `index.py`; final review, 2026-10-08): the "class header" fallback misses a base-class change made together with a body change; own fields with ORM-meaningful names (`active`, `company_id`, `name`, `currency_id`, `parent_id`) are additive; an invalid constant default on a new field is additive; `_inherits` delegation is not followed; a compute not named `_compute*` for a stored field declared in another class is touched, not high-impact.
-- Rule (d)'s view-wide test list is hard-coded per version (`selector.VIEW_WIDE_TESTS`); derive it from the index (tests that iterate `ir.ui.view`). (2026-10-07)
+- Rule (d)'s view-wide test list stays hard-coded (`selector.VIEW_WIDE_TESTS`, 2026-10-23): `base:TestInvisibleField` finds views by a type/arch domain, and other base tests search every view only to scope their own check, so no static pattern picks it without false positives. Add a version's test there when Odoo adds one.
 - **Cross-module test base classes.** `index._test_classes` resolves bases within one module only: tags and model mentions inherited from a base class in another module are not followed, and a class whose tests all come from such a base is not indexed (`has_tests`), so `testspec.at_install_specs` can drop a module-level spec that does select at_install tests (class specs are safe; none found in `~/Dev/custom`). (2026-10-07, 2026-10-15)
-- Inherited views given only by `inherit_id` (no `model` field) count as view changes (rule d) but touch no model; resolve the parent view's model from the index. (2026-10-07)
-- `git()` strips output, so `git show base:path` loses leading blank lines and old-side line numbers can shift by that much. (2026-10-07)
 
 ## at_install part (fresh database)
 - **at_install tests of every module `-m` names.** Module runs run the at_install tests of new/changed modules only; running those of every named module would add a fresh install to every module run. (2026-10-15)
@@ -46,12 +42,7 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - `_logger.info(..., exc_info=<unraised exception>)` is reported, though no `Traceback` line is printed. (2026-10-14)
 - `bootstrap` cuts messages at 4,000 chars: a long py.warnings stack loses the client call site at its end (`log_tail` partly makes up for it). (2026-10-15)
 
-## CLI polish
-- `explain` lists specs dropped later because their module is not installed; they differ from `tags_spec`. (2026-10-07)
-
 ## Docs and housekeeping
-- `docs/cli-json.md`: say that runs stored before 2026-10-08 have no `selection.additive`, and that a result with `worker == run.workers` comes from the at_install part. (2026-10-08, 2026-10-15)
-- `test_overrides_of_other_modules_mixins_and_the_orm_touch` only uses `super()`-calling overrides, so the references net hides the `Members` path (add a super-less one). (2026-10-08)
 - Starlette deprecation warning from `fastapi.testclient` in the test suite (third-party; revisit when upgrading). (Task 10)
 
 ## From the runbot source (2026-10-13)
@@ -66,12 +57,10 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 - **odoo-ci mode matching that fix.** If psxrunbot adopts trigger dependencies, add a setting that mounts `psae-internal` at its version branch head instead of the pinned submodule commit, so local runs test what runbot does. (2026-10-13)
 
 ## Deferred from the 2026-10-22 reviews (minors)
-- Minors sweep 2: comment/blank-only edits *inside a method* still classify the method (filter blank/comment lines out of the changed lines before `_overlaps`); `.splitlines()` vs git's `\n` line numbering (form feeds); `FIELD_CLASSES` matches any bare `Json(…)`/`Date(…)` call (accept only names imported from `odoo.fields`); `_is_required_field` ignores `Char(required=True)`; bump `INDEX_VERSION` when `class_members` changes; the guide does not say how to see a baseline in backoff.
 - Row 8 (reuse): a reused failed run with no baseline queues another basecheck; `full` reuse still pays `ensure_head` when the head template was evicted; a source that "passed, nothing to run" is reused without its explanation.
 - Rows 11–12: carry-over hit rate is low on a busy branch (ignore `static/`, `tests/`, `i18n` for templates; measure first); baseline carry-over cannot see modules an update newly brings in; gc counts carried rows, not databases; single-worker runs always clone; `stderr` results of a flaky test stay unlabelled; `affected` reason text when a source is missing from the config.
 - Rows 5–6: full mode still exports the unused base tree; `MAX_HEAD_TEMPLATES` is global; `tree_key` does not follow directory symlinks; the guide does not say a head install's results are yours; failed template rows are never removed.
 - Row 9: first full run indexes every module without history (27 s cold); non-full modes parse client modules twice; `_leaves` makes leaves of `setUpClass` rows.
-- Row 10: `additive` lists models whose views changed; `scripts/replay_prs.py` `rule_of` counts them as rule b; `explain` groups a class by its first reason.
 - Rows 13–14: no progress output while the hook waits; `uninstall` does not restore the backup; dashboard requests are not sequenced.
 - Minors sweep 3 review: `hook install` prints `warn` when config.toml exists but is invalid; the dashboard's "not updated since" shows the failure time, its "other labels" group hides the label values, and it retries non-transient errors; `/runs?repo=` matches stored roots exactly (normalize the path); `tree_key` docstring and the redundant `.git` in `SKIPPED_DIRS`.
 - Impact map (2026-10-22 review): load-time hits (registry load, `_register_hook`) are credited to the first test; nested-class qualnames never match; class-header changes; `PY_RESUME` not monitored; tool id 4 taken → generic crash message; the at_install part is not traced; no warning when `trace = true` with Python < 3.12; `impact_tests` runs one query per function; measure recall on a full traced baseline.
