@@ -74,3 +74,12 @@ def test_exact_modes_skip_the_at_install_tests_of_modules_the_project_lacks():
     assert plan("tags", ["/l10n_xx", "/changed"], tests=tests, available={"changed", "new", "post_only"}) == \
         AtInstall(["changed"], ["/changed"])
     assert plan("tags", ["/l10n_xx"], tests=tests, available={"changed"}) is None
+
+
+def test_the_index_is_loaded_only_for_the_modules_the_plan_reads():
+    from odoo_ci.runner import index_modules
+
+    kw = {"to_install": ["new"], "may_install": ["auto"], "to_update": ["changed"]}
+    assert index_modules("full", ["/sale"], **kw) == set()
+    assert index_modules("tags", ["/sale:TestX", "post_install"], **kw) == {"sale"}
+    assert index_modules("fast", ["/sale:TestX", "/stock"], **kw) == {"new", "auto", "changed"}

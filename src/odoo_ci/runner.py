@@ -109,6 +109,17 @@ def at_install_plan(mode: str, specs: list[str], *, roots: list[str], to_install
     return AtInstall(install, kept) if kept and install else None
 
 
+def index_modules(mode: str, specs: list[str], *, to_install: list[str], may_install: list[str],
+                  to_update: list[str]) -> set[str]:
+    """The modules whose static test index `at_install_plan` reads: none for full/baseline, the
+    modules the specs name for exact modes, what the run installs or updates otherwise."""
+    if mode in FULL_MODES:
+        return set()
+    if mode in EXACT_MODES:
+        return spec_modules(specs)
+    return set(to_install) | set(may_install) | set(to_update)
+
+
 REUSABLE_MODES = ("fast", "changed", "module", "tags", "full")  # not failed/basecheck/baseline
 
 
@@ -472,9 +483,8 @@ class Runner:
                                                "auto_install conditions are not met, as on runbot); "
                                                "nothing to run")
                 return "passed"
-        tests = {} if mode in FULL_MODES else self._test_index(
-            spec_modules(specs) | set(to_install) | set(may_install) | set(to_update), index, project,
-            snapshot, tree)
+        needed = index_modules(mode, specs, to_install=to_install, may_install=may_install, to_update=to_update)
+        tests = self._test_index(needed, index, project, snapshot, tree) if needed else {}
         source_mode = self.store.get_run(args["from_run"])["mode"] if mode in ("failed", "basecheck") \
             else None
         installed_now = available - skipped
