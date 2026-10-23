@@ -213,3 +213,14 @@ def test_a_touched_model_with_a_client_report_selects_test_reports():
     plain = select_tests(ChangeSet(modules=["psae_c"], touched={"stock.picking": ["psae_c/models/x.py: f"]}),
                          tests, SCOPE, ROOTS, INDEX, "18.0")
     assert "/base:TestReports" not in plain.specs
+
+
+def test_a_touched_model_selects_the_tests_of_models_delegating_to_it():
+    from odoo_ci.index import ModelDecl
+
+    tests = {**TESTS, "psae_c": ModuleIndex("psae_c", ("acme.member",), (tc("psae_c", "TestMember", ("acme.member",)),),
+                                            decls=(ModelDecl("acme.member", (), (), (), delegates=("res.partner",)),))}
+    sel = select_tests(ChangeSet(modules=["psae_a"], touched={"res.partner": ["psae_a/models/p.py: field x"]}),
+                       tests, SCOPE, ROOTS, INDEX, "18.0")
+    assert "delegates to res.partner (_inherits), changed in psae_a/models/p.py: field x" in \
+        sel.reasons["/psae_c:TestMember"]

@@ -242,7 +242,7 @@ def test_test_classes_know_whether_they_open_a_form(tmp_path):
     tests = {t.klass: t for t in index_module(info).tests}
 
     assert tests["TestWithForm"].forms and not tests["TestPlain"].forms
-    assert index_cache_dir(tmp_path, "18.0", {"odoo": "a"}).name.endswith("-v5")
+    assert index_cache_dir(tmp_path, "18.0", {"odoo": "a"}).name.endswith("-v6")
 
 
 COMMON_HELPERS = '''
@@ -307,7 +307,7 @@ def test_test_classes_count_their_test_methods(tmp_path):
     tests = {t.klass: t for t in index_module(info).tests}
 
     assert (tests["TestBase"].tests, tests["TestChild"].tests) == (2, 3)
-    assert index_cache_dir(tmp_path, "18.0", {"odoo": "a"}).name.endswith("-v5")
+    assert index_cache_dir(tmp_path, "18.0", {"odoo": "a"}).name.endswith("-v6")
 
 
 def test_fields_declared_with_imported_field_classes_are_indexed():
@@ -344,3 +344,49 @@ def test_index_lists_the_models_a_module_reports_on(tmp_path):
     info = make_module(tmp_path, {"report/reports.xml": REPORTS_XML, "tests/data.xml": REPORTS_XML.replace(
         "sale.order", "account.move")})
     assert index_module(info).reports == ("res.partner", "sale.order")
+
+
+DELEGATES = '''
+from odoo import fields, models
+
+
+class Member(models.Model):
+    _name = "acme.member"
+    _inherits = {"res.partner": "partner_id"}
+
+    partner_id = fields.Many2one("res.partner", required=True)
+    level = fields.Integer(compute="_compute_level", store=True)
+    rank = fields.Integer(compute="_compute_rank")
+
+    def _compute_level(self):
+        pass
+'''
+
+
+def test_declarations_list_delegations_and_stored_computes(tmp_path):
+    info = make_module(tmp_path, {"models/m.py": DELEGATES, "tests/__init__.py": ""})
+    [decl] = index_module(info).decls
+    assert decl.delegates == ("res.partner",) and decl.stored_computes == ("_compute_level",)
+
+
+def test_members_follow_delegations_without_looping_and_know_stored_computes():
+    tests = {
+        "base": ModuleIndex("base", ("res.partner",), (), decls=(
+            ModelDecl("res.partner", ("email",), (), (), delegates=("acme.member",)),)),  # a cycle
+        "acme": ModuleIndex("acme", ("acme.member",), (), decls=(
+            ModelDecl("acme.member", ("level",), ("_compute_level",), (), delegates=("res.partner",),
+                      stored_computes=("_compute_level",)),)),
+    }
+    members = model_members(tests, frozenset())
+    assert members.defined_elsewhere("acme.member", "email", "acme")  # through _inherits
+    assert not members.defined_elsewhere("acme.member", "nothing", "acme")
+    assert members.stored_compute("acme.member", "_compute_level", "psae_x")
+    assert not members.stored_compute("acme.member", "_compute_level", "acme")  # its own
+
+
+def test_bare_field_classes_count_only_when_imported_from_odoo_fields(tmp_path):
+    source = ('from datetime import date as Date\nfrom odoo import models\nfrom odoo.fields import Char as C\n\n\n'
+              'class Partner(models.Model):\n    _inherit = "res.partner"\n\n'
+              '    x_name = C()\n    x_day = Date(2026, 1, 1)\n    Json = None\n')
+    info = make_module(tmp_path, {"models/p.py": source, "tests/__init__.py": ""})
+    assert index_module(info).decls == (ModelDecl("res.partner", ("x_name",), (), ()),)

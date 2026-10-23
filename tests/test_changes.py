@@ -469,3 +469,50 @@ def test_changed_functions_are_recorded_on_both_sides(tmp_path):
     edit(repo, "psae_x/models/sale.py", "    flag = fields.Boolean()", "    flag = fields.Boolean(default=True)")
     changes = classify(repo, base)
     assert changes.functions == {"sale.order": {("psae_x/models/sale.py", "SaleOrder.action_x")}}  # not the field
+
+
+def test_own_fields_with_orm_meaningful_names_touch(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    flag = fields.Boolean()\n",
+         "    flag = fields.Boolean()\n    active = fields.Boolean(default=True)\n    parent_id = fields.Many2one('res.partner')\n")
+    changes = classify(repo, base)
+    p = "psae_x/models/sale.py"
+    assert changes.touched == {"res.partner": [f"{p}: field active changes ORM behaviour in Partner",
+                                               f"{p}: field parent_id changes ORM behaviour in Partner"]}
+
+
+def test_a_selection_default_outside_its_keys_is_high_impact(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    flag = fields.Boolean()\n",
+         "    flag = fields.Boolean()\n"
+         "    kind_x = fields.Selection([('a', 'A'), ('b', 'B')], default='c')\n"
+         "    kind_y = fields.Selection(selection=[('a', 'A')], default='a')\n")
+    changes = classify(repo, base)
+    assert changes.blast == {"res.partner": ["psae_x/models/sale.py: invalid default 'c' of kind_x in Partner"]}
+    assert changes.additive == {"res.partner": ["psae_x/models/sale.py: own field kind_y in Partner"]}
+
+
+STORED_ELSEWHERE = model_members({
+    "sale": ModuleIndex("sale", ("sale.order",), (), decls=(
+        ModelDecl("sale.order", ("amount_total",), ("_amount_all",), (), stored_computes=("_amount_all",)),)),
+}, frozenset())
+
+
+def test_a_method_computing_a_stored_field_declared_elsewhere_is_high_impact(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    def action_x(self):",
+         "    def _amount_all(self):\n        return super()._amount_all()\n\n    def action_x(self):")
+    changes = analyse_changes(repo, base, changed_paths(repo, base), scan_addons([repo]), KNOWN,
+                              members=STORED_ELSEWHERE)
+    assert changes.blast == {"sale.order": [
+        "psae_x/models/sale.py: _amount_all() computes a stored field declared elsewhere, in SaleOrder"]}
+
+
+def test_a_required_field_declared_with_an_imported_class_is_high_impact_without_an_index(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "from odoo import api, fields, models\n",
+         "from odoo import api, fields, models\nfrom odoo.fields import Char\n")
+    base = commit_all(repo, "import Char")
+    edit(repo, "psae_x/models/sale.py", "    note_x = fields.Char()\n", "    note_x = fields.Char()\n    ref_y = Char(required=True)\n")
+    changes = analyse(repo, base)
+    assert changes.blast == {"sale.order": ["psae_x/models/sale.py: required field ref_y in SaleOrder"]}

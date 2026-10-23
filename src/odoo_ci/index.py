@@ -12,12 +12,12 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .manifest import ModuleInfo
 
-INDEX_VERSION = 5
+INDEX_VERSION = 6
 DEFAULT_TAGS = frozenset({"standard", "at_install"})
 DOTTED = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
 SKIP_DIRS = {"tests", "migrations", "upgrades", "static", "__pycache__"}
@@ -45,6 +45,8 @@ class ModelDecl:
     fields: tuple[str, ...]
     methods: tuple[str, ...]
     parents: tuple[str, ...]
+    delegates: tuple[str, ...] = ()  # `_inherits`: models whose fields it reads through a Many2one
+    stored_computes: tuple[str, ...] = ()  # compute methods of its stored fields
 
 
 @dataclass(frozen=True)
@@ -102,19 +104,30 @@ FIELD_CLASSES = frozenset({
     "PropertiesDefinition", "Id"})
 
 
-def field_call(value) -> ast.Call | None:
-    """`fields.Char(...)`, or `Char(...)` imported from odoo.fields: a field declaration."""
+def imported_field_classes(tree: ast.Module) -> frozenset[str]:
+    """The names a file binds to field classes: `from odoo.fields import Char` (or `Char as C`, or
+    Odoo's own `from .fields import …`): only those make a bare `Char(...)` a field."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[-1].startswith("fields"):
+            names.update(alias.asname or alias.name for alias in node.names if alias.name in FIELD_CLASSES)
+    return frozenset(names)
+
+
+def field_call(value, names: frozenset[str] = FIELD_CLASSES) -> ast.Call | None:
+    """`fields.Char(...)`, or `Char(...)` with `Char` among `names` (the file's imports from
+    odoo.fields, see imported_field_classes): a field declaration."""
     if not isinstance(value, ast.Call):
         return None
     func = value.func
     if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "fields":
         return value
-    if isinstance(func, ast.Name) and func.id in FIELD_CLASSES:
+    if isinstance(func, ast.Name) and func.id in names:
         return value
     return None
 
 
-def class_members(node: ast.ClassDef) -> tuple[list[str], list[str]]:
+def class_members(node: ast.ClassDef, names: frozenset[str] = FIELD_CLASSES) -> tuple[list[str], list[str]]:
     """Field names (`x = fields.X(...)`) and method names a class body declares."""
     field_names, methods = [], []
     for stmt in node.body:
@@ -124,16 +137,46 @@ def class_members(node: ast.ClassDef) -> tuple[list[str], list[str]]:
             target = stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 else (
                 stmt.target if isinstance(stmt, ast.AnnAssign) else None)
             value = stmt.value
-            if isinstance(target, ast.Name) and field_call(value) is not None:
+            if isinstance(target, ast.Name) and field_call(value, names) is not None:
                 field_names.append(target.id)
     return field_names, methods
 
 
-def _model_decls(node: ast.ClassDef) -> list[ModelDecl]:
-    field_names, methods = class_members(node)
+def delegated_models(node: ast.ClassDef) -> list[str]:
+    """The models of a class's `_inherits = {"res.partner": "partner_id"}`."""
+    for stmt in node.body:
+        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == "_inherits"):
+            try:
+                value = ast.literal_eval(stmt.value)
+            except (ValueError, TypeError, SyntaxError):
+                return []
+            return sorted(k for k in value if isinstance(k, str)) if isinstance(value, dict) else []
+    return []
+
+
+def stored_computes(node: ast.ClassDef, names: frozenset[str] = FIELD_CLASSES) -> list[str]:
+    """Compute methods (`compute="_m"`) of the fields a class declares with `store=True`."""
+    found = []
+    for stmt in node.body:
+        call = field_call(getattr(stmt, "value", None), names)
+        if call is None:
+            continue
+        kw = {k.arg: k.value for k in call.keywords}
+        compute, store = kw.get("compute"), kw.get("store")
+        if (isinstance(compute, ast.Constant) and isinstance(compute.value, str)
+                and isinstance(store, ast.Constant) and store.value is True):
+            found.append(compute.value)
+    return found
+
+
+def _model_decls(node: ast.ClassDef, names: frozenset[str] = FIELD_CLASSES) -> list[ModelDecl]:
+    field_names, methods = class_members(node, names)
     inherit = inherit_names(node)
+    delegates = delegated_models(node)
+    computes = tuple(sorted(set(stored_computes(node, names))))
     return [ModelDecl(model, tuple(sorted(field_names)), tuple(sorted(methods)),
-                      tuple(sorted(set(inherit) - {model})))
+                      tuple(sorted(set(inherit) - {model})), tuple(d for d in delegates if d != model), computes)
             for model in model_names(node)]
 
 
@@ -151,9 +194,10 @@ def orm_members(odoo_src: Path) -> frozenset[str]:
             tree = ast.parse(path.read_text(errors="replace"))
         except SyntaxError:
             continue
+        imported = imported_field_classes(tree)
         for node in tree.body:
             if isinstance(node, ast.ClassDef) and node.name in ORM_CLASSES:
-                field_names, methods = class_members(node)
+                field_names, methods = class_members(node, imported)
                 names.update(field_names, methods)
     return frozenset(names)
 
@@ -162,8 +206,25 @@ def orm_members(odoo_src: Path) -> frozenset[str]:
 class Members:
     """Who declares which field or method on which model: tells an override from an own addition."""
     by_model: dict[str, dict[str, frozenset[str]]]  # model -> module -> field and method names
-    parents: dict[str, frozenset[str]]  # model -> mixins it inherits
+    parents: dict[str, frozenset[str]]  # model -> mixins it inherits and models it delegates to
     orm: frozenset[str]
+    computes: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)  # model -> module -> stored computes
+
+    def stored_compute(self, model: str, name: str, module: str) -> bool:
+        """Whether another module declares a stored field of `model` (or of a model it inherits)
+        computed by `name`: overriding it recomputes stored values (any method name)."""
+        return any(name in names for current in self._lineage(model)
+                   for mod, names in self.computes.get(current, {}).items() if mod != module)
+
+    def _lineage(self, model: str) -> list[str]:
+        seen: list[str] = []
+        todo = [model]
+        while todo:
+            current = todo.pop()
+            if current not in seen:
+                seen.append(current)
+                todo.extend(self.parents.get(current, ()))
+        return seen
 
     def defined_elsewhere(self, model: str, name: str, module: str) -> bool:
         """Whether `name` exists on `model` without `module`: in another module, a mixin, the `base`
@@ -186,13 +247,16 @@ class Members:
 def model_members(tests: dict[str, ModuleIndex], orm: frozenset[str]) -> Members:
     by_model: dict[str, dict[str, set[str]]] = {}
     parents: dict[str, set[str]] = {}
+    computes: dict[str, dict[str, set[str]]] = {}
     for module, entry in tests.items():
         for decl in entry.decls:
             by_model.setdefault(decl.model, {}).setdefault(module, set()).update(decl.fields, decl.methods)
-            parents.setdefault(decl.model, set()).update(decl.parents)
+            parents.setdefault(decl.model, set()).update(decl.parents, decl.delegates)
+            computes.setdefault(decl.model, {}).setdefault(module, set()).update(decl.stored_computes)
     return Members({model: {mod: frozenset(names) for mod, names in mods.items()}
                     for model, mods in by_model.items()},
-                   {model: frozenset(p) for model, p in parents.items()}, orm)
+                   {model: frozenset(p) for model, p in parents.items()}, orm,
+                   {model: {mod: frozenset(names) for mod, names in mods.items()} for model, mods in computes.items()})
 
 
 def _parse(path: Path, notes: list[str]) -> ast.Module | None:
@@ -312,10 +376,11 @@ def index_module(info: ModuleInfo) -> ModuleIndex:
         tree = _parse(path, notes)
         if tree is None:
             continue
+        names = imported_field_classes(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
                 models.update(model_names(node))
-                decls += _model_decls(node)
+                decls += _model_decls(node, names)
     return ModuleIndex(info.name, tuple(sorted(models)), tuple(_test_classes(info, notes)), tuple(notes),
                        tuple(decls), _form_helpers(info), _report_models(info))
 
@@ -366,7 +431,8 @@ def _from_json(data: dict) -> ModuleIndex:
                        tuple(TestClass(**{**t, "models": tuple(t["models"]), "calls": tuple(t["calls"])})
                              for t in data["tests"]),
                        tuple(data["notes"]),
-                       tuple(ModelDecl(d["model"], tuple(d["fields"]), tuple(d["methods"]), tuple(d["parents"]))
+                       tuple(ModelDecl(d["model"], tuple(d["fields"]), tuple(d["methods"]), tuple(d["parents"]),
+                                       tuple(d["delegates"]), tuple(d["stored_computes"]))
                              for d in data["decls"]),
                        tuple(data["form_helpers"]), tuple(data["reports"]))
 

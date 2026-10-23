@@ -97,6 +97,26 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
                     if model in test.models:
                         add(f"/{module}:{test.klass}", f"uses {model}, changed in {why[0]}")
 
+    # (b) also: models that delegate to a changed model (`_inherits`) read its fields as their own
+    delegators: dict[str, set[str]] = {}
+    for entry in tests.values():
+        for decl in entry.decls:
+            for parent in decl.delegates:
+                delegators.setdefault(parent, set()).add(decl.model)
+    for model, why in sorted({**changes.touched, **changes.blast}.items()):
+        children, todo = set(), list(delegators.get(model, ()))
+        while todo:  # delegation chains; cycles end on `children`
+            child = todo.pop()
+            if child not in children and child != model:
+                children.add(child)
+                todo.extend(delegators.get(child, ()))
+        for child in sorted(children):
+            for module in others:
+                if module in tests and child in tests[module].models:
+                    for test in classes(module):
+                        if child in test.models:
+                            add(f"/{module}:{test.klass}", f"delegates to {model} (_inherits), changed in {why[0]}")
+
     # (b') models changed only in their views: the classes that open a form (themselves or through a
     # test helper of any module, e.g. account's init_invoice) or run a browser on them
     helpers = {name for entry in tests.values() for name in entry.form_helpers}
