@@ -47,6 +47,13 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 - Runs (left after sweep 4, 2026-10-23): `full` reuse still pays `ensure_head` when the head template was evicted; `--full` exports the unused base tree; the first full run indexes every module (27 s cold) and non-full modes parse client modules twice; single-worker runs always clone; carry-over hit rate on a busy branch (measure first); baseline carry-over cannot see modules an update newly brings in.
 - Minors sweep 2: comment/blank-only edits *inside a method* still classify the method (filter blank/comment lines out of the changed lines before `_overlaps`); `.splitlines()` vs git's `\n` line numbering (form feeds); `FIELD_CLASSES` matches any bare `Json(…)`/`Date(…)` call (accept only names imported from `odoo.fields`); `_is_required_field` ignores `Char(required=True)`; bump `INDEX_VERSION` when `class_members` changes; the guide does not say how to see a baseline in backoff.
 - Row 10: `additive` lists models whose views changed; `scripts/replay_prs.py` `rule_of` counts them as rule b; `explain` groups a class by its first reason.
-- Rows 13–14: no progress output while the hook waits; `uninstall` does not restore the backup; dashboard requests are not sequenced.
-- Minors sweep 3 review: `hook install` prints `warn` when config.toml exists but is invalid; the dashboard's "not updated since" shows the failure time, its "other labels" group hides the label values, and it retries non-transient errors; `/runs?repo=` matches stored roots exactly (normalize the path); `tree_key` docstring and the redundant `.git` in `SKIPPED_DIRS`.
-- Impact map (2026-10-22 review): load-time hits (registry load, `_register_hook`) are credited to the first test; nested-class qualnames never match; class-header changes; `PY_RESUME` not monitored; tool id 4 taken → generic crash message; the at_install part is not traced; no warning when `trace = true` with Python < 3.12; `impact_tests` runs one query per function; measure recall on a full traced baseline.
+
+## Deferred from the 2026-10-23 reviews (sweeps 1–6)
+- Impact map: recall not measured on a full traced baseline; `watch` keeps waiting for a baseline held by
+  `background_hours` (the pre-push hook stops); a carried reference's `odoo_update` is never cleared.
+- `RESULTS_VERSION` stays 3 (sweep 1): a message over 4,000 chars fingerprinted before the head/tail cut reads
+  `new` once against an older baseline.
+- Pre-commit: `PRE_COMMIT_HOME` (data dir) is never garbage-collected (`pre-commit gc`); doctor's "uncommitted
+  path" wording also counts export-ignored files.
+- Selection: inherited views without `model` resolve one level only (a chain of model-less views does not); rule
+  (g') does not follow models a reported model reads (its lines).
