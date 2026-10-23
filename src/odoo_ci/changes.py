@@ -385,6 +385,7 @@ def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str |
         if tree is None or not lines:
             continue
         names = imported_field_classes(tree)
+        qualnames = _class_qualnames(tree)
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef) or not _overlaps(node, lines):
                 continue
@@ -401,14 +402,34 @@ def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str |
                     classified = [c for c in classified if c != ("touched", f"class {node.name}")]
                 for kind, reason in classified:
                     changes.add(kind, model, f"{path}: {reason}")
-                _record_functions(changes, node, lines, model, traced_path or path)
+                _record_functions(changes, node, lines, model, traced_path or path, qualnames[node],
+                                  every=node.name in rebased)
 
 
-def _record_functions(changes: ChangeSet, node: ast.ClassDef, lines: set[int], model: str, path: str) -> None:
-    """The class's changed methods, as the tracer names them (`Class.method`)."""
+def _class_qualnames(tree: ast.Module) -> dict[ast.ClassDef, str]:
+    """Each class's `__qualname__` (`Outer.Inner`, `f.<locals>.C`): how the tracer names its methods."""
+    names: dict[ast.ClassDef, str] = {}
+
+    def visit(node: ast.AST, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                names[child] = f"{prefix}{child.name}"
+                visit(child, f"{names[child]}.")
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit(child, f"{prefix}{child.name}.<locals>.")
+            else:
+                visit(child, prefix)
+    visit(tree, "")
+    return names
+
+
+def _record_functions(changes: ChangeSet, node: ast.ClassDef, lines: set[int], model: str, path: str,
+                      qualname: str | None = None, every: bool = False) -> None:
+    """The class's changed methods (all of them when the class itself changed: `every`), as the
+    tracer names them (`Class.method`, `Outer.Class.method`)."""
     for stmt in node.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and _overlaps(stmt, lines):
-            changes.functions.setdefault(model, set()).add((path, f"{node.name}.{stmt.name}"))
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and (every or _overlaps(stmt, lines)):
+            changes.functions.setdefault(model, set()).add((path, f"{qualname or node.name}.{stmt.name}"))
 
 
 def _retargeted(old_tree: ast.Module, new_tree: ast.Module, old_lines: set[int], new_lines: set[int]) -> None:

@@ -606,3 +606,21 @@ def test_a_method_computing_a_stored_field_of_another_class_of_its_module_is_hig
     changes = analyse_changes(repo, base, changed_paths(repo, base), scan_addons([repo]), KNOWN, members=members)
     assert changes.blast == {"sale.order": [
         "psae_x/models/sale.py: _x_total() computes a stored field declared elsewhere, in SaleOrder"]}
+
+
+def test_functions_of_nested_classes_and_rebased_classes_are_recorded_as_the_tracer_names_them(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    (repo / "psae_x/models/sale.py").write_text(
+        'from odoo import models\n\n\nclass Holder:\n    class SaleOrder(models.Model):\n        _inherit = "sale.order"\n\n'
+        '        def action_x(self):\n            return 1\n\n        def action_y(self):\n            return 2\n')
+    base = commit_all(repo, "a nested model class")
+    edit(repo, "psae_x/models/sale.py", "            return 1", "            return 3")
+    changes = classify(repo, base)
+    assert changes.functions == {"sale.order": {("psae_x/models/sale.py", "Holder.SaleOrder.action_x")}}
+
+    commit_all(repo, "x")
+    base = git(repo, "rev-parse", "HEAD")
+    edit(repo, "psae_x/models/sale.py", "class SaleOrder(models.Model):", "class SaleOrder(models.AbstractModel):")
+    changes = classify(repo, base)
+    assert changes.functions == {"sale.order": {("psae_x/models/sale.py", "Holder.SaleOrder.action_x"),
+                                                ("psae_x/models/sale.py", "Holder.SaleOrder.action_y")}}
