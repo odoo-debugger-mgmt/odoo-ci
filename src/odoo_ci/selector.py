@@ -47,6 +47,15 @@ class Selection:
                 "additive": self.additive}
 
 
+def drop_specs(selection: dict, specs: list[str], why: str) -> dict:
+    """A stored selection (`Selection.to_json()`) without `specs`, which move to `dropped` with
+    `why` (e.g. their module is not installed): `explain` then matches what the run ran."""
+    if not specs:
+        return selection
+    return {**selection, "specs": [s for s in selection["specs"] if s not in specs],
+            "dropped": {**selection.get("dropped", {}), **{spec: why for spec in specs}}}
+
+
 def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[str],
                  roots: list[str], index: dict[str, ModuleInfo], version: str,
                  base_scope: list[str] | None = None, impact=None) -> Selection:
@@ -180,5 +189,5 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
     total = sum(len(classes(m)) for m in in_scope)
     selected = sum(len(classes(s[1:])) if ":" not in s else 1 for s in specs)
     additive = {model: why for model, why in sorted(changes.additive.items())
-                if model not in changes.touched and model not in changes.blast}
+                if model not in changes.touched and model not in changes.blast and model not in changes.view_touched}
     return Selection(specs, {s: reasons[s] for s in specs}, selected, total, additive)

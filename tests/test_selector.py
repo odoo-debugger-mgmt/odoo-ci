@@ -224,3 +224,19 @@ def test_a_touched_model_selects_the_tests_of_models_delegating_to_it():
                        tests, SCOPE, ROOTS, INDEX, "18.0")
     assert "delegates to res.partner (_inherits), changed in psae_a/models/p.py: field x" in \
         sel.reasons["/psae_c:TestMember"]
+
+
+def test_models_changed_only_in_their_views_are_not_listed_as_additive():
+    sel = select(ChangeSet(modules=["psae_a"], additive={"sale.order": ["psae_a/models/s.py: own field x"]},
+                           view_touched={"sale.order": ["psae_a/views/v.xml: view v"]}))
+    assert sel.additive == {}
+
+
+def test_dropped_specs_leave_the_selection_with_why():
+    from odoo_ci.selector import drop_specs
+
+    sel = {"specs": ["/a", "/b:TestB"], "reasons": {"/a": ["x"], "/b:TestB": ["y"]}, "additive": {}}
+    assert drop_specs(sel, ["/b:TestB"], "not installed") == {
+        "specs": ["/a"], "reasons": {"/a": ["x"], "/b:TestB": ["y"]}, "additive": {},
+        "dropped": {"/b:TestB": "not installed"}}
+    assert drop_specs(sel, [], "x") is sel

@@ -24,6 +24,7 @@ from odoo_ci.index import load_index, model_members, orm_members
 from odoo_ci.manifest import scan_addons
 from odoo_ci.scope import client_modules, compute_scope
 from odoo_ci.selector import select_tests
+from odoo_ci.ui import reason_rule
 
 BASE_BRANCHES = {"staging", "pre-production", "preproduction", "main", "master", "temp-staging",
                  "staging-backup", "production", "16.0", "17.0", "18.0", "19.0"}
@@ -40,14 +41,17 @@ def other_version(branch: str, version: str) -> str | None:
     return m[1] if m and m[1] != version else None
 
 
+RULE_LETTERS = {"changed": "a", "dependent": "a", "newly": "a", "model": "b", "view": "b'", "impact": "c",
+                "browser": "e", "traced": "t", "other": "b"}
+
+
 def rule_of(reason: str) -> str:
-    if reason.startswith(("changed in this branch", "client module depending", "newly in scope")):
-        return "a"
-    for prefix, rule in (("checks every view", "d"), ("checks every model", "f"),
-                         ("checks every settings model", "f"), ("browser test", "e")):
-        if reason.startswith(prefix):
-            return rule
-    return "c" if "high-impact change" in reason else "b"
+    """The spec's rule letter for a selection reason (ui.reason_rule names them)."""
+    rule = reason_rule(reason)
+    if rule == "checks":
+        return next((letter for prefix, letter in (("checks every view", "d"), ("renders every report", "g")) if
+                     reason.startswith(prefix)), "f")
+    return RULE_LETTERS[rule]
 
 
 def per_rule(selection, tests) -> Counter:

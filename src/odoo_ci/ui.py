@@ -554,8 +554,8 @@ def render_failure(con: Console, r: dict, *, root: str | None, on_base: bool = F
                        style="bold"))
 
 
-USES = re.compile(r"^(?:uses|opens a form or runs a browser on|ran) (\S+?)"
-                  r"(?:, changed in |; high-impact change: |, view changed in )(.*)$")
+USES = re.compile(r"^(?:uses|opens a form or runs a browser on|ran|delegates to) (\S+?)"
+                  r"(?: \(_inherits\))?(?:, changed in |; high-impact change: |, view changed in )(.*)$")
 CHECK_KINDS = (("checks every settings model", "settings"), ("checks every model", "models"),
                ("checks every view", "views"), ("renders every report", "reports"))
 ROW = 34  # width of the explain group titles
@@ -579,7 +579,7 @@ def reason_rule(reason: str) -> str:
         return "browser"
     if "high-impact change" in reason:
         return "impact"
-    if reason.startswith("uses "):
+    if reason.startswith(("uses ", "delegates to ")):
         return "model"
     return "other"
 
@@ -590,9 +590,13 @@ def _check_kind(reason: str) -> str:
 
 def _explain_groups(con: Console, sel: dict) -> None:
     groups: dict[str, list[tuple[str, str]]] = {}
-    for spec in sel["specs"]:
-        reason = (sel["reasons"].get(spec) or [""])[0]
-        groups.setdefault(reason_rule(reason), []).append((spec, reason))
+    for spec in sel["specs"]:  # under each rule it has a reason for, once
+        seen: set[str] = set()
+        for reason in sel["reasons"].get(spec) or [""]:
+            rule = reason_rule(reason)
+            if rule not in seen:
+                seen.add(rule)
+                groups.setdefault(rule, []).append((spec, reason))
 
     def row(title: str, value: str) -> None:
         con.print(f"  {title:<{ROW}}{value}")
@@ -623,6 +627,8 @@ def _explain_groups(con: Console, sel: dict) -> None:
         row("browser tests (assets changed)", str(len(groups["browser"])))
     if groups.get("other"):
         row("other", str(len(groups["other"])))
+    for spec, why in (sel.get("dropped") or {}).items():
+        row("dropped", f"{spec} ({why})")
 
 
 def render_explain(con: Console, data: dict, *, show_all: bool) -> None:
