@@ -58,6 +58,7 @@ class ModuleIndex:
     decls: tuple[ModelDecl, ...] = ()
     form_helpers: tuple[str, ...] = ()  # non-test methods in its tests/ that open a form (`Form(`)
     reports: tuple[str, ...] = ()  # models it declares a report on (`ir.actions.report`)
+    views: tuple[tuple[str, str], ...] = ()  # (module.xmlid, model) of its views that name a model
 
 
 def _strings(value) -> list[str]:
@@ -382,13 +383,15 @@ def index_module(info: ModuleInfo) -> ModuleIndex:
                 models.update(model_names(node))
                 decls += _model_decls(node, names)
     return ModuleIndex(info.name, tuple(sorted(models)), tuple(_test_classes(info, notes)), tuple(notes),
-                       tuple(decls), _form_helpers(info), _report_models(info))
+                       tuple(decls), _form_helpers(info), *_xml_facts(info))
 
 
-def _report_models(info: ModuleInfo) -> tuple[str, ...]:
-    """Models the module's data files declare a report on: `<record model="ir.actions.report">` with
-    a `model` field, or the old `<report model="…"/>` shortcut."""
+def _xml_facts(info: ModuleInfo) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
+    """From the module's data files: the models it declares a report on (`<record
+    model="ir.actions.report">` with a `model` field, or the old `<report model="…"/>`), and its views
+    that name a model, by full xml id (an inherited view without `model` resolves through them)."""
     found: set[str] = set()
+    views: dict[str, str] = {}
     for path in sorted(info.path.rglob("*.xml")):
         if SKIP_DIRS & set(path.relative_to(info.path).parts[:-1]):
             continue
@@ -399,11 +402,16 @@ def _report_models(info: ModuleInfo) -> tuple[str, ...]:
         for el in root.iter():
             if el.tag == "report" and el.get("model"):
                 found.add(el.get("model"))
-            elif el.tag == "record" and el.get("model") == "ir.actions.report":
+            elif el.tag == "record" and el.get("model") in ("ir.actions.report", "ir.ui.view"):
                 model = next((f.text for f in el.findall("field") if f.get("name") == "model"), None)
-                if model and model.strip():
+                if not (model and model.strip()):
+                    continue
+                if el.get("model") == "ir.actions.report":
                     found.add(model.strip())
-    return tuple(sorted(found))
+                elif el.get("id"):
+                    xmlid = el.get("id") if "." in el.get("id") else f"{info.name}.{el.get('id')}"
+                    views[xmlid] = model.strip()
+    return tuple(sorted(found)), tuple(sorted(views.items()))
 
 
 def _form_helpers(info: ModuleInfo) -> tuple[str, ...]:
@@ -434,7 +442,8 @@ def _from_json(data: dict) -> ModuleIndex:
                        tuple(ModelDecl(d["model"], tuple(d["fields"]), tuple(d["methods"]), tuple(d["parents"]),
                                        tuple(d["delegates"]), tuple(d["stored_computes"]))
                              for d in data["decls"]),
-                       tuple(data["form_helpers"]), tuple(data["reports"]))
+                       tuple(data["form_helpers"]), tuple(data["reports"]),
+                       tuple(tuple(view) for view in data["views"]))
 
 
 def load_index(modules: dict[str, ModuleInfo], cache_dir: Path | None,

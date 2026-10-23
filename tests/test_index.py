@@ -390,3 +390,21 @@ def test_bare_field_classes_count_only_when_imported_from_odoo_fields(tmp_path):
               '    x_name = C()\n    x_day = Date(2026, 1, 1)\n    Json = None\n')
     info = make_module(tmp_path, {"models/p.py": source, "tests/__init__.py": ""})
     assert index_module(info).decls == (ModelDecl("res.partner", ("x_name",), (), ()),)
+
+
+VIEWS_XML = """<odoo>
+    <record id="view_thing_form" model="ir.ui.view">
+        <field name="model">acme.thing</field>
+        <field name="arch" type="xml"><form/></field>
+    </record>
+    <record id="sale.view_order_form_acme" model="ir.ui.view">
+        <field name="model">sale.order</field>
+    </record>
+    <record id="view_no_model" model="ir.ui.view"><field name="inherit_id" ref="view_thing_form"/></record>
+</odoo>"""
+
+
+def test_index_lists_its_views_with_their_models(tmp_path):
+    info = make_module(tmp_path, {"views/v.xml": VIEWS_XML, "tests/__init__.py": ""})
+    assert index_module(info).views == (("acme.view_thing_form", "acme.thing"),
+                                        ("sale.view_order_form_acme", "sale.order"))

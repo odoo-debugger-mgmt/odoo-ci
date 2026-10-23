@@ -560,7 +560,8 @@ class Runner:
         known = {model for entry in tests.values() for model in entry.models}
         members = model_members(tests, orm_members(snapshot.odoo_src))
         changes = analyse_changes(repo, base, changed_paths(repo, base, head=head), index, known,
-                                  members=members, tree=tree, head=head)
+                                  members=members, tree=tree, head=head,
+                                  view_models={xmlid: model for entry in tests.values() for xmlid, model in entry.views})
         baseline = self.store.find_baseline(self.store.get_run(run_id)["project_id"], snapshot.shas(), base)
         impact = None
         if baseline is not None and self.store.has_impact(baseline["id"]):  # a traced baseline (trace = true)

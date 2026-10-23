@@ -516,3 +516,27 @@ def test_a_required_field_declared_with_an_imported_class_is_high_impact_without
     edit(repo, "psae_x/models/sale.py", "    note_x = fields.Char()\n", "    note_x = fields.Char()\n    ref_y = Char(required=True)\n")
     changes = analyse(repo, base)
     assert changes.blast == {"sale.order": ["psae_x/models/sale.py: required field ref_y in SaleOrder"]}
+
+
+INHERITED_VIEW = '''<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_order_form_y" model="ir.ui.view">
+        <field name="inherit_id" ref="sale.view_order_form"/>
+        <field name="arch" type="xml"><field name="note" position="after"/></field>
+    </record>
+    <record id="view_unknown_y" model="ir.ui.view">
+        <field name="inherit_id" ref="other.view_nobody_knows"/>
+        <field name="arch" type="xml"><field name="x" position="after"/></field>
+    </record>
+</odoo>
+'''
+
+
+def test_an_inherited_view_without_model_touches_its_parents_model(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    (repo / "psae_x/views/inherit.xml").write_text(INHERITED_VIEW)
+    changes = analyse_changes(repo, base, changed_paths(repo, base), scan_addons([repo]), KNOWN,
+                              view_models={"sale.view_order_form": "sale.order"})
+    assert changes.view_touched == {"sale.order": ["psae_x/views/inherit.xml: view view_order_form_y"]}
+    assert changes.views == ["psae_x/views/inherit.xml: view_order_form_y",
+                             "psae_x/views/inherit.xml: view_unknown_y"]

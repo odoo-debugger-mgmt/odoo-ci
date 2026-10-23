@@ -59,9 +59,11 @@ class ModelContext:
 
 def analyse_changes(repo: Path, base_sha: str, paths: list[str], index: dict[str, ModuleInfo],
                     known_models: set[str], members: Members | None = None, *,
-                    tree: Path | None = None, head: str | None = None) -> ChangeSet:
+                    tree: Path | None = None, head: str | None = None,
+                    view_models: dict[str, str] | None = None) -> ChangeSet:
     """`tree`: where the new files and the indexed client modules are (default: the checkout
-    `repo`); `head`: the commit they come from (default: the working tree)."""
+    `repo`); `head`: the commit they come from (default: the working tree); `view_models`: model of
+    each indexed view by full xml id, for inherited views that do not name their model."""
     tree = repo if tree is None else tree
     changes = ChangeSet()
     ctx = ModelContext(members, _client_references(tree, index)) if members is not None else None
@@ -94,7 +96,7 @@ def analyse_changes(repo: Path, base_sha: str, paths: list[str], index: dict[str
             elif name == "ir.model.access.csv":
                 _access(changes, path, old, new, by_flat)
             elif name.endswith(".xml"):
-                _xml(changes, path, old, new, by_flat)
+                _xml(changes, path, old, new, by_flat, module, view_models or {})
         except PARSE_ERRORS as e:
             changes.notes.append(f"could not analyse {path}: {e}; only its module's tests are selected")
     changes.modules = sorted(modules)
@@ -468,7 +470,7 @@ REPORT_PARENT = re.compile(r"(?:^|\.)(?:report_\w*|\w+_document|(?:external|inte
 
 
 def _xml(changes: ChangeSet, path: str, old: str | None, new: str | None,
-         by_flat: dict[str, list[str]]) -> None:
+         by_flat: dict[str, list[str]], module: str = "", view_models: dict[str, str] | None = None) -> None:
     before, after = _records(old), _records(new)
     for rid in sorted(set(before) | set(after)):
         if rid in before and rid in after and before[rid]["raw"] == after[rid]["raw"]:
@@ -476,8 +478,11 @@ def _xml(changes: ChangeSet, path: str, old: str | None, new: str | None,
         record = after.get(rid) or before[rid]
         if record["kind"] == "ir.ui.view":
             changes.views.append(f"{path}: {rid}")
-            if record["fields"].get("model"):
-                changes.add("view_touched", record["fields"]["model"], f"{path}: view {rid}")
+            parent = record["fields"].get("inherit_id", "")
+            parent = parent if "." in parent or not parent else f"{module}.{parent}"
+            model = record["fields"].get("model") or (view_models or {}).get(parent)
+            if model:
+                changes.add("view_touched", model, f"{path}: view {rid}")
             if (any(layout in record["raw"] for layout in REPORT_LAYOUTS)
                     or REPORT_PARENT.search(record["fields"].get("inherit_id", ""))):
                 changes.reports.append(f"{path}: {rid}")
