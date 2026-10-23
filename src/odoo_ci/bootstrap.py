@@ -35,7 +35,11 @@ import unittest
 
 RANK = {"pass": 0, "skip": 1, "fail": 2, "error": 3}
 TEST_REPORT_FORMAT = "%s: %s\n%s"  # OdooTestResult.logError: already reported as a result
-IGNORED_LOG_FORMATS = {"%s when loading database %r"}  # Odoo's end-of-run summary
+IGNORED_LOG_FORMATS = {  # Odoo's summaries of test results already reported one by one
+    "%s when loading database %r",  # end of run
+    "Module %s: %d failures, %d errors of %d tests",  # at_install, per module (16.0-19.0)
+    "At least one test failed when loading the modules.",  # at_install, end of loading
+}
 HOLDER = re.compile(r"^(?P<method>\w+) \((?P<path>[\w.]+)\)")
 
 CURRENT: list = [None]  # id of the running test; Odoo runs tests one at a time

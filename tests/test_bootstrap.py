@@ -145,6 +145,8 @@ def test_error_log_handler_reports_stray_errors_only(harness):
         logger.error("stray %s", "error")
         logger.error("%s: %s\n%s", "FAIL", "desc", "tb")  # Odoo's own failure report
         logger.error("%s when loading database %r", "1 failed", "db")  # Odoo's summary
+        logger.error("Module %s: %d failures, %d errors of %d tests", "acme", 1, 0, 3)  # at_install summaries
+        logger.error('At least one test failed when loading the modules.')
         try:
             raise KeyError("k")
         except KeyError:

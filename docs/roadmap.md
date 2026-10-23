@@ -19,7 +19,7 @@ those break the tool's promise. Then full-run fidelity, then speed, then the pla
 | 4 ✓ | Tue 10-27 | Check template builds for stray tracebacks/warnings; document "no network on runbot" (done 10-22: `install_warnings`, guide) | S | gap 9; backlog "Errors and warnings" | — |
 | **M2** | | **Full-run fidelity** | | | |
 | 5–6 ✓ | Wed 10-28 → Thu 10-29 | `--full` builds its post_install DB from a template of the head tree (fresh install, as runbot; done 10-22: `ensure_head`, cached per tree) | M | gap 3; backlog "Runbot parity" | accept the extra template build time per `--full` |
-| 7 | Fri 10-30 | Parity check: one `--full` run vs one real psxrunbot build of the same commit | S | spec "Assumptions" | a branch with a recent psxrunbot build |
+| 7 ✓ | Fri 10-30 | Parity check: one `--full` run vs one real psxrunbot build of the same commit (done 10-23: aimshee build 807573, same 5626 tests in the same parts, no difference but sandbox artifacts; `docs/measurements/parity-aimshee-2026-10-23.md`) | S | spec "Assumptions" | — |
 | — | Mon 11-02 | **Minors sweep 1** ✓ (10-22: warnings-only run text, warning occurrences in `results`, `daemon stop` without the stale warning, install traceback = last ERROR, baseline retry backoff 6 h, replay_prs scratch guard, guide fix) (at_install part, errors/warnings, CLI polish) | S | backlog | — |
 | **M3** | | **Speed** | | | |
 | 8 ✓ | Tue 11-03 | Reuse results for identical inputs (client tree hash + snapshot + specs) (done 10-22: `inputs_key`, `--no-reuse`) | M | backlog "From the runbot source" | — |

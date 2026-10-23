@@ -294,7 +294,8 @@ left in `docs/roadmap.md`.
   build-day heads, folders named by tree hash).
 - Local Postgres; supported Odoo versions 16.0–19.0 (15.0's venv is Python 3.14).
 - Runbot parity is checked by comparing one full local run with one real runbot build on
-  the same commit.
+  the same commit. (Confirmed 2026-10-23 on aimshee, psxrunbot build 807573: the same tests in
+  the same parts; `docs/measurements/parity-aimshee-2026-10-23.md`.)
 
 ## Verification
 
