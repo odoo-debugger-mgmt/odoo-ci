@@ -17,7 +17,7 @@ from .manifest import scan_addons
 from .project import resolve_project
 from .scope import client_modules
 from .uncommitted import find_uncommitted
-from .venvcheck import (RUNBOT_IMAGE_PACKAGES, Gap, VenvProbeError, compare, compare_all, describe,
+from .venvcheck import (image_packages, Gap, VenvProbeError, compare, compare_all, describe,
                         extra_requirements, parse_requirements)
 from .venvcheck import probe as venv_probe
 from .worker import install_command
@@ -97,7 +97,7 @@ def check_version(vc: VersionConfig) -> list[Check]:
             sources.append((f"{name}/requirements.txt", parse_requirements(text)))
     gaps = compare_all(info, sources)
     checks.append(_venv_check(label, where, vc.version, python, gaps))
-    image = compare(info, parse_requirements("\n".join(RUNBOT_IMAGE_PACKAGES)), "runbot's image")
+    image = compare(info, parse_requirements("\n".join(image_packages(info))), "runbot's image")
     if image:
         checks.append(Check(f"{vc.version} image packages", WARN,
                             f"{vc.venv} {describe(image)} (runbot's image has them: tests needing them are "
@@ -129,6 +129,17 @@ def check_chrome(which=shutil.which) -> Check:
         return Check("chrome", OK, found)
     return Check("chrome", WARN, "no Chrome or Chromium: browser tours are skipped here, but runbot runs them",
                  "install google-chrome-stable or chromium")
+
+
+SYSTEM_TOOLS = ("faketime", "ocrmypdf")  # in runbot's image (dockerfile_data.xml); some tests call them
+
+
+def check_system_tools(which=shutil.which) -> Check:
+    missing = [tool for tool in SYSTEM_TOOLS if not which(tool)]
+    if not missing:
+        return Check("system tools", OK, ", ".join(SYSTEM_TOOLS))
+    return Check("system tools", WARN, f"{', '.join(missing)} not found: runbot's image has them (tests calling "
+                                       "them fail or skip here)", f"sudo apt install {' '.join(missing)}")
 
 
 def check_data_dir(path: Path) -> Check:
@@ -264,6 +275,7 @@ def run_checks(config_path: Path, repo: Path | None, explicit: bool = True) -> l
     for vc in cfg.versions.values():
         checks += _guarded(f"{vc.version} venv", check_version, vc)
     checks += _guarded("chrome", check_chrome)
+    checks += _guarded("system tools", check_system_tools)
     checks += _guarded("data", check_data_dir, cfg.data_dir)
     checks += _guarded("daemon", check_daemon, cfg)
     if repo is not None:

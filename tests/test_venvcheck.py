@@ -240,3 +240,9 @@ def test_probe_without_metadata_or_pkg_resources_says_why(tmp_path):
     python = blocked_metadata_python(tmp_path, None)
     with pytest.raises(venvcheck.VenvProbeError, match="no importlib.metadata.*no pkg_resources"):
         venvcheck.probe(python)
+
+
+def test_reportlab_4_needs_rl_renderpm():
+    assert "rl-renderPM" in venvcheck.image_packages(info({"reportlab": "4.1.0"}))
+    assert "rl-renderPM" not in venvcheck.image_packages(info({"reportlab": "3.6.12"}))
+    assert venvcheck.image_packages(info({})) == venvcheck.RUNBOT_IMAGE_PACKAGES

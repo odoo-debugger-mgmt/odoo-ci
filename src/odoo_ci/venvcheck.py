@@ -30,6 +30,14 @@ RUNBOT_EXTRAS = ["websocket-client", "phonenumbers", "pdfminer.six"]
 # (dockerfile_data.xml:74). Without them Odoo skips the tests needing them. Checked by doctor only.
 RUNBOT_IMAGE_PACKAGES = ["aiosmtpd", "paramiko", "xmlsec", "dbfread", "google-auth", "PyJWT", "mock", "suds"]
 
+
+def image_packages(info: "VenvInfo") -> list[str]:
+    """RUNBOT_IMAGE_PACKAGES, plus rl-renderPM beside reportlab 4: Odoo installs it on Windows only,
+    as Ubuntu's reportlab deb (runbot's image) includes renderPM; base's barcode tests need it."""
+    version = info.packages.get("reportlab", "")
+    return RUNBOT_IMAGE_PACKAGES + (["rl-renderPM"] if version.split(".")[0].isdigit() and int(version.split(".")[0]) >= 4
+                                    else [])
+
 # The keys of packaging.markers.default_environment(), computed the same way inside the venv.
 # Python 3.7 (an Odoo 16 venv) has no importlib.metadata: pkg_resources (setuptools) lists them there.
 PROBE = """\

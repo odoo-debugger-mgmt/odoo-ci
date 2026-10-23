@@ -273,3 +273,10 @@ def test_client_files_fix_never_force_adds_a_folder(tmp_path):
     assert check.status == doctor.WARN
     assert f"git -C {repo} add -f -- m/d.csv" in check.fix
     assert "-f -- n/" not in check.fix and "n/ is ignored by .gitignore" in check.fix
+
+
+def test_missing_system_tools_warn():
+    check = doctor.check_system_tools(which=lambda tool: None if tool == "ocrmypdf" else f"/usr/bin/{tool}")
+    assert check.status == doctor.WARN and "ocrmypdf" in check.detail and "faketime" not in check.detail
+    assert "apt install ocrmypdf" in check.fix
+    assert doctor.check_system_tools(which=lambda tool: f"/usr/bin/{tool}").status == doctor.OK
