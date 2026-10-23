@@ -103,3 +103,32 @@ def test_browser_tests_weigh_more_on_a_first_run(tmp_path):
                                     IndexedClass("web", "TestRoutes", True, True, False, (), tests=4)))
 
     assert heuristic_weight(module(tmp_path, "web", 7), entry) == 0.5 + 10.0 * 3 + 2.0 * 4
+
+
+def test_web_suites_are_heavy_on_a_first_run_and_go_to_separate_workers(tmp_path):
+    from odoo_ci.index import ModuleIndex
+    from odoo_ci.index import TestClass as IndexedClass
+
+    for name, n in (("web", 6), ("a", 30), ("b", 30)):
+        module(tmp_path, name, n)
+    index = scan_addons([tmp_path])
+    entries = {
+        "web": ModuleIndex("web", (), (IndexedClass("web", "WebSuite", True, True, True, (), tests=1),
+                                       IndexedClass("web", "MobileWebSuite", True, True, True, (), tests=1),
+                                       IndexedClass("web", "TestRoutes", True, True, False, (), tests=4))),
+        "a": ModuleIndex("a", (), (IndexedClass("a", "TestA", True, True, False, (), tests=30),)),
+        "b": ModuleIndex("b", (), (IndexedClass("b", "TestB", True, True, False, (), tests=30),)),
+    }
+
+    shards = plan_shards(["/web", "/a", "/b"], 3, {}, index, None, entries)
+
+    suites = [shard for shard in shards if any(spec.startswith("/web:") and "WebSuite" in spec for spec in shard)]
+    assert len(suites) == 2  # WebSuite and MobileWebSuite on different workers
+    flat = [spec for shard in shards for spec in shard]
+    assert flat.count("/web:WebSuite") == 1 and flat.count("/web:MobileWebSuite") == 1
+
+
+def test_setupclass_rows_are_not_leaves():
+    tests = {("web", "A", "t1"): 40.0, ("web", "A", "setUpClass"): 5.0, ("web", "B", "t"): 40.0}
+    shards = plan_shards(["/web"], 2, {"web": 85.0}, {}, tests)
+    assert not any("setUpClass" in spec for shard in shards for spec in shard)

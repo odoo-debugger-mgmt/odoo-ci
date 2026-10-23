@@ -20,6 +20,13 @@ def lpt(weights: dict[str, float], n: int) -> list[list[str]]:
 
 
 TEST_WEIGHT, BROWSER_WEIGHT = 2.0, 10.0  # about seconds; measured on aimshee's first full run (row 9 review)
+# test classes that run a whole JS suite in one test: seconds on aimshee (parity check, 2026-10-23)
+SUITE_SECONDS = {("web", "WebSuite"): 900.0, ("web", "MobileWebSuite"): 450.0}
+
+
+def class_weight(test) -> float:
+    """A post_install test class's first-run weight: a known JS suite's duration, else per test method."""
+    return SUITE_SECONDS.get((test.module, test.klass)) or (BROWSER_WEIGHT if test.browser else TEST_WEIGHT) * test.tests
 
 
 def heuristic_weight(module_dir: Path, entry: ModuleIndex | None = None) -> float:
@@ -27,8 +34,7 @@ def heuristic_weight(module_dir: Path, entry: ModuleIndex | None = None) -> floa
     index knows them (workers never run at_install tests), a browser test (tour, JS suite) weighing
     about five plain ones, else every `def test_` in its tests."""
     if entry is not None:
-        return 0.5 + sum((BROWSER_WEIGHT if t.browser else TEST_WEIGHT) * t.tests
-                         for t in entry.tests if t.post_install)
+        return 0.5 + sum(class_weight(t) for t in entry.tests if t.post_install)
     tests = module_dir / "tests"
     if not tests.is_dir():
         return 0.5
@@ -36,12 +42,16 @@ def heuristic_weight(module_dir: Path, entry: ModuleIndex | None = None) -> floa
     return 0.5 + 2.0 * count
 
 
-def _leaves(module: str, tests: dict[tuple[str, str, str], float], target: float) -> dict[str, float]:
-    """Units for a module being split: one per class, or one per method for a class over target."""
+def _leaves(module: str, tests: dict[tuple[str, str, str], float], target: float,
+            entry: ModuleIndex | None = None) -> dict[str, float]:
+    """Units for a module being split: one per class, or one per method for a class over target.
+    Without per-test history (a first run), one per post_install class of the static index `entry`."""
     classes: dict[str, dict[str, float]] = {}
     for (m, klass, method), seconds in tests.items():
-        if m == module:
+        if m == module and not method.startswith(("setUp", "tearDown")):  # a setUpClass error row is no test
             classes.setdefault(klass, {})[method] = seconds
+    if not classes and entry is not None:
+        return {f"/{module}:{t.klass}": class_weight(t) for t in entry.tests if t.post_install}
     leaves: dict[str, float] = {}
     for klass, methods in classes.items():
         total = sum(methods.values())
@@ -72,7 +82,7 @@ def plan_shards(specs: list[str], workers: int, history: dict[str, float],
     for m, weight in weights.items():
         leaves = {}
         if workers > 1 and weight > target / 2 and by_module[m] == [f"/{m}"]:
-            leaves = _leaves(m, tests or {}, target)
+            leaves = _leaves(m, tests or {}, target, (test_index or {}).get(m))
         if len(leaves) > 1:
             split[m] = sorted(leaves)
             units.update(leaves)
