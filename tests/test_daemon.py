@@ -42,8 +42,14 @@ class FakeSources:
     def fetch_all(self):
         return {"18.0/odoo": "ok"}
 
+    exports = 0
+
     def current(self, version):
+        FakeSources.exports += 1  # the real one exports the sources (git archive)
         return SimpleNamespace(shas=lambda: {"odoo": "abc"})
+
+    def current_shas(self, version):
+        return {"odoo": "abc"}
 
 
 @pytest.fixture
@@ -407,3 +413,16 @@ def test_a_baseline_that_finished_as_it_was_preempted_is_not_requeued(tmp_path):
     assert baseline in seen
     assert [r["id"] for r in store.list_runs() if r["mode"] == "baseline"] == [baseline]
     assert store.get_run(baseline)["status"] == "failed"
+
+
+def test_baseline_status_does_not_touch_the_project_or_export_sources(api):
+    exports = FakeSources.exports
+    body = api.http.get("/baseline", params={"repo": str(api.repo)}).json()
+    assert body["project"] == "psae-acme" and body["baseline"] is None and body["pending"] is None
+    assert api.store.list_projects() == []  # never run: not created
+    run_id = create(api, mode="baseline").json()["run_id"]
+    wait_for(api, run_id, {"failed"})
+    used = api.store.list_projects()[0]["last_used_at"]
+    api.http.get("/baseline", params={"repo": str(api.repo)})
+    assert api.store.list_projects()[0]["last_used_at"] == used
+    assert FakeSources.exports == exports

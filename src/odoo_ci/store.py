@@ -178,6 +178,11 @@ class Store:
                    (str(root), name, version, time.time()))
         return self._query("SELECT id FROM projects WHERE root = ?", (str(root),))[0]["id"]
 
+    def find_project(self, root: Path) -> dict | None:
+        """The project at `root`, without marking it used (`upsert_project` does)."""
+        rows = self._query("SELECT * FROM projects WHERE root = ?", (str(root),))
+        return rows[0] if rows else None
+
     def list_projects(self) -> list[dict]:
         return self._query("SELECT id, name, root, version, last_used_at FROM projects ORDER BY last_used_at DESC")
 

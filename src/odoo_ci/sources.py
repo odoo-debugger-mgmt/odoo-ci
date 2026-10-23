@@ -67,6 +67,17 @@ class SourceManager:
             revs[name] = SourceRev(name, sha, path)
         return Snapshot(version, revs)
 
+    def current_shas(self, version: str) -> dict[str, str]:
+        """The commits `current` would export, without exporting them."""
+        shas: dict[str, str] = {}
+        for name, src in self.cfg.versions[version].sources.items():
+            sha = rev_parse(src.path, src.branch)
+            if sha is None:
+                raise SourceError(f"{name} {version}: {src.branch} not found in {src.path}; run "
+                                  "`odoo-ci sources fetch` (or fix the branch in your config)")
+            shas[name] = sha
+        return dict(sorted(shas.items()))
+
     def export_client_tree(self, project: Project, sha: str) -> tuple[Path, list[str]]:
         return self._export(project.root, sha, self.tree_root / f"{project.name}@{sha[:12]}")
 

@@ -129,13 +129,14 @@ def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
     @app.get("/baseline")
     def baseline_status(repo: str):
         project = resolve_project(Path(repo), cfg)
-        project_id = store.upsert_project(project.root, project.name, project.version)
+        known = store.find_project(project.root)  # read only: no "used" mark, no source export
         base = merge_base(project.root, "HEAD", project.base_ref)
-        snapshot = sources.current(project.version).shas()
+        snapshot = sources.current_shas(project.version)
         return {"project": project.name, "base_ref": project.base_ref, "base_sha": base,
                 "snapshot": snapshot,
-                "baseline": find_reference(cfg, store, project_id, project.version, snapshot, base),
-                "pending": store.pending_baseline(project_id)}
+                "baseline": find_reference(cfg, store, known["id"], project.version, snapshot, base)
+                if known else None,
+                "pending": store.pending_baseline(known["id"]) if known else None}
 
     @app.get("/sources")
     def sources_status():
