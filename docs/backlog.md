@@ -9,27 +9,16 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - **Watch the post_install `/module` list.** psxrunbot now passes `/<module>` for every module on the addons path (no effect today). If it switches to runbot's `keep_modified_modules` filter, runbot stops testing unmodified modules and odoo-ci's `--full` tests more than runbot. Check the command line when refreshing the excluded tests. (2026-10-21)
 
 ## Selection
-- `base:TestReports` is selected when a report action or report template changes (2026-10-22), not yet when a model with a client report changes (needs a model → client reports map; aimshee #6). (2026-10-08)
-- Classification gaps (`changes.py`, `index.py`; final review, 2026-10-08): the "class header" fallback misses a base-class change made together with a body change; own fields with ORM-meaningful names (`active`, `company_id`, `name`, `currency_id`, `parent_id`) are additive; an invalid constant default on a new field is additive; `_inherits` delegation is not followed; a compute not named `_compute*` for a stored field declared in another class is touched, not high-impact.
-- Rule (d)'s view-wide test list is hard-coded per version (`selector.VIEW_WIDE_TESTS`); derive it from the index (tests that iterate `ir.ui.view`). (2026-10-07)
+- Rule (d)'s view-wide test list stays hard-coded (`selector.VIEW_WIDE_TESTS`, 2026-10-23): `base:TestInvisibleField` finds views by a type/arch domain, and other base tests search every view only to scope their own check, so no static pattern picks it without false positives. Add a version's test there when Odoo adds one.
 - **Cross-module test base classes.** `index._test_classes` resolves bases within one module only: tags and model mentions inherited from a base class in another module are not followed, and a class whose tests all come from such a base is not indexed (`has_tests`), so `testspec.at_install_specs` can drop a module-level spec that does select at_install tests (class specs are safe; none found in `~/Dev/custom`). (2026-10-07, 2026-10-15)
-- Inherited views given only by `inherit_id` (no `model` field) count as view changes (rule d) but touch no model; resolve the parent view's model from the index. (2026-10-07)
-- `git()` strips output, so `git show base:path` loses leading blank lines and old-side line numbers can shift by that much. (2026-10-07)
 
 ## at_install part (fresh database)
 - Kept as decided (sweep 4, 2026-10-23): `-m` runs run the at_install tests of new/changed modules only (every named module would add a fresh install to each module run); `failed`/`tags` on a dirty tree run only their specs (the next fast run covers the changed modules).
 
-## Labels and baselines
-
 ## Errors and warnings (runbot parity)
 - WARNING lines printed outside logging: not needed. Runbot's `_check_warning` matches WARNING *log lines* only (`build_config.py`); everything else odoo-ci now covers (sweep 1, 2026-10-23). Left: a traceback printed with `traceback.print_exc()` (no hook sees it) names no test.
 
-## CLI polish
-- `explain` lists specs dropped later because their module is not installed; they differ from `tags_spec`. (2026-10-07)
-
 ## Docs and housekeeping
-- `docs/cli-json.md`: say that runs stored before 2026-10-08 have no `selection.additive`, and that a result with `worker == run.workers` comes from the at_install part. (2026-10-08, 2026-10-15)
-- `test_overrides_of_other_modules_mixins_and_the_orm_touch` only uses `super()`-calling overrides, so the references net hides the `Members` path (add a super-less one). (2026-10-08)
 - Starlette deprecation warning from `fastapi.testclient` in the test suite (third-party; revisit when upgrading). (Task 10)
 
 ## From the runbot source (2026-10-13)
@@ -45,8 +34,6 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 
 ## Deferred from the 2026-10-22 reviews (minors)
 - Runs (left after sweep 4, 2026-10-23): `full` reuse still pays `ensure_head` when the head template was evicted; `--full` exports the unused base tree; the first full run indexes every module (27 s cold) and non-full modes parse client modules twice; single-worker runs always clone; carry-over hit rate on a busy branch (measure first); baseline carry-over cannot see modules an update newly brings in.
-- Minors sweep 2: comment/blank-only edits *inside a method* still classify the method (filter blank/comment lines out of the changed lines before `_overlaps`); `.splitlines()` vs git's `\n` line numbering (form feeds); `FIELD_CLASSES` matches any bare `Json(…)`/`Date(…)` call (accept only names imported from `odoo.fields`); `_is_required_field` ignores `Char(required=True)`; bump `INDEX_VERSION` when `class_members` changes; the guide does not say how to see a baseline in backoff.
-- Row 10: `additive` lists models whose views changed; `scripts/replay_prs.py` `rule_of` counts them as rule b; `explain` groups a class by its first reason.
 
 ## Deferred from the 2026-10-23 reviews (sweeps 1–6)
 - Impact map: recall not measured on a full traced baseline; `watch` keeps waiting for a baseline held by

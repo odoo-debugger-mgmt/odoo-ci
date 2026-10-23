@@ -32,7 +32,7 @@ from .pgdb import PgAdmin
 from .project import Project, resolve_project
 from .scope import (client_modules, compute_scope, dependents, modules_to_install, scope_added,
                     submodule_only_deps)
-from .selector import select_tests
+from .selector import drop_specs, select_tests
 from .sharding import plan_shards
 from .sources import Snapshot, SourceManager
 from .store import RESULTS_VERSION, Store
@@ -564,7 +564,12 @@ class Runner:
         self._check(cancel)
         skipped = set(may_install) - set(self.pg.installed_modules(prepared)) if may_install else set()
         if skipped:  # auto_install modules Odoo did not install (e.g. another country's l10n_*)
-            specs = specs_without_modules(specs, skipped)
+            kept = specs_without_modules(specs, skipped)
+            selection = self.store.get_run(run_id)["selection"]
+            if selection:
+                self.store.update_run(run_id, selection=drop_specs(
+                    selection, [s for s in specs if s not in kept], "Odoo did not install its module (auto_install)"))
+            specs = kept
             self.store.update_run(run_id, tags_spec=",".join(specs))
             if not specs:
                 self.store.add_warning(run_id, "Odoo did not install the selected modules (their "
@@ -725,14 +730,17 @@ class Runner:
         known = {model for entry in tests.values() for model in entry.models}
         members = model_members(tests, orm_members(snapshot.odoo_src))
         changes = analyse_changes(repo, base, changed_paths(repo, base, head=head), index, known,
-                                  members=members, tree=tree, head=head)
+                                  members=members, tree=tree, head=head,
+                                  view_models={xmlid: model for entry in tests.values() for xmlid, model in entry.views})
         baseline = self.store.find_baseline(self.store.get_run(run_id)["project_id"], snapshot.shas(), base)
         impact = None
         if baseline is not None and self.store.has_impact(baseline["id"]):  # a traced baseline (trace = true)
             impact = functools.partial(self.store.impact_tests, baseline["id"])
         selection = select_tests(changes, tests, scope, roots, index, project.version,
                                  base_scope=base_scope, impact=impact)
-        self.store.update_run(run_id, selection=selection.to_json())
+        kept = [s for s in selection.specs if s.lstrip("/").split(":")[0] in available]
+        self.store.update_run(run_id, selection=drop_specs(
+            selection.to_json(), [s for s in selection.specs if s not in kept], "its module is not installed"))
         for note in changes.notes:
             self.store.add_warning(run_id, note)
         if not selection.specs:
@@ -741,7 +749,7 @@ class Runner:
             self.store.add_warning(
                 run_id, f"the selection covers {selection.coverage:.0%} of the scope's test classes: "
                         "`odoo-ci run --full` takes about as long and matches runbot exactly")
-        return [s for s in selection.specs if s.lstrip("/").split(":")[0] in available]
+        return kept
 
     def _shards(self, run: dict, specs: list[str], index: dict[str, ModuleInfo],
                 test_index=None) -> list[list[str]]:

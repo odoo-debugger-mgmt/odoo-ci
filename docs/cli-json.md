@@ -50,8 +50,9 @@ meaning.
   `client module depending on a changed module`, `newly in scope: …`, `uses <model>, changed in …`,
   `uses <model>; high-impact change: …`, `opens a form or runs a browser on <model>, view changed in …`,
   `ran <Class.method>, changed in <path>` (traced baselines, `[general] trace = true`),
+  `delegates to <model> (_inherits), changed in …`,
   `checks every view|model|settings model; changed: …`, `renders every report; changed: …`,
-  `browser test; assets changed: …`.
+  `renders every report; <model> has a client report in <modules>`, `browser test; assets changed: …`.
 - `labels`: failing results (fail + error) by label; only the labels that have failures appear
   (`{}` when nothing failed). `new`: does not fail on the base branch —
   yours. `changed`: the same test also fails on the base branch, but with another error (another
@@ -69,6 +70,9 @@ meaning.
   no other module can reach (own fields and methods), which select no test of their own. Any
   model change also selects the standard tests that check every model ("checks every model"), and a
   `res.config.settings` change the one that executes every settings model ("checks every settings model").
+  `dropped`: specs selected but not run, with why (their module is not installed, or Odoo did not
+  auto-install it) (since 2026-10-23); `tags_spec` is what ran. Runs stored before 2026-10-08 have no
+  `additive`.
 - `committed` (also `args.committed`; absent from `args` of older runs): the run tested the `HEAD`
   commit's export (`odoo-ci run --committed`), as runbot does, not the working tree. `dirty` still
   says whether the checkout had uncommitted changes, which such a run did not test.
@@ -115,6 +119,9 @@ id prints `{"runs": [<run>, …]}` (newest first).
   psxrunbot's precommit build; `log_tail` has its output. pre-commit missing, or unable to run (its
   hook repos need the network), is a run warning instead. A commit and config are checked once; a
   reused run checks again, a `rerun-failed` only when its source failed it.
+- `worker`: the worker that ran it (0…`workers` − 1); `worker == run.workers` is the at_install part
+  (a fresh database, like runbot's at_install build); `null` for the install of the run's template or
+  modules.
 - `test_id` `install`: the module install/upgrade failed before tests. `log:<logger>`: an ERROR
   log line outside an assertion, or a traceback logged below WARNING (runbot fails on any
   `Traceback` line) (`klass`/`method`: the test running at the time, if any).

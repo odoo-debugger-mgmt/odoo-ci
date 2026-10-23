@@ -47,6 +47,14 @@ class Selection:
                 "additive": self.additive}
 
 
+def drop_specs(selection: dict, specs: list[str], why: str) -> dict:
+    """A stored selection (`Selection.to_json()`) noting that `specs` were chosen but not run, with
+    `why` (e.g. their module is not installed), under `dropped`; `specs` keeps what was chosen."""
+    if not specs:
+        return selection
+    return {**selection, "dropped": {**selection.get("dropped", {}), **{spec: why for spec in specs}}}
+
+
 def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[str],
                  roots: list[str], index: dict[str, ModuleInfo], version: str,
                  base_scope: list[str] | None = None, impact=None) -> Selection:
@@ -97,6 +105,30 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
                     if model in test.models:
                         add(f"/{module}:{test.klass}", f"uses {model}, changed in {why[0]}")
 
+    # (b) also: models that delegate to a changed model (`_inherits`) read its fields as their own
+    delegators: dict[str, set[str]] = {}
+    for entry in tests.values():
+        for decl in entry.decls:
+            for parent in decl.delegates:
+                delegators.setdefault(parent, set()).add(decl.model)
+    for model, why in sorted({**changes.touched, **changes.blast}.items()):
+        children, todo = set(), list(delegators.get(model, ()))
+        while todo:  # delegation chains; cycles end on `children`
+            child = todo.pop()
+            if child not in children and child != model:
+                children.add(child)
+                todo.extend(delegators.get(child, ()))
+        high_impact = model in changes.blast  # as rule (c): every class using the child, anywhere
+        for child in sorted(children):
+            for module in others:
+                if not high_impact and not (module in tests and child in tests[module].models):
+                    continue
+                for test in classes(module):
+                    if child in test.models:
+                        add(f"/{module}:{test.klass}",
+                            f"delegates to {model} (_inherits); high-impact change: {why[0]}" if high_impact
+                            else f"delegates to {model} (_inherits), changed in {why[0]}")
+
     # (b') models changed only in their views: the classes that open a form (themselves or through a
     # test helper of any module, e.g. account's init_invoice) or run a browser on them
     helpers = {name for entry in tests.values() for name in entry.form_helpers}
@@ -138,9 +170,15 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
         if why and spec.split(":")[0][1:] in in_scope:
             add(spec, f"{what}; changed: {why[0]}")
 
-    # (g) reports: the test that renders every report
-    if changes.reports and REPORTS_TEST.split(":")[0][1:] in in_scope:
-        add(REPORTS_TEST, f"renders every report; changed: {changes.reports[0]}")
+    # (g) reports: the test that renders every report, when a report changed or a model changed that a
+    # client module reports on (the report reads its fields)
+    if REPORTS_TEST.split(":")[0][1:] in in_scope:
+        if changes.reports:
+            add(REPORTS_TEST, f"renders every report; changed: {changes.reports[0]}")
+        for model in sorted(set(changes.touched) | set(changes.blast)):
+            reporting = [m for m in roots if m in in_scope and m in tests and model in tests[m].reports]
+            if reporting:
+                add(REPORTS_TEST, f"renders every report; {model} has a client report in {', '.join(reporting)}")
 
     # (e) assets: browser tests of web (JS suites), the client modules and patched modules
     if changes.assets:
@@ -154,5 +192,5 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
     total = sum(len(classes(m)) for m in in_scope)
     selected = sum(len(classes(s[1:])) if ":" not in s else 1 for s in specs)
     additive = {model: why for model, why in sorted(changes.additive.items())
-                if model not in changes.touched and model not in changes.blast}
+                if model not in changes.touched and model not in changes.blast and model not in changes.view_touched}
     return Selection(specs, {s: reasons[s] for s in specs}, selected, total, additive)

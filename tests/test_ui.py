@@ -660,3 +660,18 @@ def test_the_failure_list_marks_failures_red_since_the_odoo_update():
     lines = squash(render(ui.render_failures, [FAIL_ODOO, FAIL_BASE], run_id=42, show_baseline=True))
     assert any(line.startswith("✗ 349 ") and line.endswith("(red since the Odoo update)") for line in lines)
     assert not any(line.startswith("✗ 346 ") and "Odoo update" in line for line in lines)
+
+
+def test_explain_shows_a_class_in_every_group_it_has_a_reason_for_and_the_dropped_specs():
+    sel = {"specs": ["/sale:TestA", "/sale:TestM"], "selected_classes": 2, "total_classes": 100, "coverage": 0.02,
+           "additive": {}, "dropped": {"/l10n_x:TestX": "its module is not installed"},
+           "reasons": {"/sale:TestA": ["uses sale.order, changed in psae_x/models/sale.py: f",
+                                       "opens a form or runs a browser on res.partner, view changed in psae_x/v.xml: v"],
+                       "/sale:TestM": ["delegates to res.partner (_inherits), changed in psae_x/models/p.py: g"]}}
+    lines = squash(render(ui.render_explain, {"run_id": 9, "mode": "fast", "tags_spec": "…", "selection": sel},
+                          show_all=False))
+    assert "classes using a changed model 2" in lines
+    assert "res.partner 1 ← psae_x/models/p.py: g" in lines
+    assert "forms and tours on changed views 1" in lines
+    assert "dropped /l10n_x:TestX (its module is not installed)" in lines
+    assert ui.reason_rule("delegates to res.partner (_inherits), changed in x") == "model"

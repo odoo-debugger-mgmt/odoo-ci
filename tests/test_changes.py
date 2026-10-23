@@ -241,11 +241,13 @@ def test_overrides_of_other_modules_mixins_and_the_orm_touch(tmp_path):
          "    def action_confirm(self):\n        return super().action_confirm()\n\n"
          "    def message_post(self, **kwargs):\n        return super().message_post(**kwargs)\n\n"
          "    def copy(self, default=None):\n        return super().copy(default)\n\n"
+         "    def default_get(self, fields):\n        return {}\n\n"  # replaces the ORM's, no super()
          "    def action_x(self):")
     changes = classify(repo, base)
     assert changes.touched == {"sale.order": ["psae_x/models/sale.py: action_confirm() override in SaleOrder",
                                               "psae_x/models/sale.py: message_post() override in SaleOrder",
-                                              "psae_x/models/sale.py: copy() override in SaleOrder"]}
+                                              "psae_x/models/sale.py: copy() override in SaleOrder",
+                                              "psae_x/models/sale.py: default_get() override in SaleOrder"]}
     assert changes.additive == {}
 
 
@@ -441,7 +443,16 @@ def test_a_changed_class_header_still_touches(tmp_path):
     repo, base = repo_with_module(tmp_path)
     edit(repo, "psae_x/models/sale.py", "class SaleOrder(models.Model):", "class SaleOrder(models.AbstractModel):")
     changes = classify(repo, base)
-    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: class SaleOrder"]}
+    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: bases of SaleOrder changed"]}
+
+
+def test_a_base_class_change_with_a_body_change_is_touched(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "class SaleOrder(models.Model):", "class SaleOrder(models.AbstractModel):")
+    edit(repo, "psae_x/models/sale.py", "return True", "return False")
+    changes = classify(repo, base)
+    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: bases of SaleOrder changed"]}
+    assert changes.additive == {"sale.order": ["psae_x/models/sale.py: own method action_x() in SaleOrder"]}
 
 
 def test_a_field_declared_with_an_imported_class_is_classified_as_a_field(tmp_path):
@@ -460,3 +471,156 @@ def test_changed_functions_are_recorded_on_both_sides(tmp_path):
     edit(repo, "psae_x/models/sale.py", "    flag = fields.Boolean()", "    flag = fields.Boolean(default=True)")
     changes = classify(repo, base)
     assert changes.functions == {"sale.order": {("psae_x/models/sale.py", "SaleOrder.action_x")}}  # not the field
+
+
+def test_own_fields_with_orm_meaningful_names_touch(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    flag = fields.Boolean()\n",
+         "    flag = fields.Boolean()\n    active = fields.Boolean(default=True)\n    parent_id = fields.Many2one('res.partner')\n")
+    changes = classify(repo, base)
+    p = "psae_x/models/sale.py"
+    assert changes.touched == {"res.partner": [f"{p}: field active changes ORM behaviour in Partner",
+                                               f"{p}: field parent_id changes ORM behaviour in Partner"]}
+
+
+def test_a_selection_default_outside_its_keys_is_high_impact(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    flag = fields.Boolean()\n",
+         "    flag = fields.Boolean()\n"
+         "    kind_x = fields.Selection([('a', 'A'), ('b', 'B')], default='c')\n"
+         "    kind_y = fields.Selection(selection=[('a', 'A')], default='a')\n")
+    changes = classify(repo, base)
+    assert changes.blast == {"res.partner": ["psae_x/models/sale.py: invalid default 'c' of kind_x in Partner"]}
+    assert changes.additive == {"res.partner": ["psae_x/models/sale.py: own field kind_y in Partner"]}
+
+
+STORED_ELSEWHERE = model_members({
+    "sale": ModuleIndex("sale", ("sale.order",), (), decls=(
+        ModelDecl("sale.order", ("amount_total",), ("_amount_all",), (), stored_computes=("_amount_all",)),)),
+}, frozenset())
+
+
+def test_a_method_computing_a_stored_field_declared_elsewhere_is_high_impact(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    def action_x(self):",
+         "    def _amount_all(self):\n        return super()._amount_all()\n\n    def action_x(self):")
+    changes = analyse_changes(repo, base, changed_paths(repo, base), scan_addons([repo]), KNOWN,
+                              members=STORED_ELSEWHERE)
+    assert changes.blast == {"sale.order": [
+        "psae_x/models/sale.py: _amount_all() computes a stored field declared elsewhere, in SaleOrder"]}
+
+
+def test_a_required_field_declared_with_an_imported_class_is_high_impact_without_an_index(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "from odoo import api, fields, models\n",
+         "from odoo import api, fields, models\nfrom odoo.fields import Char\n")
+    base = commit_all(repo, "import Char")
+    edit(repo, "psae_x/models/sale.py", "    note_x = fields.Char()\n", "    note_x = fields.Char()\n    ref_y = Char(required=True)\n")
+    changes = analyse(repo, base)
+    assert changes.blast == {"sale.order": ["psae_x/models/sale.py: required field ref_y in SaleOrder"]}
+
+
+INHERITED_VIEW = '''<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_order_form_y" model="ir.ui.view">
+        <field name="inherit_id" ref="sale.view_order_form"/>
+        <field name="arch" type="xml"><field name="note" position="after"/></field>
+    </record>
+    <record id="view_unknown_y" model="ir.ui.view">
+        <field name="inherit_id" ref="other.view_nobody_knows"/>
+        <field name="arch" type="xml"><field name="x" position="after"/></field>
+    </record>
+</odoo>
+'''
+
+
+def test_an_inherited_view_without_model_touches_its_parents_model(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    (repo / "psae_x/views/inherit.xml").write_text(INHERITED_VIEW)
+    changes = analyse_changes(repo, base, changed_paths(repo, base), scan_addons([repo]), KNOWN,
+                              view_models={"sale.view_order_form": "sale.order"})
+    assert changes.view_touched == {"sale.order": ["psae_x/views/inherit.xml: view view_order_form_y"]}
+    assert changes.views == ["psae_x/views/inherit.xml: view_order_form_y",
+                             "psae_x/views/inherit.xml: view_unknown_y"]
+
+
+def test_a_comment_only_edit_inside_a_method_is_additive(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "        return True", "        # always confirm\n        return True")
+    changes = classify(repo, base)
+    assert changes.touched == {} and changes.blast == {}
+    assert changes.additive == {"sale.order": ["psae_x/models/sale.py: comments or blank lines in SaleOrder"]}
+
+
+def test_a_file_starting_with_blank_lines_keeps_old_line_numbers(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    head = '\n\n\nfrom odoo import models\n\n\nclass SaleOrder(models.Model):\n    _inherit = "sale.order"\n'
+    (repo / "psae_x/models/sale.py").write_text(
+        head + '\n    def action_x(self):\n        return 1\n\n    def action_confirm(self):\n        return super().action_confirm()\n')
+    base = commit_all(repo, "blank lines first")
+    (repo / "psae_x/models/sale.py").write_text(head + '\n    def action_x(self):\n        return 1\n')
+    changes = classify(repo, base)
+    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: action_confirm() override in SaleOrder"]}
+    assert changes.additive == {}
+
+
+def test_a_form_feed_does_not_shift_line_numbers(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    text = SALE.replace("from odoo import api, fields, models\n", "from odoo import api, fields, models  # \x0c page\n")
+    (repo / "psae_x/models/sale.py").write_text(text)
+    base = commit_all(repo, "a form feed")
+    edit(repo, "psae_x/models/sale.py", "    note_x = fields.Char()\n", "    note_x = fields.Char()\n    # later\n")
+    changes = classify(repo, base)
+    assert changes.touched == {} and changes.additive == {
+        "sale.order": ["psae_x/models/sale.py: comments or blank lines in SaleOrder"]}
+
+
+def test_a_line_starting_with_a_hash_inside_a_string_is_code(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    def action_x(self):\n        return True",
+         '    def action_x(self):\n        return """\n#header { color: red; }\n"""')
+    base = commit_all(repo, "a css string")
+    edit(repo, "psae_x/models/sale.py", "#header { color: red; }", "#header { color: blue; }")
+    changes = classify(repo, base)
+    assert changes.additive == {"sale.order": ["psae_x/models/sale.py: own method action_x() in SaleOrder"]}
+
+
+def test_a_star_import_from_odoo_fields_still_declares_fields(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "from odoo import api, fields, models\n",
+         "from odoo import api, fields, models\nfrom odoo.fields import *\n")
+    base = commit_all(repo, "star import")
+    edit(repo, "psae_x/models/sale.py", "    note_x = fields.Char()\n", "    note_x = fields.Char()\n    ref_y = Char(required=True)\n")
+    changes = classify(repo, base)
+    assert changes.blast == {"sale.order": ["psae_x/models/sale.py: required field ref_y in SaleOrder"]}
+
+
+def test_a_method_computing_a_stored_field_of_another_class_of_its_module_is_high_impact(tmp_path):
+    members = model_members({
+        "psae_x": ModuleIndex("psae_x", ("sale.order",), (), decls=(
+            ModelDecl("sale.order", ("total_x",), (), (), stored_computes=("_x_total",)),)),
+    }, frozenset())
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    def action_x(self):",
+         "    def _x_total(self):\n        self.total_x = 1\n\n    def action_x(self):")
+    changes = analyse_changes(repo, base, changed_paths(repo, base), scan_addons([repo]), KNOWN, members=members)
+    assert changes.blast == {"sale.order": [
+        "psae_x/models/sale.py: _x_total() computes a stored field declared elsewhere, in SaleOrder"]}
+
+
+def test_functions_of_nested_classes_and_rebased_classes_are_recorded_as_the_tracer_names_them(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    (repo / "psae_x/models/sale.py").write_text(
+        'from odoo import models\n\n\nclass Holder:\n    class SaleOrder(models.Model):\n        _inherit = "sale.order"\n\n'
+        '        def action_x(self):\n            return 1\n\n        def action_y(self):\n            return 2\n')
+    base = commit_all(repo, "a nested model class")
+    edit(repo, "psae_x/models/sale.py", "            return 1", "            return 3")
+    changes = classify(repo, base)
+    assert changes.functions == {"sale.order": {("psae_x/models/sale.py", "Holder.SaleOrder.action_x")}}
+
+    commit_all(repo, "x")
+    base = git(repo, "rev-parse", "HEAD")
+    edit(repo, "psae_x/models/sale.py", "class SaleOrder(models.Model):", "class SaleOrder(models.AbstractModel):")
+    changes = classify(repo, base)
+    assert changes.functions == {"sale.order": {("psae_x/models/sale.py", "Holder.SaleOrder.action_x"),
+                                                ("psae_x/models/sale.py", "Holder.SaleOrder.action_y")}}

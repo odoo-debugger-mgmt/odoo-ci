@@ -5,12 +5,13 @@ import ast
 import csv
 import io
 import re
+import tokenize
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from .gitutil import git
-from .index import Members, field_call, inherit_names, model_names
+from .gitutil import git, show_file
+from .index import FIELD_CLASSES, Members, field_call, imported_field_classes, inherit_names, model_names
 from .manifest import ModuleInfo
 from .testspec import changed_modules, module_for_path
 
@@ -23,6 +24,8 @@ NOT_MODEL_CODE = {"tests", "migrations", "upgrades"}
 PARSE_ERRORS = (SyntaxError, ValueError, ET.ParseError, csv.Error, UnicodeDecodeError)
 ORM_HOOK_DECORATORS = {"constrains", "onchange", "ondelete", "autovacuum"}  # called by the ORM itself
 QUIET_ATTRS = {"_name", "_description"}  # declaring a model changes nothing for other modules
+# fields the ORM gives a meaning to: adding one changes what every search, check or form of the model does
+ORM_MEANINGFUL_FIELDS = {"active", "company_id", "name", "currency_id", "parent_id"}
 
 
 @dataclass
@@ -57,9 +60,11 @@ class ModelContext:
 
 def analyse_changes(repo: Path, base_sha: str, paths: list[str], index: dict[str, ModuleInfo],
                     known_models: set[str], members: Members | None = None, *,
-                    tree: Path | None = None, head: str | None = None) -> ChangeSet:
+                    tree: Path | None = None, head: str | None = None,
+                    view_models: dict[str, str] | None = None) -> ChangeSet:
     """`tree`: where the new files and the indexed client modules are (default: the checkout
-    `repo`); `head`: the commit they come from (default: the working tree)."""
+    `repo`); `head`: the commit they come from (default: the working tree); `view_models`: model of
+    each indexed view by full xml id, for inherited views that do not name their model."""
     tree = repo if tree is None else tree
     changes = ChangeSet()
     ctx = ModelContext(members, _client_references(tree, index)) if members is not None else None
@@ -75,7 +80,7 @@ def analyse_changes(repo: Path, base_sha: str, paths: list[str], index: dict[str
         modules.add(module)
         inner = (tree / path).relative_to(index[module].path).parts
         name = inner[-1] if inner else ""
-        old = git(repo, "show", f"{base_sha}:{path}", check=False) or None
+        old = show_file(repo, base_sha, path) or None  # unstripped: leading blank lines keep line numbers
         new = (tree / path).read_text(errors="replace") if (tree / path).is_file() else None
         try:
             if inner and inner[0] == "static":
@@ -92,7 +97,7 @@ def analyse_changes(repo: Path, base_sha: str, paths: list[str], index: dict[str
             elif name == "ir.model.access.csv":
                 _access(changes, path, old, new, by_flat)
             elif name.endswith(".xml"):
-                _xml(changes, path, old, new, by_flat)
+                _xml(changes, path, old, new, by_flat, module, view_models or {})
         except PARSE_ERRORS as e:
             changes.notes.append(f"could not analyse {path}: {e}; only its module's tests are selected")
     changes.modules = sorted(modules)
@@ -112,9 +117,9 @@ def _overlaps(node: ast.AST, lines: set[int]) -> bool:
 def _changed_lines(repo: Path, base_sha: str, path: str, old: str | None,
                    new: str | None, head: str | None = None) -> tuple[set[int], set[int]]:
     if old is None:
-        return set(), set(range(1, len((new or "").splitlines()) + 1))
+        return set(), set(range(1, len(_lines(new or "")) + 1))
     if new is None:
-        return set(range(1, len(old.splitlines()) + 1)), set()
+        return set(range(1, len(_lines(old)) + 1)), set()
     old_lines: set[int] = set()
     new_lines: set[int] = set()
     revs = (base_sha, head) if head else (base_sha,)
@@ -125,14 +130,38 @@ def _changed_lines(repo: Path, base_sha: str, path: str, old: str | None,
     return old_lines, new_lines
 
 
-def _is_required_field(value: ast.expr) -> bool:
-    return (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
-            and isinstance(value.func.value, ast.Name) and value.func.value.id == "fields"
-            and any(k.arg == "required" and isinstance(k.value, ast.Constant) and k.value.value is True
-                    for k in value.keywords))
+def _lines(text: str) -> list[str]:
+    """Lines as git and the parser number them: `str.splitlines` also splits on form feeds."""
+    lines = text.split("\n")
+    return lines[:-1] if lines and lines[-1] == "" else lines
 
 
-def _blast_reasons(node: ast.ClassDef, lines: set[int]) -> list[str]:
+def _code_lines(text: str) -> set[int] | None:
+    """Lines holding code: every line a token other than a comment or a line break covers (a string
+    spanning lines covers each). None when the text does not tokenize: then every line counts."""
+    lines: set[int] = set()
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type not in (tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT,
+                                tokenize.DEDENT, tokenize.ENDMARKER):
+                lines.update(range(tok.start[0], tok.end[0] + 1))
+    except (tokenize.TokenError, SyntaxError):
+        return None
+    return lines
+
+
+def _is_code(code: set[int] | None, line: int) -> bool:
+    """Whether a changed line holds code (not blank, not only a comment)."""
+    return code is None or line in code
+
+
+def _is_required_field(value: ast.expr, names: frozenset[str] = FIELD_CLASSES) -> bool:
+    call = field_call(value, names)
+    return call is not None and any(k.arg == "required" and isinstance(k.value, ast.Constant)
+                                    and k.value.value is True for k in call.keywords)
+
+
+def _blast_reasons(node: ast.ClassDef, lines: set[int], names: frozenset[str] = FIELD_CLASSES) -> list[str]:
     reasons = []
     for stmt in node.body:
         if not _overlaps(stmt, lines):
@@ -140,7 +169,7 @@ def _blast_reasons(node: ast.ClassDef, lines: set[int]) -> list[str]:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
                 stmt.name in BLAST_METHODS or stmt.name.startswith("_compute")):
             reasons.append(f"{stmt.name}() override")
-        elif isinstance(stmt, ast.Assign) and _is_required_field(stmt.value):
+        elif isinstance(stmt, ast.Assign) and _is_required_field(stmt.value, names):
             reasons.append(f"required field {getattr(stmt.targets[0], 'id', '?')}")
     return reasons
 
@@ -188,8 +217,8 @@ def _target(stmt: ast.stmt) -> str | None:
     return None
 
 
-def _field_call(value) -> ast.Call | None:
-    return field_call(value)
+def _field_call(value, names: frozenset[str] = FIELD_CLASSES) -> ast.Call | None:
+    return field_call(value, names)
 
 
 def _kw(call: ast.Call, name: str) -> ast.expr | None:
@@ -211,12 +240,12 @@ def _decorators(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     return out
 
 
-def _computed_fields(node: ast.ClassDef) -> dict[str, list[tuple[str, bool | None]]]:
+def _computed_fields(node: ast.ClassDef, names: frozenset[str] = FIELD_CLASSES) -> dict[str, list[tuple[str, bool | None]]]:
     """compute method -> [(field, store)] for the fields this class declares; store is None when
     the declaration does not say (a redefined field keeps the store of its first definition)."""
     out: dict[str, list[tuple[str, bool | None]]] = {}
     for stmt in node.body:
-        name, call = _target(stmt), _field_call(getattr(stmt, "value", None))
+        name, call = _target(stmt), _field_call(getattr(stmt, "value", None), names)
         if name and call is not None:
             compute = _kw(call, "compute")
             if isinstance(compute, ast.Constant) and isinstance(compute.value, str):
@@ -227,14 +256,39 @@ def _computed_fields(node: ast.ClassDef) -> dict[str, list[tuple[str, bool | Non
     return out
 
 
+def _invalid_selection_default(call: ast.Call) -> object | None:
+    """The constant default of a `Selection([...], default=...)` that is not one of its keys (every
+    create without a value then fails), else None."""
+    if _base(call.func) != "Selection":
+        return None
+    selection = call.args[0] if call.args else _kw(call, "selection")
+    default = _kw(call, "default")
+    if not isinstance(default, ast.Constant) or default.value in (None, False):
+        return None
+    try:
+        keys = {key for key, _label in ast.literal_eval(selection)}
+    except (ValueError, TypeError, SyntaxError):
+        return None  # a method name or a computed list: not checked
+    return default.value if default.value not in keys else None
+
+
+def _base(func: ast.expr) -> str:
+    return func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+
+
 def _classify_field(name: str, call: ast.Call, cls: str, module: str, model: str,
                     ctx: ModelContext, existed: bool) -> tuple[str, str]:
     if _is_true(_kw(call, "required")):
         return "blast", f"required field {name} in {cls}"
     if _is_true(_kw(call, "store")) and (_kw(call, "compute") is not None or _kw(call, "related") is not None):
         return "blast", f"stored computed field {name} in {cls}"
+    invalid = _invalid_selection_default(call)
+    if invalid is not None:
+        return "blast", f"invalid default {invalid!r} of {name} in {cls}"
     if ctx.members.defined_elsewhere(model, name, module):
         return "touched", f"field {name} redefined in {cls}"
+    if name in ORM_MEANINGFUL_FIELDS:
+        return "touched", f"field {name} changes ORM behaviour in {cls}"
     if existed and name in ctx.references:  # changed or removed under code that reads it
         return "touched", f"field {name} used by other client code, in {cls}"
     default = _kw(call, "default")
@@ -255,6 +309,8 @@ def _classify_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, cls: str, modul
     redefined = [f for f, store in computed if store is None and ctx.members.defined_elsewhere(model, f, module)]
     if redefined:  # possibly stored by its first definition
         return "blast", f"{name}() computes redefined field {', '.join(redefined)} in {cls}"
+    if not computed and ctx.members.stored_compute(model, name, module):
+        return "blast", f"{name}() computes a stored field declared elsewhere, in {cls}"
     if name.startswith("_compute") and not computed:
         return "blast", f"{name}() override in {cls}"  # computes a field declared elsewhere
     if computed:
@@ -270,19 +326,22 @@ def _classify_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, cls: str, modul
 
 
 def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
-              ctx: ModelContext, existed: bool, source: list[str] | None = None) -> list[tuple[str, str]]:
+              ctx: ModelContext, existed: bool, source: list[str] | None = None,
+              names: frozenset[str] = FIELD_CLASSES) -> list[tuple[str, str]]:
     """(kind, reason) for each changed statement of a model class; kind is touched, blast or additive.
     `existed`: the class is the one before the change (its changed statements were changed or removed)."""
     out: list[tuple[str, str]] = []
-    computes = _computed_fields(node)
+    computes = _computed_fields(node, names)
+    code_lines = _code_lines("\n".join(source)) if source is not None else None
+    code = {line for line in lines if _is_code(code_lines, line)}  # a comment edited inside a method changes nothing
     for stmt in node.body:
-        if not _overlaps(stmt, lines):
+        if not _overlaps(stmt, code):
             continue
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             out.append(_classify_method(stmt, node.name, module, model, ctx, computes))
             continue
         name = _target(stmt)
-        call = _field_call(getattr(stmt, "value", None))
+        call = _field_call(getattr(stmt, "value", None), names)
         if name and call is not None:
             out.append(_classify_field(name, call, node.name, module, model, ctx, existed))
         elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
@@ -298,8 +357,7 @@ def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
     if not out and source is not None:  # changed lines between statements: blank or comment lines?
         start, end = _span(node)
         between = [line for line in lines if start < line <= end and 0 < line <= len(source)]
-        if between and all(not source[line - 1].strip() or source[line - 1].strip().startswith("#")
-                           for line in between):
+        if between and not any(_is_code(code_lines, line) for line in between):
             return [("additive", f"comments or blank lines in {node.name}")]
     return out or [("touched", f"class {node.name}")]
 
@@ -319,31 +377,59 @@ def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str |
             if lines:
                 changes.notes.append(f"cannot parse {path} ({side} the change): {e.msg} (line {e.lineno}); "
                                      "only its module's tests are selected")
+    rebased: set[str] = set()
     if ctx is not None and trees["before"] is not None and trees["after"] is not None:
         _retargeted(trees["before"], trees["after"], old_lines, new_lines)
+        rebased = _rebased(trees["before"], trees["after"])
     for tree, lines, side in ((trees["before"], old_lines, "before"), (trees["after"], new_lines, "after")):
         if tree is None or not lines:
             continue
+        names = imported_field_classes(tree)
+        qualnames = _class_qualnames(tree)
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef) or not _overlaps(node, lines):
                 continue
             for model in model_names(node):
                 if ctx is None:  # no index context: every changed class touches its models (Phase 3)
                     changes.add("touched", model, f"{path}: class {node.name}")
-                    for reason in _blast_reasons(node, lines):
+                    for reason in _blast_reasons(node, lines, names):
                         changes.add("blast", model, f"{path}: {reason} in {node.name}")
                     continue
-                source = (old if side == "before" else new or "").splitlines()
-                for kind, reason in _classify(node, lines, module or "", model, ctx, side == "before", source):
+                source = _lines(old if side == "before" else new or "")
+                classified = _classify(node, lines, module or "", model, ctx, side == "before", source, names)
+                if node.name in rebased:  # its bases changed: the class header says more than "class X"
+                    changes.add("touched", model, f"{path}: bases of {node.name} changed")
+                    classified = [c for c in classified if c != ("touched", f"class {node.name}")]
+                for kind, reason in classified:
                     changes.add(kind, model, f"{path}: {reason}")
-                _record_functions(changes, node, lines, model, traced_path or path)
+                _record_functions(changes, node, lines, model, traced_path or path, qualnames[node],
+                                  every=node.name in rebased)
 
 
-def _record_functions(changes: ChangeSet, node: ast.ClassDef, lines: set[int], model: str, path: str) -> None:
-    """The class's changed methods, as the tracer names them (`Class.method`)."""
+def _class_qualnames(tree: ast.Module) -> dict[ast.ClassDef, str]:
+    """Each class's `__qualname__` (`Outer.Inner`, `f.<locals>.C`): how the tracer names its methods."""
+    names: dict[ast.ClassDef, str] = {}
+
+    def visit(node: ast.AST, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                names[child] = f"{prefix}{child.name}"
+                visit(child, f"{names[child]}.")
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit(child, f"{prefix}{child.name}.<locals>.")
+            else:
+                visit(child, prefix)
+    visit(tree, "")
+    return names
+
+
+def _record_functions(changes: ChangeSet, node: ast.ClassDef, lines: set[int], model: str, path: str,
+                      qualname: str | None = None, every: bool = False) -> None:
+    """The class's changed methods (all of them when the class itself changed: `every`), as the
+    tracer names them (`Class.method`, `Outer.Class.method`)."""
     for stmt in node.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and _overlaps(stmt, lines):
-            changes.functions.setdefault(model, set()).add((path, f"{node.name}.{stmt.name}"))
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and (every or _overlaps(stmt, lines)):
+            changes.functions.setdefault(model, set()).add((path, f"{qualname or node.name}.{stmt.name}"))
 
 
 def _retargeted(old_tree: ast.Module, new_tree: ast.Module, old_lines: set[int], new_lines: set[int]) -> None:
@@ -357,6 +443,15 @@ def _retargeted(old_tree: ast.Module, new_tree: ast.Module, old_lines: set[int],
             for node, lines in ((old_cls, old_lines), (new_cls, new_lines)):
                 start, end = _span(node)
                 lines.update(range(start, end + 1))
+
+
+def _rebased(old_tree: ast.Module, new_tree: ast.Module) -> set[str]:
+    """Classes present on both sides whose base classes changed (`models.Model` → `models.AbstractModel`,
+    an added mixin class): whatever else changed in them, the class itself changed."""
+    before = {n.name: n for n in ast.walk(old_tree) if isinstance(n, ast.ClassDef)}
+    after = {n.name: n for n in ast.walk(new_tree) if isinstance(n, ast.ClassDef)}
+    return {name for name in before.keys() & after.keys()
+            if [ast.dump(b) for b in before[name].bases] != [ast.dump(b) for b in after[name].bases]}
 
 
 def _depends(text: str | None) -> set[str]:
@@ -423,7 +518,7 @@ REPORT_PARENT = re.compile(r"(?:^|\.)(?:report_\w*|\w+_document|(?:external|inte
 
 
 def _xml(changes: ChangeSet, path: str, old: str | None, new: str | None,
-         by_flat: dict[str, list[str]]) -> None:
+         by_flat: dict[str, list[str]], module: str = "", view_models: dict[str, str] | None = None) -> None:
     before, after = _records(old), _records(new)
     for rid in sorted(set(before) | set(after)):
         if rid in before and rid in after and before[rid]["raw"] == after[rid]["raw"]:
@@ -431,8 +526,11 @@ def _xml(changes: ChangeSet, path: str, old: str | None, new: str | None,
         record = after.get(rid) or before[rid]
         if record["kind"] == "ir.ui.view":
             changes.views.append(f"{path}: {rid}")
-            if record["fields"].get("model"):
-                changes.add("view_touched", record["fields"]["model"], f"{path}: view {rid}")
+            parent = record["fields"].get("inherit_id", "")
+            parent = parent if "." in parent or not parent else f"{module}.{parent}"
+            model = record["fields"].get("model") or (view_models or {}).get(parent)
+            if model:
+                changes.add("view_touched", model, f"{path}: view {rid}")
             if (any(layout in record["raw"] for layout in REPORT_LAYOUTS)
                     or REPORT_PARENT.search(record["fields"].get("inherit_id", ""))):
                 changes.reports.append(f"{path}: {rid}")

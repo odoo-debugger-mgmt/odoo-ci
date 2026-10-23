@@ -201,3 +201,51 @@ def test_without_impact_data_selection_is_unchanged():
     assert select_tests(SALE_CHANGE, TESTS, SCOPE, ROOTS, INDEX, "18.0").specs == \
         select_tests(ChangeSet(modules=SALE_CHANGE.modules, touched=SALE_CHANGE.touched), TESTS, SCOPE, ROOTS,
                      INDEX, "18.0").specs
+
+
+def test_a_touched_model_with_a_client_report_selects_test_reports():
+    tests = {**TESTS, "psae_a": ModuleIndex("psae_a", ("sale.order",), (tc("psae_a", "TestA", ("sale.order",)),),
+                                            reports=("sale.order",))}
+    sel = select_tests(ChangeSet(modules=["psae_c"], touched={"sale.order": ["psae_c/models/x.py: field x"]}),
+                       tests, SCOPE, ROOTS, INDEX, "18.0")
+    assert sel.reasons["/base:TestReports"] == [
+        "renders every report; sale.order has a client report in psae_a"]
+    plain = select_tests(ChangeSet(modules=["psae_c"], touched={"stock.picking": ["psae_c/models/x.py: f"]}),
+                         tests, SCOPE, ROOTS, INDEX, "18.0")
+    assert "/base:TestReports" not in plain.specs
+
+
+def test_a_touched_model_selects_the_tests_of_models_delegating_to_it():
+    from odoo_ci.index import ModelDecl
+
+    tests = {**TESTS, "psae_c": ModuleIndex("psae_c", ("acme.member",), (tc("psae_c", "TestMember", ("acme.member",)),),
+                                            decls=(ModelDecl("acme.member", (), (), (), delegates=("res.partner",)),))}
+    sel = select_tests(ChangeSet(modules=["psae_a"], touched={"res.partner": ["psae_a/models/p.py: field x"]}),
+                       tests, SCOPE, ROOTS, INDEX, "18.0")
+    assert "delegates to res.partner (_inherits), changed in psae_a/models/p.py: field x" in \
+        sel.reasons["/psae_c:TestMember"]
+
+
+def test_models_changed_only_in_their_views_are_not_listed_as_additive():
+    sel = select(ChangeSet(modules=["psae_a"], additive={"sale.order": ["psae_a/models/s.py: own field x"]},
+                           view_touched={"sale.order": ["psae_a/views/v.xml: view v"]}))
+    assert sel.additive == {}
+
+
+def test_a_high_impact_change_reaches_every_class_using_a_model_that_delegates_to_it():
+    from odoo_ci.index import ModelDecl
+
+    tests = {**TESTS, "psae_c": ModuleIndex("psae_c", ("acme.member",), (),
+                                            decls=(ModelDecl("acme.member", (), (), (), delegates=("res.partner",)),)),
+             "stock": ModuleIndex("stock", ("stock.picking",), (tc("stock", "TestMembers", ("acme.member",)),))}
+    sel = select_tests(ChangeSet(modules=["psae_a"], blast={"res.partner": ["psae_a/models/p.py: required field x"]}),
+                       tests, SCOPE, ROOTS, INDEX, "18.0")
+    assert sel.reasons["/stock:TestMembers"] == [
+        "delegates to res.partner (_inherits); high-impact change: psae_a/models/p.py: required field x"]
+
+
+def test_dropped_specs_keep_the_selection_as_chosen():
+    from odoo_ci.selector import drop_specs
+
+    sel = {"specs": ["/a", "/b:TestB"], "reasons": {"/a": ["x"], "/b:TestB": ["y"]}, "additive": {}}
+    assert drop_specs(sel, ["/b:TestB"], "not installed") == {**sel, "dropped": {"/b:TestB": "not installed"}}
