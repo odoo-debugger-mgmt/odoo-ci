@@ -232,11 +232,20 @@ def test_models_changed_only_in_their_views_are_not_listed_as_additive():
     assert sel.additive == {}
 
 
-def test_dropped_specs_leave_the_selection_with_why():
+def test_a_high_impact_change_reaches_every_class_using_a_model_that_delegates_to_it():
+    from odoo_ci.index import ModelDecl
+
+    tests = {**TESTS, "psae_c": ModuleIndex("psae_c", ("acme.member",), (),
+                                            decls=(ModelDecl("acme.member", (), (), (), delegates=("res.partner",)),)),
+             "stock": ModuleIndex("stock", ("stock.picking",), (tc("stock", "TestMembers", ("acme.member",)),))}
+    sel = select_tests(ChangeSet(modules=["psae_a"], blast={"res.partner": ["psae_a/models/p.py: required field x"]}),
+                       tests, SCOPE, ROOTS, INDEX, "18.0")
+    assert sel.reasons["/stock:TestMembers"] == [
+        "delegates to res.partner (_inherits); high-impact change: psae_a/models/p.py: required field x"]
+
+
+def test_dropped_specs_keep_the_selection_as_chosen():
     from odoo_ci.selector import drop_specs
 
     sel = {"specs": ["/a", "/b:TestB"], "reasons": {"/a": ["x"], "/b:TestB": ["y"]}, "additive": {}}
-    assert drop_specs(sel, ["/b:TestB"], "not installed") == {
-        "specs": ["/a"], "reasons": {"/a": ["x"], "/b:TestB": ["y"]}, "additive": {},
-        "dropped": {"/b:TestB": "not installed"}}
-    assert drop_specs(sel, [], "x") is sel
+    assert drop_specs(sel, ["/b:TestB"], "not installed") == {**sel, "dropped": {"/b:TestB": "not installed"}}

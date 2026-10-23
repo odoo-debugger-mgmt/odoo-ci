@@ -138,7 +138,7 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
 To label failures, odoo-ci runs the full test suite of your base branch (e.g. `origin/staging`) in
 the background whenever the Odoo sources or the base commit change; your own runs always go first
 (a running baseline is cancelled and queued again; it restarts from the beginning). A baseline that
-ended in error, or that you cancelled, is not queued again for 6 hours (`odoo-ci runs` lists it, mode
+ended in error, or that you cancelled, is not queued again for 6 hours (`odoo-ci status` lists it, mode
 `baseline`, with its error): `odoo-ci baseline run` starts one now.
 Until it exists, a quick check reruns just your failures on the base branch.
 When the daily fetch moves the Odoo sources, the template and the baseline carry over when the

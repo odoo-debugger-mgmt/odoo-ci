@@ -111,6 +111,8 @@ def imported_field_classes(tree: ast.Module) -> frozenset[str]:
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[-1].startswith("fields"):
+            if any(alias.name == "*" for alias in node.names):
+                names.update(FIELD_CLASSES)
             names.update(alias.asname or alias.name for alias in node.names if alias.name in FIELD_CLASSES)
     return frozenset(names)
 
@@ -212,10 +214,11 @@ class Members:
     computes: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)  # model -> module -> stored computes
 
     def stored_compute(self, model: str, name: str, module: str) -> bool:
-        """Whether another module declares a stored field of `model` (or of a model it inherits)
-        computed by `name`: overriding it recomputes stored values (any method name)."""
+        """Whether a stored field of `model` (or of a model it inherits) is computed by `name`, declared
+        in another module or another class of this one: overriding it recomputes stored values (any
+        method name). A class's own fields are decided before (changes._computed_fields)."""
         return any(name in names for current in self._lineage(model)
-                   for mod, names in self.computes.get(current, {}).items() if mod != module)
+                   for names in self.computes.get(current, {}).values())
 
     def _lineage(self, model: str) -> list[str]:
         seen: list[str] = []

@@ -48,12 +48,11 @@ class Selection:
 
 
 def drop_specs(selection: dict, specs: list[str], why: str) -> dict:
-    """A stored selection (`Selection.to_json()`) without `specs`, which move to `dropped` with
-    `why` (e.g. their module is not installed): `explain` then matches what the run ran."""
+    """A stored selection (`Selection.to_json()`) noting that `specs` were chosen but not run, with
+    `why` (e.g. their module is not installed), under `dropped`; `specs` keeps what was chosen."""
     if not specs:
         return selection
-    return {**selection, "specs": [s for s in selection["specs"] if s not in specs],
-            "dropped": {**selection.get("dropped", {}), **{spec: why for spec in specs}}}
+    return {**selection, "dropped": {**selection.get("dropped", {}), **{spec: why for spec in specs}}}
 
 
 def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[str],
@@ -119,12 +118,16 @@ def select_tests(changes: ChangeSet, tests: dict[str, ModuleIndex], scope: list[
             if child not in children and child != model:
                 children.add(child)
                 todo.extend(delegators.get(child, ()))
+        high_impact = model in changes.blast  # as rule (c): every class using the child, anywhere
         for child in sorted(children):
             for module in others:
-                if module in tests and child in tests[module].models:
-                    for test in classes(module):
-                        if child in test.models:
-                            add(f"/{module}:{test.klass}", f"delegates to {model} (_inherits), changed in {why[0]}")
+                if not high_impact and not (module in tests and child in tests[module].models):
+                    continue
+                for test in classes(module):
+                    if child in test.models:
+                        add(f"/{module}:{test.klass}",
+                            f"delegates to {model} (_inherits); high-impact change: {why[0]}" if high_impact
+                            else f"delegates to {model} (_inherits), changed in {why[0]}")
 
     # (b') models changed only in their views: the classes that open a form (themselves or through a
     # test helper of any module, e.g. account's init_invoice) or run a browser on them

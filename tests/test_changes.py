@@ -573,3 +573,36 @@ def test_a_form_feed_does_not_shift_line_numbers(tmp_path):
     changes = classify(repo, base)
     assert changes.touched == {} and changes.additive == {
         "sale.order": ["psae_x/models/sale.py: comments or blank lines in SaleOrder"]}
+
+
+def test_a_line_starting_with_a_hash_inside_a_string_is_code(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    def action_x(self):\n        return True",
+         '    def action_x(self):\n        return """\n#header { color: red; }\n"""')
+    base = commit_all(repo, "a css string")
+    edit(repo, "psae_x/models/sale.py", "#header { color: red; }", "#header { color: blue; }")
+    changes = classify(repo, base)
+    assert changes.additive == {"sale.order": ["psae_x/models/sale.py: own method action_x() in SaleOrder"]}
+
+
+def test_a_star_import_from_odoo_fields_still_declares_fields(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "from odoo import api, fields, models\n",
+         "from odoo import api, fields, models\nfrom odoo.fields import *\n")
+    base = commit_all(repo, "star import")
+    edit(repo, "psae_x/models/sale.py", "    note_x = fields.Char()\n", "    note_x = fields.Char()\n    ref_y = Char(required=True)\n")
+    changes = classify(repo, base)
+    assert changes.blast == {"sale.order": ["psae_x/models/sale.py: required field ref_y in SaleOrder"]}
+
+
+def test_a_method_computing_a_stored_field_of_another_class_of_its_module_is_high_impact(tmp_path):
+    members = model_members({
+        "psae_x": ModuleIndex("psae_x", ("sale.order",), (), decls=(
+            ModelDecl("sale.order", ("total_x",), (), (), stored_computes=("_x_total",)),)),
+    }, frozenset())
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "    def action_x(self):",
+         "    def _x_total(self):\n        self.total_x = 1\n\n    def action_x(self):")
+    changes = analyse_changes(repo, base, changed_paths(repo, base), scan_addons([repo]), KNOWN, members=members)
+    assert changes.blast == {"sale.order": [
+        "psae_x/models/sale.py: _x_total() computes a stored field declared elsewhere, in SaleOrder"]}

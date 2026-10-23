@@ -71,7 +71,7 @@ meaning.
   model change also selects the standard tests that check every model ("checks every model"), and a
   `res.config.settings` change the one that executes every settings model ("checks every settings model").
   `dropped`: specs selected but not run, with why (their module is not installed, or Odoo did not
-  auto-install it); `specs` lists what ran (since 2026-10-23). Runs stored before 2026-10-08 have no
+  auto-install it) (since 2026-10-23); `tags_spec` is what ran. Runs stored before 2026-10-08 have no
   `additive`.
 - `committed` (also `args.committed`; absent from `args` of older runs): the run tested the `HEAD`
   commit's export (`odoo-ci run --committed`), as runbot does, not the working tree. `dirty` still

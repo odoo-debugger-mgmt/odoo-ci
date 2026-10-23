@@ -381,7 +381,8 @@ def test_members_follow_delegations_without_looping_and_know_stored_computes():
     assert members.defined_elsewhere("acme.member", "email", "acme")  # through _inherits
     assert not members.defined_elsewhere("acme.member", "nothing", "acme")
     assert members.stored_compute("acme.member", "_compute_level", "psae_x")
-    assert not members.stored_compute("acme.member", "_compute_level", "acme")  # its own
+    assert members.stored_compute("acme.member", "_compute_level", "acme")  # another class of the module may declare it
+    assert not members.stored_compute("acme.member", "_compute_rank", "acme")  # not stored
 
 
 def test_bare_field_classes_count_only_when_imported_from_odoo_fields(tmp_path):

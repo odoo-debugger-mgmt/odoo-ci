@@ -5,6 +5,7 @@ import ast
 import csv
 import io
 import re
+import tokenize
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -135,12 +136,23 @@ def _lines(text: str) -> list[str]:
     return lines[:-1] if lines and lines[-1] == "" else lines
 
 
-def _is_code(source: list[str] | None, line: int) -> bool:
+def _code_lines(text: str) -> set[int] | None:
+    """Lines holding code: every line a token other than a comment or a line break covers (a string
+    spanning lines covers each). None when the text does not tokenize: then every line counts."""
+    lines: set[int] = set()
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type not in (tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT,
+                                tokenize.DEDENT, tokenize.ENDMARKER):
+                lines.update(range(tok.start[0], tok.end[0] + 1))
+    except (tokenize.TokenError, SyntaxError):
+        return None
+    return lines
+
+
+def _is_code(code: set[int] | None, line: int) -> bool:
     """Whether a changed line holds code (not blank, not only a comment)."""
-    if source is None or not 0 < line <= len(source):
-        return True
-    text = source[line - 1].strip()
-    return bool(text) and not text.startswith("#")
+    return code is None or line in code
 
 
 def _is_required_field(value: ast.expr, names: frozenset[str] = FIELD_CLASSES) -> bool:
@@ -320,7 +332,8 @@ def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
     `existed`: the class is the one before the change (its changed statements were changed or removed)."""
     out: list[tuple[str, str]] = []
     computes = _computed_fields(node, names)
-    code = {line for line in lines if _is_code(source, line)}  # a comment edited inside a method changes nothing
+    code_lines = _code_lines("\n".join(source)) if source is not None else None
+    code = {line for line in lines if _is_code(code_lines, line)}  # a comment edited inside a method changes nothing
     for stmt in node.body:
         if not _overlaps(stmt, code):
             continue
@@ -344,7 +357,7 @@ def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
     if not out and source is not None:  # changed lines between statements: blank or comment lines?
         start, end = _span(node)
         between = [line for line in lines if start < line <= end and 0 < line <= len(source)]
-        if between and not any(_is_code(source, line) for line in between):
+        if between and not any(_is_code(code_lines, line) for line in between):
             return [("additive", f"comments or blank lines in {node.name}")]
     return out or [("touched", f"class {node.name}")]
 

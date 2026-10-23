@@ -41,6 +41,7 @@ def other_version(branch: str, version: str) -> str | None:
     return m[1] if m and m[1] != version else None
 
 
+RULES = ("a", "b", "b'", "c", "d", "e", "f", "g", "t")  # the TSV's per-rule columns: they sum to new_sel
 RULE_LETTERS = {"changed": "a", "dependent": "a", "newly": "a", "model": "b", "view": "b'", "impact": "c",
                 "browser": "e", "traced": "t", "other": "b"}
 
@@ -88,7 +89,7 @@ def main() -> int:
            if p["headRefName"] not in BASE_BRANCHES and p["mergeCommit"]
            and other_version(p["headRefName"], args.version) is None]
     cols = ["pr", "title", "files", "total", "phase3_sel", "phase3_cov", "new_sel", "new_cov",
-            "a", "b", "c", "d", "e", "f", "additive_models", "error"]
+            *RULES, "additive_models", "error"]
     with args.out.open("w") as out:
         out.write("\t".join(cols) + "\n")
         for pr in sorted(prs, key=lambda p: p["number"]):
@@ -120,13 +121,14 @@ def main() -> int:
             before = select_tests(analyse_changes(args.repo, base, paths, index, known),
                                   tests, scope, roots, index, args.version, base_scope=base_scope)
             changes = analyse_changes(args.repo, base, paths, index, known,
-                                      members=model_members(tests, orm))
+                                      members=model_members(tests, orm),
+                                      view_models={xmlid: model for e in tests.values() for xmlid, model in e.views})
             after = select_tests(changes, tests, scope, roots, index, args.version, base_scope=base_scope)
             rules = per_rule(after, tests)
             row.update(files=len(paths), total=after.total_classes,
                        phase3_sel=before.selected_classes, phase3_cov=round(before.coverage, 3),
                        new_sel=after.selected_classes, new_cov=round(after.coverage, 3),
-                       additive_models=",".join(after.additive), **{r: rules[r] for r in "abcdef"})
+                       additive_models=",".join(after.additive), **{r: rules[r] for r in RULES})
             out.write("\t".join(str(row.get(c, "")) for c in cols) + "\n")
             print(json.dumps(row), flush=True)
     return 0
