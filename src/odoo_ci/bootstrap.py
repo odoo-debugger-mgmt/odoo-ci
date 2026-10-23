@@ -17,6 +17,7 @@ Writes one JSON object per line to FILE:
    could not be raised, which Python would print: header line, then the traceback)
   {"event": "trace", "test": id, "functions": [[path, qualname], ...]}   (with ODOOCI_TRACE_ROOTS: the client
    functions the test reached, path relative to its root's parent; Python 3.12+)
+  {"event": "notice", "message": str}   (something the run should say, e.g. why it cannot trace)
   {"event": "exit", "code": int}
 
 Standard library only: this file must not import odoo_ci or any third-party package at
@@ -93,32 +94,54 @@ def _message(err) -> str:
 
 
 class Tracer:
-    """Which client functions each test reaches (spec §8): a `sys.monitoring` PY_START callback that
-    records code under `roots` and disables itself per code object, re-armed at each test start.
-    Calls made outside any test (setUpClass) count toward the next test; threads (an HttpCase
-    server) toward the running one."""
-    TOOL = 4  # 0-2 and 5 are named by sys.monitoring (debugger, coverage, profiler, optimizer)
+    """Which client functions each test reaches (spec §8): a `sys.monitoring` PY_START/PY_RESUME
+    callback that records code under `roots` and disables itself per code object, re-armed at each
+    test start. Calls made outside any test (setUpClass) count toward the next test; threads (an
+    HttpCase server) toward the running one. Unarmed (`armed=False`), it records nothing until
+    `arm()`: the registry load before the first test suite is no test's."""
+    TOOLS = (4, 3)  # 0-2 and 5 are named by sys.monitoring (debugger, coverage, profiler, optimizer)
 
-    def __init__(self, roots: list[str]):
+    def __init__(self, roots: list[str], armed: bool = True):
         # Odoo resolves its addons paths (realpath): a root behind a symlink must match the real files
         self.roots = {os.path.realpath(r).rstrip(os.sep) + os.sep: os.path.dirname(os.path.realpath(r).rstrip(os.sep))
                       for r in roots}
         self.hits: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
+        self.armed = armed
+        self.tool: int | None = None
 
-    def install(self) -> None:
+    def install(self) -> bool:
+        """Whether a monitoring tool id was free (another tool may hold them all)."""
         mon = sys.monitoring
-        mon.use_tool_id(self.TOOL, "odoo-ci")
-        mon.register_callback(self.TOOL, mon.events.PY_START, self._on_start)
-        mon.set_events(self.TOOL, mon.events.PY_START)
+        for tool in self.TOOLS:
+            try:
+                mon.use_tool_id(tool, "odoo-ci")
+            except ValueError:
+                continue
+            self.tool = tool
+            for event in (mon.events.PY_START, mon.events.PY_RESUME):
+                mon.register_callback(tool, event, self._on_start)
+            mon.set_events(tool, mon.events.PY_START | mon.events.PY_RESUME)
+            return True
+        return False
 
     def uninstall(self) -> None:
         mon = sys.monitoring
-        mon.set_events(self.TOOL, 0)
-        mon.register_callback(self.TOOL, mon.events.PY_START, None)
-        mon.free_tool_id(self.TOOL)
+        mon.set_events(self.tool, 0)
+        for event in (mon.events.PY_START, mon.events.PY_RESUME):
+            mon.register_callback(self.tool, event, None)
+        mon.free_tool_id(self.tool)
+
+    def arm(self) -> None:
+        """The tests start: record from now on (what ran before is forgotten, and runs again)."""
+        if not self.armed:
+            with self._lock:
+                self.armed, self.hits = True, set()
+            sys.monitoring.restart_events()
 
     def _on_start(self, code, offset):
+        if not self.armed:
+            return sys.monitoring.DISABLE  # re-enabled by arm()
         filename = code.co_filename
         for root, base in self.roots.items():
             if filename.startswith(root):
@@ -293,9 +316,23 @@ def main(argv: list[str] | None = None) -> int:
         from odoo.tests import result as odoo_result
 
         roots = [r for r in os.environ.get("ODOOCI_TRACE_ROOTS", "").split(os.pathsep) if r]
-        tracer = Tracer(roots) if roots and hasattr(sys, "monitoring") else None
+        tracer = Tracer(roots, armed=False) if roots and hasattr(sys, "monitoring") else None
+        if roots and tracer is None:
+            emitter.emit(event="notice", message=f"no impact map: Python {sys.version.split()[0]} has no "
+                                                 "sys.monitoring (3.12+); `trace` needs a 3.12 venv")
+        elif tracer is not None and not tracer.install():
+            emitter.emit(event="notice", message="no impact map: every sys.monitoring tool id is taken "
+                                                 "(another debugger or profiler)")
+            tracer = None
         if tracer is not None:
-            tracer.install()
+            from odoo.tests import suite as odoo_suite
+
+            suite_run = odoo_suite.TestSuite.run
+
+            def run(self, result, *args, **kwargs):
+                tracer.arm()  # the first suite: setUpClass on, registry load before it off
+                return suite_run(self, result, *args, **kwargs)
+            odoo_suite.TestSuite.run = run
         install_hooks(odoo_result.OdooTestResult, emitter, tracer)
         install_stray_hooks(emitter)
         logging.getLogger().addHandler(ErrorLogHandler(emitter))

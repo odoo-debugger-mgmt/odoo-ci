@@ -445,11 +445,15 @@ class Store:
     def impact_tests(self, run_id: int, functions: list[tuple[str, str]]) -> dict[tuple[str, str], set[str]]:
         """(path, qualname) -> the tests of `run_id` that reached it; functions never reached are absent."""
         found: dict[tuple[str, str], set[str]] = {}
-        for path, qualname in functions:
-            rows = self._query("SELECT test FROM impact WHERE run_id = ? AND path = ? AND qualname = ?",
-                               (run_id, path, qualname))
-            if rows:
-                found[(path, qualname)] = {r["test"] for r in rows}
+        wanted = set(functions)
+        if not wanted:
+            return found
+        qualnames = sorted({q for _, q in wanted})
+        rows = self._query(f"SELECT path, qualname, test FROM impact WHERE run_id = ? AND qualname IN "
+                           f"({', '.join('?' * len(qualnames))})", (run_id, *qualnames))
+        for r in rows:  # one query; the (path, qualname) pairs filtered here
+            if (r["path"], r["qualname"]) in wanted:
+                found.setdefault((r["path"], r["qualname"]), set()).add(r["test"])
         return found
 
     def find_reusable(self, project_id: int, key: str, before: int) -> dict | None:

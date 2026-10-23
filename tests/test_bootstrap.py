@@ -433,3 +433,64 @@ def test_the_cut_note_does_not_depend_on_the_length():
     # the message is fingerprinted: two runs whose cut parts differ in length must keep one fingerprint
     a, b = bootstrap.shortened("s" + "x" * 5000 + "e"), bootstrap.shortened("s" + "x" * 6000 + "e")
     assert a == b
+
+
+@pytest.fixture
+def client_module(tmp_path):
+    client = tmp_path / "repo2" / "psae_z"
+    client.mkdir(parents=True)
+    (client / "mod.py").write_text("def f():\n    return 1\n\n\ndef gen():\n    yield 1\n    yield 2\n")
+    sys.path.insert(0, str(tmp_path / "repo2"))
+    import importlib
+    yield importlib.import_module("psae_z.mod"), str(client)
+    sys.path.remove(str(tmp_path / "repo2"))
+    sys.modules.pop("psae_z.mod", None)
+    sys.modules.pop("psae_z", None)
+
+
+def test_an_unarmed_tracer_ignores_calls_until_the_tests_start(client_module):
+    mod, root = client_module
+    tracer = bootstrap.Tracer([root], armed=False)
+    tracer.install()
+    try:
+        mod.f()  # the registry load, _register_hook: no test's
+        tracer.begin()
+        assert tracer.end() == []
+        tracer.arm()
+        mod.f()  # setUpClass of the first class: the next test's
+        assert tracer.end() == [["psae_z/mod.py", "f"]]
+    finally:
+        tracer.uninstall()
+
+
+def test_a_generator_resumed_in_a_later_test_counts_for_it(client_module):
+    mod, root = client_module
+    tracer = bootstrap.Tracer([root])
+    tracer.install()
+    try:
+        tracer.begin()
+        it = mod.gen()
+        next(it)
+        assert tracer.end() == [["psae_z/mod.py", "gen"]]
+        tracer.begin()
+        next(it)  # resumed, not started
+        assert tracer.end() == [["psae_z/mod.py", "gen"]]
+    finally:
+        tracer.uninstall()
+
+
+def test_the_tracer_takes_another_tool_id_or_says_it_cannot_trace(client_module):
+    _, root = client_module
+    mon = sys.monitoring
+    mon.use_tool_id(4, "someone else")
+    try:
+        tracer = bootstrap.Tracer([root])
+        assert tracer.install() is True and tracer.tool == 3
+        tracer.uninstall()
+        mon.use_tool_id(3, "a third tool")
+        try:
+            assert bootstrap.Tracer([root]).install() is False
+        finally:
+            mon.free_tool_id(3)
+    finally:
+        mon.free_tool_id(4)

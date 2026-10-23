@@ -561,6 +561,7 @@ def test_a_traced_baseline_fills_the_impact_map(stack, monkeypatch):
     assert run["status"] in ("passed", "failed"), run["error"]
     rows = stack.store._query("SELECT path, qualname, test FROM impact WHERE run_id = ?", (run["id"],))
     assert rows and all(r["path"].startswith("odooci_fixture") for r in rows), rows[:5]
+    assert any("TestFixtureAtInstall" in r["test"] for r in rows)  # the at_install part is traced too
 
 
 def test_rerun_failed_of_a_full_run_keeps_the_fresh_install(stack, tmp_path):

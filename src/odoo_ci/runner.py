@@ -809,6 +809,12 @@ class Runner:
             self.store.add_warning(run_id, "Chrome not found: browser tours are skipped here, "
                                            "but runbot runs them")
         problems: list[str] = []
+        notices: set[str] = set()  # one warning per distinct notice, whichever process says it
+
+        def notice(event: dict) -> None:
+            if event["message"] not in notices:
+                notices.add(event["message"])
+                self.store.add_warning(run_id, event["message"])
 
         def work(i: int, specs: list[str]) -> None:
             db = f"{prepared}_w{i}"  # a clone even for one worker: `prepared` stays fresh for retries
@@ -825,6 +831,8 @@ class Runner:
                     found.add(event, i, log)
                 elif event["event"] == "trace":
                     self.store.add_trace(run_id, event["test"], event["functions"])
+                elif event["event"] == "notice":
+                    notice(event)
 
             tags = worker_tags(specs, exclude)
             result = run_odoo(env, odoo_args(env, db=db, logfile=log, test_tags=tags,
@@ -852,7 +860,7 @@ class Runner:
         if at_install is not None:
             jobs.append((self._at_install_part,
                          (run_id, env, at_install, exclude, len(shards), rdir, cancel, dbs, problems, found,
-                          list(known)),
+                          list(known), trace_roots, notice),
                          "odoo-ci-at-install"))
         if len(jobs) == 1:
             target, job_args, _ = jobs[0]
@@ -908,7 +916,8 @@ class Runner:
 
     def _at_install_part(self, run_id: int, env: OdooEnv, plan: AtInstall, exclude: tuple[str, ...],
                          worker: int, rdir: Path, cancel: threading.Event, dbs: list[str],
-                         problems: list[str], found: WarningCollector, known: list[dict] = ()) -> None:
+                         problems: list[str], found: WarningCollector, known: list[dict] = (),
+                         trace_roots: list[str] | None = None, notice=lambda event: None) -> None:
         """Mirror runbot's at_install build: install `plan.install` on a fresh DB, running the
         planned at_install tests in install order."""
         db = f"odooci_run_{run_id}_ati"
@@ -926,13 +935,18 @@ class Runner:
                     self.store.add_result(run_id, logged)
             elif event["event"] == "log_warning":
                 found.add(event, worker, log)
+            elif event["event"] == "trace":
+                self.store.add_trace(run_id, event["test"], event["functions"])
+            elif event["event"] == "notice":
+                notice(event)
 
         result = run_odoo(env, odoo_args(env, db=db, logfile=log, install=plan.install,
                                          test_tags=at_install_tags(plan.specs, exclude),
                                          http_port=self.cfg.http_port_base + worker,
                                          screenshots=rdir / "screenshots"),
                           rdir / "at_install.events", on_event=on_event, cancel=cancel,
-                          timeout=self.cfg.run_timeout, stdout=rdir / "at_install.out")
+                          timeout=self.cfg.run_timeout, stdout=rdir / "at_install.out",
+                          extra_env={"ODOOCI_TRACE_ROOTS": os.pathsep.join(trace_roots)} if trace_roots else None)
         if result.cancelled:
             return
         for stray in without_known(stray_traceback_results(rdir / "at_install.out", worker), known):
