@@ -11,6 +11,7 @@ from pathlib import Path
 from psycopg.conninfo import make_conninfo
 
 from .errors import ConfigError
+from .fingerprint import add_filesystem_roots
 
 CONFIG_PATH = Path(os.environ.get("ODOOCI_CONFIG", "~/.config/odoo-ci/config.toml")).expanduser()
 SUPPORTED_VERSION = re.compile(r"^(1[6-9]|[2-9]\d)\.0$")
@@ -132,8 +133,11 @@ def _config_from(raw: dict, path: Path) -> Config:
 
     general = raw.get("general", {})
     pg = raw.get("postgres", {})
+    data_dir = Path(general.get("data_dir", "~/.local/share/odoo-ci")).expanduser()
+    add_filesystem_roots([data_dir, Path.home(), *(v.venv for v in versions.values()),
+                          *(src.path for v in versions.values() for src in v.sources.values())])
     return Config(
-        data_dir=Path(general.get("data_dir", "~/.local/share/odoo-ci")).expanduser(),
+        data_dir=data_dir,
         workers=int(general.get("workers", _default_workers())),
         daemon_port=int(general.get("daemon_port", 8975)),
         http_port_base=int(general.get("http_port_base", 18069)),

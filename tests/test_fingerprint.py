@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from odoo_ci.fingerprint import clean, fingerprint, last_line, result_fingerprint
 
 
@@ -104,3 +106,23 @@ def test_a_python_warning_has_one_fingerprint_whichever_test_triggers_it_and_whe
     other = branch.replace("check_access_rule() is deprecated", "name_get() is deprecated")
     assert result_fingerprint("log:py.warnings", other, None) != \
         result_fingerprint("log:py.warnings", base, None)
+
+
+def test_paths_under_configured_roots_lose_their_directories():
+    from odoo_ci.fingerprint import add_filesystem_roots
+
+    message = 'bad value in "/workspaces/acme/odoo/addons/x.py" and route /web/content/5'
+    assert clean(message) == message  # /workspaces is not a known root
+    add_filesystem_roots([Path("/workspaces/acme"), Path("relative/dir")])
+    assert clean(message) == 'bad value in "x.py" and route /web/content/5'
+
+
+def test_load_config_registers_its_paths(tmp_path):
+    from odoo_ci import fingerprint as fp
+    from odoo_ci.config import load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text('[general]\ndata_dir = "/dataroot/ci"\n'
+                    '[versions."18.0"]\nvenv = "/venvroot/v18"\n[versions."18.0".sources.odoo]\npath = "/srcroot/odoo"\n')
+    load_config(path)
+    assert {"dataroot", "venvroot", "srcroot"} <= fp.FILESYSTEM_ROOTS

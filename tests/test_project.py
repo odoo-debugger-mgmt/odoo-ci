@@ -77,3 +77,16 @@ def test_submodules_setting_defaults_off(tmp_path):
     assert load_settings(root).submodules is False
     (root / ".odoo-ci.toml").write_text("submodules = true\n")
     assert load_settings(root).submodules is True
+
+
+def test_resolve_project_registers_the_repo_as_a_filesystem_root(tmp_path, monkeypatch):
+    from odoo_ci import project as project_mod
+
+    repo = make_repo(tmp_path / "psae-acme", {"a/__manifest__.py": manifest()}, branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    registered = []
+    monkeypatch.setattr(project_mod, "add_filesystem_roots", registered.extend)
+
+    resolve_project(repo, cfg_for(tmp_path, "18.0"))
+
+    assert registered == [repo]

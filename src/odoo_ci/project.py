@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .config import Config
 from .errors import GitError, OdooCiError, ProjectError
+from .fingerprint import add_filesystem_roots
 from .gitutil import current_branch, repo_root, rev_parse
 from .manifest import read_manifest
 
@@ -112,4 +113,5 @@ def resolve_project(path: Path, cfg: Config) -> Project:
         raise ProjectError(f"Odoo {version} is not configured",
                            hint=f'add [versions."{version}"] to your odoo-ci config, or rerun '
                                 "`odoo-ci config init`")
+    add_filesystem_roots([root])
     return Project(root, root.name, version, resolve_base_ref(root, version, settings), settings)

@@ -10,9 +10,20 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Iterable
+from pathlib import Path
 
 FILESYSTEM_ROOTS = {"home", "tmp", "usr", "opt", "srv", "var", "data", "mnt", "root", "run", "nix",
                     "Users", "private"}
+
+
+def add_filesystem_roots(paths: Iterable[Path]) -> None:
+    """Make the first directory of each absolute path a filesystem root, for sources, venvs and
+    repos outside the usual ones (`/workspaces`, `/app`, `/code`): their exports move per commit."""
+    for path in paths:
+        parts = Path(path).parts
+        if Path(path).is_absolute() and len(parts) > 1:
+            FILESYSTEM_ROOTS.add(parts[1])
 SEGMENT = r"[^/\s\"':,()\[\]<>]+"
 # a path that starts a token: at the start, or after whitespace, a quote, a bracket or `=`
 TOKEN_PATH = re.compile(rf"(?<![^\s\"'(\[<=])((?:/{SEGMENT})+)/({SEGMENT})")

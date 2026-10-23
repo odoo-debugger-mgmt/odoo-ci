@@ -45,3 +45,14 @@ def odoo_cfg():
 @pytest.fixture
 def client_repo(tmp_path, fixtures_dir, odoo_cfg):
     return build_client_repo(tmp_path, fixtures_dir, next(iter(odoo_cfg.versions)))
+
+
+@pytest.fixture(autouse=True)
+def _filesystem_roots():
+    """Configs and projects register their paths as fingerprint roots: keep that within each test."""
+    from odoo_ci import fingerprint
+
+    saved = set(fingerprint.FILESYSTEM_ROOTS)
+    yield
+    fingerprint.FILESYSTEM_ROOTS.clear()
+    fingerprint.FILESYSTEM_ROOTS.update(saved)
