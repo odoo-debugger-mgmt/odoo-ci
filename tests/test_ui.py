@@ -654,3 +654,9 @@ def test_the_summary_counts_failures_red_since_the_odoo_update():
                           now=NOW))
     assert ("not yours (baseline: also failing on the base branch) 2, 1 since the Odoo update "
             "· odoo-ci failures 42 --label baseline") in lines
+
+
+def test_the_failure_list_marks_failures_red_since_the_odoo_update():
+    lines = squash(render(ui.render_failures, [FAIL_ODOO, FAIL_BASE], run_id=42, show_baseline=True))
+    assert any(line.startswith("✗ 349 ") and line.endswith("(red since the Odoo update)") for line in lines)
+    assert not any(line.startswith("✗ 346 ") and "Odoo update" in line for line in lines)

@@ -343,14 +343,15 @@ def test_executor_leaves_a_baseline_queued_outside_its_hours(tmp_path):
     seen = []
     executor = Executor(store, FakeRunner(store), on_finished=seen.append, may_run_background=lambda: False)
     executor.start()
-    baseline = store.create_run(pid, "baseline", {})
+    baseline = store.create_run(pid, "baseline", {"background": True})  # queued by the scheduler
+    asked = store.create_run(pid, "baseline", {})  # `odoo-ci baseline run`: the user wants it now
     fast = store.create_run(pid, "fast", {})
     executor.wake()
     deadline = time.monotonic() + 5
-    while fast not in seen and time.monotonic() < deadline:
+    while not {fast, asked} <= set(seen) and time.monotonic() < deadline:
         time.sleep(0.05)
     executor.stop()
-    assert seen == [fast]
+    assert seen == [fast, asked]
     assert store.get_run(baseline)["status"] == "queued"
 
 
@@ -446,3 +447,32 @@ def test_a_baseline_error_does_not_hide_the_fetch_result_or_stop_the_tick(tmp_pa
     assert results["project/psae-acme"] == "ok"
     assert "store locked" in results["baseline/psae-acme"]
     assert store.get_meta("last_fetch") == str(1_000_000.0)
+
+
+def test_a_users_cancel_during_a_preemption_is_not_undone(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    baseline = store.create_run(pid, "baseline", {})
+    holder = {}
+
+    def cancel_and_preempt(run_id, cancel):
+        if run_id == baseline:
+            holder["executor"].cancel(baseline)  # the user's cancel
+            holder["fast"] = store.create_run(pid, "fast", {})
+            holder["executor"].wake()  # and a preempting interactive run at the same moment
+        else:
+            runner.block = False  # the fast run finishes normally
+
+    runner = OrderRunner(store, cancel_and_preempt)
+    runner.block = True
+    seen = []
+    executor = Executor(store, runner, on_finished=seen.append)
+    holder["executor"] = executor
+    executor.start()
+    executor.wake()
+    deadline = time.monotonic() + 5
+    while holder.get("fast") not in seen and time.monotonic() < deadline:
+        time.sleep(0.05)
+    executor.stop()
+    assert holder["fast"] in seen
+    assert [r["id"] for r in store.list_runs() if r["mode"] == "baseline"] == [baseline]

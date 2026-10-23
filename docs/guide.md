@@ -149,8 +149,8 @@ carried over from …", and `baseline status` shows `carried_from_snapshot`.
 `odoo-ci baseline status` shows it; `odoo-ci baseline run` queues one now. Turn background
 baselines off with `background_baselines = false` in `[general]`, or keep them to quiet times:
 `background_hours = "20:00-07:00"` (local time; a queued baseline waits for that window) and
-`background_idle_minutes = 30` (it starts only 30 minutes after your last run). Interactive runs
-always go first and stop a running baseline.
+`background_idle_minutes = 30` (it starts only 30 minutes after your last run). `odoo-ci baseline run`
+is yours and starts at once. Interactive runs always go first and stop a running baseline.
 A baseline failure that the base branch did not have before the last Odoo update (same base commit,
 older sources) says "red on the base branch since the Odoo update (odoo a → b)": not yours, but a
 standard change broke the client code (or a standard bug).

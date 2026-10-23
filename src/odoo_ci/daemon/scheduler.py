@@ -58,8 +58,9 @@ def describe_update(old: dict, new: dict) -> str:
 def mark_odoo_breaks(store: Store, run_id: int, base_run: dict) -> None:
     """Spec §10, "base branch red on current Odoo": `run_id`'s `baseline` failures that the base
     branch did not have before the last Odoo update (the previous baseline of the same base commit,
-    on other sources, passed them) get `odoo_update`: a standard change broke client code, or a
-    standard bug. Nothing when the base commit has no earlier baseline: the client may have changed."""
+    on other sources, passed the test; for an error that names no test, did not have it and installed
+    fine) get `odoo_update`: a standard change broke client code, or a standard bug. Nothing when the
+    base commit has no earlier baseline: the client may have changed."""
     if not base_run.get("snapshot") or not base_run.get("base_sha"):
         return
     previous = store.previous_baseline(base_run["project_id"], base_run["base_sha"], base_run["id"],
@@ -67,11 +68,17 @@ def mark_odoo_breaks(store: Store, run_id: int, base_run: dict) -> None:
     if previous is None:
         return
     before = store.failing_keys(previous["id"])
+    passed = store.passed_tests(previous["id"])
+    installed = not any(key[0] == "install" for key in before)
     update = describe_update(previous["snapshot"], base_run["snapshot"])
-    store.set_odoo_updates({
-        r["id"]: update for r in store.results(run_id, ["fail", "error"], label="baseline")
-        if (r["test_id"], r["klass"], r["method"], r["fingerprint"]) not in before
-        and (r["test_id"], r["klass"], r["method"], None) not in before})
+
+    def new_since(r: dict) -> bool:
+        if r["klass"] and r["method"]:  # the test ran and passed before (not: failed with another message)
+            return (r["module"], r["klass"], r["method"]) in passed
+        return installed and (r["test_id"], r["klass"], r["method"], r["fingerprint"]) not in before
+
+    store.set_odoo_updates({r["id"]: update for r in store.results(run_id, ["fail", "error"], label="baseline")
+                            if new_since(r)})
 
 
 def find_reference(cfg: Config, store: Store, project_id: int, version: str, snapshot: dict,
@@ -181,8 +188,10 @@ class Scheduler:
                                            f"the next baseline for this run's sources labels them{how}")
 
     def _queue(self, project_id: int, mode: str, root: str, from_run: int | None = None) -> int:
-        run_id = self.store.create_run(project_id, mode, {"repo": root, "mode": mode, "modules": [],
-                                                          "tags": None, "from_run": from_run})
+        args = {"repo": root, "mode": mode, "modules": [], "tags": None, "from_run": from_run}
+        if mode == "baseline":
+            args["background"] = True  # waits for background hours (an explicit `baseline run` does not)
+        run_id = self.store.create_run(project_id, mode, args)
         _logger.info("queued %s run %s for project %s", mode, run_id, project_id)
         self.wake()
         return run_id

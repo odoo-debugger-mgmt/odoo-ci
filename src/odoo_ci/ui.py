@@ -118,6 +118,8 @@ def failure_line(r: dict, *, indent: int = 2, with_duration: bool = False) -> Te
     detail = first_line(r.get("message")) or kind_text(r)
     if (r.get("occurrences") or 0) > 1:
         detail += f" (logged {r['occurrences']} times)"
+    if r.get("label") == "baseline" and r.get("odoo_update"):
+        detail += " (red since the Odoo update)"
     took = f"  {duration(r['duration'])}" if with_duration and r.get("duration") is not None else ""
     mark = (WARN, "yellow") if r.get("status") == "warn" else (FAIL, "red")
     return Text.assemble(" " * indent, mark, f" {r['id']:>6}  ", (test_name(r), "bold"),

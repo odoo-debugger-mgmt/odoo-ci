@@ -241,9 +241,11 @@ class Store:
         return [self._with_counts(r) for r in rows]
 
     def next_queued(self, background: bool = True) -> int | None:
-        """Interactive runs first; background runs (baselines) only when nothing else waits, and
-        not at all with `background=False` (outside the configured hours)."""
-        only = "" if background else f"AND mode NOT IN ({_IN(BACKGROUND_MODES)}) "
+        """Interactive runs first; background runs (baselines) only when nothing else waits. With
+        `background=False` (outside the configured hours), not those the scheduler queued
+        (`args.background`): a baseline the user asked for (`odoo-ci baseline run`) still runs."""
+        only = "" if background else (f"AND NOT (mode IN ({_IN(BACKGROUND_MODES)}) "
+                                      "AND COALESCE(json_extract(args_json, '$.background'), 0) = 1) ")
         rows = self._query(f"SELECT id FROM runs WHERE status = 'queued' {only}ORDER BY "
                            f"CASE WHEN mode IN ({_IN(BACKGROUND_MODES)}) THEN 1 ELSE 0 END, id LIMIT 1")
         return rows[0]["id"] if rows else None
@@ -319,6 +321,12 @@ class Store:
         rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' "
                            "AND r.status IN ('queued', 'running') ORDER BY r.id DESC LIMIT 1", (project_id,))
         return self._with_counts(rows[0]) if rows else None
+
+    def passed_tests(self, run_id: int) -> set[tuple[str | None, str, str]]:
+        """(module, klass, method) of every test that passed in the run."""
+        rows = self._query("SELECT module, klass, method FROM results WHERE run_id = ? AND status = 'pass' "
+                           "AND klass IS NOT NULL", (run_id,))
+        return {(r["module"], r["klass"], r["method"]) for r in rows}
 
     def failing_keys(self, run_id: int) -> set[tuple[str, str | None, str | None, str | None]]:
         """(test_id, klass, method, fingerprint) of every failing result; the fingerprint is NULL

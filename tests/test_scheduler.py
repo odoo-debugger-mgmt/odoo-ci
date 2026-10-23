@@ -20,10 +20,13 @@ def env(tmp_path):
 
 
 def finished(store, pid, mode, fails=(), status="failed", snapshot=SNAP, base="b1", from_run=None,
-             messages=None):
+             messages=None, passes=()):
     """`messages`: method -> the failure's message (its fingerprint is computed when it is stored)."""
     run_id = store.create_run(pid, mode, {"repo": "/repo", "mode": mode, "modules": [], "tags": None,
                                           "from_run": from_run})
+    for name in passes:
+        store.add_result(run_id, {"test_id": f"odoo.addons.m.tests.t.C.{name}", "module": "m",
+                                  "klass": "C", "method": name, "status": "pass"})
     for name in fails:
         store.add_result(run_id, {"test_id": f"odoo.addons.m.tests.t.C.{name}", "module": "m",
                                   "klass": "C", "method": name, "status": "fail",
@@ -428,7 +431,7 @@ SNAP1 = {"odoo": "o1" * 8, "enterprise": "e1"}
 
 def test_a_failure_new_on_the_base_branch_since_an_odoo_update_says_so(env):
     store, pid, scheduler, _ = env
-    finished(store, pid, "baseline", fails=["test_old"], snapshot=SNAP1)
+    finished(store, pid, "baseline", fails=["test_old"], snapshot=SNAP1, passes=["test_broken"])
     finished(store, pid, "baseline", fails=["test_old", "test_broken"], snapshot=SNAP2)
     run = finished(store, pid, "fast", fails=["test_old", "test_broken", "test_mine"], snapshot=SNAP2)
 
@@ -453,7 +456,7 @@ def test_no_odoo_update_claim_when_the_base_commit_changed_too(env):
 
 def test_a_baseline_labelled_later_also_says_since_the_odoo_update(env):
     store, pid, scheduler, _ = env
-    finished(store, pid, "baseline", snapshot=SNAP1)
+    finished(store, pid, "baseline", snapshot=SNAP1, passes=["test_broken"])
     run = finished(store, pid, "fast", fails=["test_broken"], snapshot=SNAP2)
     scheduler.after_run(run)  # no baseline for SNAP2 yet: waits (a basecheck is queued)
     baseline = finished(store, pid, "baseline", fails=["test_broken"], snapshot=SNAP2)
@@ -512,3 +515,35 @@ def test_two_threads_ensuring_a_baseline_queue_one(env, monkeypatch):
     for t in threads:
         t.join()
     assert queued(store, pid) == [("baseline", None)]
+
+
+
+def test_a_test_already_failing_before_the_update_with_another_message_is_not_since_the_update(env):
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", fails=["test_x"], snapshot=SNAP1, messages={"test_x": "record 41 missing"})
+    finished(store, pid, "baseline", fails=["test_x"], snapshot=SNAP2, messages={"test_x": "record 57 missing"})
+    run = finished(store, pid, "fast", fails=["test_x"], snapshot=SNAP2, messages={"test_x": "record 57 missing"})
+
+    scheduler.after_run(run)
+
+    assert labels(store, run) == {"test_x": "baseline"} and odoo_updates(store, run) == {"test_x": None}
+
+
+def test_a_basecheck_also_says_since_the_odoo_update(env):
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", snapshot=SNAP1, passes=["test_broken"])
+    run = finished(store, pid, "fast", fails=["test_broken"], snapshot=SNAP2)
+    check = finished(store, pid, "basecheck", fails=["test_broken"], snapshot=SNAP2, from_run=run)
+
+    scheduler.after_run(check)
+
+    assert labels(store, run) == {"test_broken": "baseline"}
+    assert odoo_updates(store, run) == {"test_broken": "odoo o1o1o1o1 → o2o2o2o2"}
+
+
+def test_baselines_the_scheduler_queues_are_background_runs(env):
+    store, pid, scheduler, _ = env
+    run = finished(store, pid, "fast", fails=["test_a"])
+    scheduler.after_run(run)
+    [baseline] = [r for r in store.list_runs() if r["mode"] == "baseline"]
+    assert baseline["args"]["background"] is True
