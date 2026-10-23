@@ -25,21 +25,20 @@ def label_against(store: Store, run_id: int, base_run_id: int, *, rerun_only: bo
     errors logged outside a test, `install`) are never `changed`: their identity is shared by
     unrelated errors. A key or a result without a fingerprint (stored before fingerprints existed)
     matches on test identity alone. With `rerun_only` (a basecheck), results it could not rerun
-    (no module) stay unlabelled.
+    (no module) are labelled `baseline` when the check printed or logged the same error anyway, and
+    otherwise stay unlabelled.
     """
     base_keys = store.failing_keys(base_run_id)
     base_messages = store.failing_messages(base_run_id)
     labels, changed, kept = {}, {}, set()
     pending = []
     for r in store.results(run_id, ["fail", "error"], label="unlabelled"):
-        if rerun_only and r["module"] is None:
-            continue
         identity = (r["test_id"], r["klass"], r["method"])
         if ((*identity, r["fingerprint"]) in base_keys or (*identity, None) in base_keys
                 or (r["fingerprint"] is None and identity in base_messages)):
             labels[r["id"]] = "baseline"
             kept.add(identity)
-        else:
+        elif not (rerun_only and r["module"] is None):
             pending.append((r["id"], identity))
     for result_id, identity in pending:
         if identity[1] is not None and identity in base_messages and identity not in kept:
@@ -169,9 +168,10 @@ class Scheduler:
         mark_odoo_breaks(self.store, source, check)
         left = len(self.store.results(source, ["fail", "error"], label="unlabelled"))
         if left:
+            how = "" if self.cfg.background_baselines else " (odoo-ci baseline run: background baselines are off)"
             self.store.add_warning(source, f"{left} failure{'' if left == 1 else 's'} could not be rerun "
                                            "on the base branch (no module, e.g. `install` or `stderr`); "
-                                           "the next baseline for this run's sources labels them")
+                                           f"the next baseline for this run's sources labels them{how}")
 
     def _queue(self, project_id: int, mode: str, root: str, from_run: int | None = None) -> int:
         run_id = self.store.create_run(project_id, mode, {"repo": root, "mode": mode, "modules": [],

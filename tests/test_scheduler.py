@@ -462,3 +462,32 @@ def test_a_baseline_labelled_later_also_says_since_the_odoo_update(env):
 
     assert labels(store, run) == {"test_broken": "baseline"}
     assert odoo_updates(store, run) == {"test_broken": "odoo o1o1o1o1 → o2o2o2o2"}
+
+
+def test_a_basecheck_that_printed_the_same_stray_traceback_labels_it_baseline(env):
+    store, pid, scheduler, _ = env
+    source = finished(store, pid, "fast", fails=["test_a"])
+    stray(store, source, "KeyError: 'x'")
+    stray(store, source, "ValueError: only mine")
+    check = finished(store, pid, "basecheck", fails=["test_a"], from_run=source)
+    stray(store, check, "KeyError: 'x'")
+
+    scheduler.after_run(check)
+
+    assert {r["message"]: r["label"] for r in store.results(source, ["fail", "error"])} == {
+        None: "baseline", "KeyError: 'x'": "baseline", "ValueError: only mine": None}
+    warning = store.get_run(source)["warnings"][0]
+    assert warning.startswith("1 failure could not be rerun")
+
+
+def test_the_unlabelled_warning_names_baseline_run_when_background_baselines_are_off(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    scheduler = Scheduler(make_config(tmp_path / "data", background_baselines=False), store, sources=None)
+    source = finished(store, pid, "fast", fails=["test_a"])
+    stray(store, source, "ValueError: only mine")
+    check = finished(store, pid, "basecheck", fails=["test_a"], from_run=source)
+
+    scheduler.after_run(check)
+
+    assert "odoo-ci baseline run" in store.get_run(source)["warnings"][0]
