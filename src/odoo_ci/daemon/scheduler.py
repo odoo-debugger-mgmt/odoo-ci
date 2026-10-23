@@ -55,7 +55,7 @@ def describe_update(old: dict, new: dict) -> str:
                      for name in sorted(set(old) | set(new)) if old.get(name) != new.get(name))
 
 
-def mark_odoo_breaks(store: Store, run_id: int, base_run: dict) -> None:
+def mark_odoo_breaks(store: Store, run_id: int, base_run: dict, cfg: Config | None = None) -> None:
     """Spec §10, "base branch red on current Odoo": `run_id`'s `baseline` failures that the base
     branch did not have before the last Odoo update (the previous baseline of the same base commit,
     on other sources, passed the test; for an error that names no test, did not have it and installed
@@ -67,6 +67,13 @@ def mark_odoo_breaks(store: Store, run_id: int, base_run: dict) -> None:
                                        base_run["snapshot"])
     if previous is None:
         return
+    if cfg is not None and base_run.get("tags_spec") and base_run.get("version"):
+        try:  # an update that touched nothing the baseline ran cannot have broken it (flaky, or the venv)
+            if not affected(cfg, base_run["version"], previous["snapshot"], base_run["snapshot"],
+                            spec_modules(base_run["tags_spec"].split(","))):
+                return
+        except Exception:  # noqa: BLE001 - the sources cannot be compared: keep the claim
+            _logger.debug("could not compare %s with %s", previous["snapshot"], base_run["snapshot"], exc_info=True)
     before = store.failing_keys(previous["id"])
     passed = store.passed_tests(previous["id"])
     installed = not any(key[0] == "install" for key in before)
@@ -127,7 +134,7 @@ class Scheduler:
                                       run["base_sha"])
             if baseline is not None:
                 label_against(self.store, run_id, baseline["id"])
-                mark_odoo_breaks(self.store, run_id, baseline)
+                mark_odoo_breaks(self.store, run_id, baseline, self.cfg)
                 label_warnings(self.store, run_id, self.store.warning_keys(baseline["id"]))
             elif self.store.failing_keys(run_id) and not self._label_from_source_check(run):
                 self._queue(run["project_id"], "basecheck", run["project_root"], from_run=run_id)
@@ -161,7 +168,7 @@ class Scheduler:
         for run_id in self.store.runs_awaiting_labels(baseline["project_id"], baseline["snapshot"],
                                                       baseline["base_sha"]):
             label_against(self.store, run_id, baseline["id"])
-            mark_odoo_breaks(self.store, run_id, baseline)
+            mark_odoo_breaks(self.store, run_id, baseline, self.cfg)
             label_warnings(self.store, run_id, warning_keys)
 
     def _label_from_source_check(self, run: dict) -> bool:
@@ -175,7 +182,7 @@ class Scheduler:
         if check is None or (check["snapshot"], check["base_sha"]) != (run["snapshot"], run["base_sha"]):
             return False
         label_against(self.store, run["id"], check["id"], rerun_only=True)
-        mark_odoo_breaks(self.store, run["id"], check)
+        mark_odoo_breaks(self.store, run["id"], check, self.cfg)
         return True
 
     def _label_from_check(self, check: dict) -> None:
@@ -193,12 +200,12 @@ class Scheduler:
                                            "for this run's key exists")
             return
         label_against(self.store, source, check["id"], rerun_only=True)
-        mark_odoo_breaks(self.store, source, check)
+        mark_odoo_breaks(self.store, source, check, self.cfg)
         for reused in self.store.reused_runs(source):  # same inputs: same labels
             other = self.store.get_run(reused)
             if other and (other["snapshot"], other["base_sha"]) == (check["snapshot"], check["base_sha"]):
                 label_against(self.store, reused, check["id"], rerun_only=True)
-                mark_odoo_breaks(self.store, reused, check)
+                mark_odoo_breaks(self.store, reused, check, self.cfg)
         left = len(self.store.results(source, ["fail", "error"], label="unlabelled"))
         if left:
             how = "" if self.cfg.background_baselines else " (odoo-ci baseline run: background baselines are off)"

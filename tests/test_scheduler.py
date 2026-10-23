@@ -579,3 +579,36 @@ def test_a_reused_run_waits_for_its_sources_pending_basecheck(env):
     scheduler.after_run(check_id)
 
     assert labels(store, source) == {"test_a": "baseline"} and labels(store, reused) == {"test_a": "baseline"}
+
+
+def test_no_odoo_update_claim_when_the_update_touched_nothing_in_scope(env, monkeypatch):
+    from odoo_ci.daemon import scheduler as scheduler_mod
+
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", snapshot=SNAP1, passes=["test_broken"])
+    base = finished(store, pid, "baseline", fails=["test_broken"], snapshot=SNAP2)
+    store.update_run(base, tags_spec="/m")
+    run = finished(store, pid, "fast", fails=["test_broken"], snapshot=SNAP2)
+    monkeypatch.setattr(scheduler_mod, "affected", lambda cfg, version, old, new, scope: [])
+
+    scheduler.after_run(run)
+
+    assert odoo_updates(store, run) == {"test_broken": None}  # a flaky base, not the update
+
+
+def test_a_carried_reference_marks_from_its_own_snapshot(env, monkeypatch):
+    from odoo_ci.daemon import scheduler as scheduler_mod
+
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", snapshot=SNAP1, passes=["test_broken"])
+    carried = finished(store, pid, "baseline", fails=["test_broken"], snapshot=SNAP2)
+    store.update_run(carried, tags_spec="/m")
+    snap3 = {"odoo": "o3" * 8, "enterprise": "e1"}
+    run = finished(store, pid, "fast", fails=["test_broken"], snapshot=snap3)
+    monkeypatch.setattr(scheduler_mod, "affected", lambda cfg, version, old, new, scope:
+                        [] if new == snap3 else ["odoo: m (x.py)"])  # SNAP2 -> snap3 carries over
+
+    scheduler.after_run(run)
+
+    assert labels(store, run) == {"test_broken": "baseline"}
+    assert odoo_updates(store, run) == {"test_broken": "odoo o1o1o1o1 → o2o2o2o2"}

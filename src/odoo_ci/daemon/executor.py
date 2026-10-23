@@ -86,7 +86,10 @@ class Executor:
             final = self.store.get_run(run_id)
             if preempted and (final["status"] != "cancelled" or final["error"] == USER_CANCELLED):
                 preempted = False  # it finished before the cancel took effect, or the user cancelled it
-            if preempted and not self._stopping.is_set():
+            if preempted and run["mode"] in BACKGROUND_MODES and self.store.pending_baseline(run["project_id"]):
+                self.store.add_warning(run_id, "preempted by an interactive run; another baseline is already queued")
+                preempted = False  # not requeued: two baselines would run
+            elif preempted and not self._stopping.is_set():
                 new_id = self.store.create_run(run["project_id"], run["mode"], run["args"])
                 self.store.add_warning(run_id, f"preempted by an interactive run; requeued as run {new_id}")
             elif self.on_finished is not None:

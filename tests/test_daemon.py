@@ -485,3 +485,42 @@ def test_runs_filter_normalizes_a_known_projects_path(api, tmp_path):
     for spelling in (f"{gone}/", f"{tmp_path}/./deleted-worktree", f"{tmp_path}//deleted-worktree/"):
         listed = api.http.get("/runs", params={"repo": spelling}).json()
         assert [r["id"] for r in listed["runs"]] == [run_id], spelling
+
+
+def test_a_preempted_baseline_is_not_requeued_when_another_is_queued(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    baseline = store.create_run(pid, "baseline", {"background": True})
+    holder = {}
+
+    def meanwhile(run_id, cancel):
+        if run_id == baseline:
+            holder["other"] = store.create_run(pid, "baseline", {"background": True})  # the fetcher's
+            holder["fast"] = store.create_run(pid, "fast", {})
+            holder["executor"].wake()
+        else:
+            runner.block = False
+
+    runner = OrderRunner(store, meanwhile)
+    runner.block = True
+    seen = []
+    executor = Executor(store, runner, on_finished=seen.append)
+    holder["executor"] = executor
+    executor.start()
+    executor.wake()
+    deadline = time.monotonic() + 5
+    while holder.get("fast") not in seen and time.monotonic() < deadline:
+        time.sleep(0.05)
+    executor.stop()
+    assert sorted(r["id"] for r in store.list_runs() if r["mode"] == "baseline") == [baseline, holder["other"]]
+
+
+def test_last_interactive_activity_ignores_background_runs(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    assert store.last_interactive_activity() is None
+    store.create_run(pid, "baseline", {})
+    assert store.last_interactive_activity() is None
+    fast = store.create_run(pid, "fast", {})
+    store.update_run(fast, finished_at=time.time() + 100)
+    assert store.last_interactive_activity() >= time.time() + 50
