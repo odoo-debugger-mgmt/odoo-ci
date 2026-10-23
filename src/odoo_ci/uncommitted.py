@@ -128,24 +128,26 @@ def _manifest_refs(repo: Path, module: str) -> tuple[dict[str, str], list[tuple[
 REFERENCE_SUFFIXES = (".py", ".xml", ".js", ".csv", ".scss", ".css")
 
 
-def _module_texts(repo: Path, module: str) -> dict[str, str]:
-    """The committed text files of a module, by path: where its code names other files."""
-    texts: dict[str, str] = {}
-    for path in tracked_files(repo, [f"{module}/"]):
-        if path.endswith(REFERENCE_SUFFIXES):
-            try:
-                texts[path] = (repo / path).read_text(errors="replace")
-            except OSError:
-                continue
-    return texts
+PATH_TOKEN = re.compile(r"(?<![\w.-])[\w.-]*(?:/[\w.-]+)+")
 
 
-def _referenced(path: str, module: str, texts: dict[str, str]) -> str | None:
-    """A committed file of the module that names `path` (`file_open('m/data/x.csv')`, `<img
-    src="/m/static/x.png">`, `data/x.csv` relative to the module), ending at a path boundary."""
-    inner = path.split("/", 1)[1]
-    pattern = re.compile(rf"(?:{re.escape(module)}/)?{re.escape(inner)}(?![\w./-])")
-    return next((name for name, text in sorted(texts.items()) if name != path and pattern.search(text)), None)
+def _module_references(repo: Path, module: str) -> dict[str, str]:
+    """The paths the module's committed text files name, relative to the module (`m/data/x.csv`,
+    `/m/static/x.png`, `./data/x.csv` and `data/x.csv` all give `data/x.csv`), mapped to the first file
+    naming them. Read once per module: a lookup is then a dictionary hit."""
+    refs: dict[str, str] = {}
+    for name in tracked_files(repo, [f"{module}/"]):
+        if not name.endswith(REFERENCE_SUFFIXES):
+            continue
+        try:
+            text = (repo / name).read_text(errors="replace")
+        except OSError:
+            continue
+        for token in PATH_TOKEN.findall(text):
+            token = token.removeprefix("./").lstrip("/")
+            token = token.removeprefix(f"{module}/")
+            refs.setdefault(token.rstrip("."), name)
+    return refs
 
 
 def _classify(repo: Path, module: str, path: str, refs) -> tuple[str, str]:
@@ -166,8 +168,8 @@ def _classify(repo: Path, module: str, path: str, refs) -> tuple[str, str]:
     for pattern, bundle in globs:
         if asset_matches(pattern, path):
             return "tests", f"in {module}'s manifest `assets` ({bundle})"
-    where = _referenced(path, module, refs[2]())
-    if where:
+    where = refs[2]().get(path.split("/", 1)[1])
+    if where and where != path:
         return "tests", f"referenced in {where}"
     return "other", ""
 
@@ -183,6 +185,12 @@ def find_uncommitted(repo: Path, roots: list[str], index: dict[str, ModuleInfo])
         by_module.setdefault(path.split("/", 1)[0], []).append(path)
 
     whole = {m for m, files in by_module.items() if f"{m}/{MANIFEST}" in files}
+    cached: dict[str, tuple] = {}
+
+    def module_refs(module: str) -> tuple:  # manifest references and code references, once per module
+        if module not in cached:
+            cached[module] = (*_manifest_refs(repo, module), _lazy_references(repo, module))
+        return cached[module]
     needed = _closure([m for m in modules if m not in whole], index)
     found: list[Uncommitted] = []
     for module, files in by_module.items():
@@ -195,26 +203,33 @@ def find_uncommitted(repo: Path, roots: list[str], index: dict[str, ModuleInfo])
                 found.append(Uncommitted(f"{module}/", manifest_ignored, "tests",
                                          f"module {module} is not committed: runbot neither installs nor tests it"))
             continue
-        refs = (*_manifest_refs(repo, module), _texts(repo, module))
+        refs = module_refs(module)
         for path in files:
             effect, why = _classify(repo, module, path, refs)
             found.append(Uncommitted(path, path in ignored_set, effect, why))
     committed = [p for p in tracked_files(repo, [f"{m}/" for m in modules if m not in whole]) if not is_noise(p)]
-    for path in export_ignored(repo, committed):
-        module = path.split("/", 1)[0]
-        effect, why = _classify(repo, module, path, (*_manifest_refs(repo, module), _texts(repo, module)))
+    dropped = export_ignored(repo, committed)
+    gone = {path[:-1] for path in dropped if path.endswith("/") and "/" not in path[:-1]}  # whole modules
+    needed_by = _closure([m for m in modules if m not in whole and m not in gone], index)
+    for module in sorted(gone):
+        effect, why = (("install", f"module {module} is not exported (export-ignore); {needed_by[module]} depends on it")
+                       if module in needed_by else
+                       ("tests", f"module {module} is not exported (export-ignore): runbot neither installs nor tests it"))
+        found.append(Uncommitted(f"{module}/", False, effect, why, export_ignored=True))
+    for path in sorted(p for p in dropped if not p.endswith("/") and p.split("/", 1)[0] not in gone):
+        effect, why = _classify(repo, path.split("/", 1)[0], path, module_refs(path.split("/", 1)[0]))
         found.append(Uncommitted(path, False, effect, why, export_ignored=True))
     return sorted(found, key=lambda f: (EFFECTS.index(f.effect), f.path))
 
 
-def _texts(repo: Path, module: str):
-    """The module's committed text files, read on first use (most paths never need them)."""
-    cache: dict[str, str] = {}
+def _lazy_references(repo: Path, module: str):
+    """The module's references (`_module_references`), read on first use: most paths never need them."""
+    cache: list[dict[str, str]] = []
 
     def get() -> dict[str, str]:
         if not cache:
-            cache.update(_module_texts(repo, module) or {"": ""})
-        return cache
+            cache.append(_module_references(repo, module))
+        return cache[0]
     return get
 
 
@@ -234,8 +249,14 @@ def uncommitted_warning(found: list[Uncommitted]) -> str | None:
     if not found:
         return None
     n = len(found)
-    header = (f"runbot will not see {_plural(n, 'path')} that {'is' if n == 1 else 'are'} not committed "
-              "(it tests the pushed commit):")
+    exported = sum(1 for f in found if f.export_ignored)
+    if not exported:
+        why = f"that {'is' if n == 1 else 'are'} not committed (it tests the pushed commit)"
+    elif exported == n:
+        why = "that git archive leaves out (export-ignore in .gitattributes; runbot exports the commit with it)"
+    else:
+        why = "not committed, or that git archive leaves out (export-ignore in .gitattributes)"
+    header = f"runbot will not see {_plural(n, 'path')} {why}:"
     lines = [header]
     for effect in EFFECTS:
         group = [f for f in found if f.effect == effect]
@@ -245,6 +266,10 @@ def uncommitted_warning(found: list[Uncommitted]) -> str | None:
         if len(group) > SHOWN:
             text += f", … and {len(group) - SHOWN} more"
         lines.append(f"{GROUP_TITLES[effect]}: {text}")
-    lines.append("fix: `git add` them (ignored files need `git add -f`), or test what runbot sees with "
-                 "`odoo-ci run --committed`")
+    fixes = []
+    if exported < n:
+        fixes.append("`git add` them (ignored files need `git add -f`)")
+    if exported:
+        fixes.append("remove `export-ignore` for the ones .gitattributes leaves out")
+    lines.append(f"fix: {', and '.join(fixes)}, or test what runbot sees with `odoo-ci run --committed`")
     return "\n  ".join(lines)

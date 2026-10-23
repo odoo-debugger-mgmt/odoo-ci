@@ -162,3 +162,29 @@ def test_a_file_read_by_code_or_shown_in_a_view_is_not_other(tmp_path):
     assert found(repo) == [Uncommitted("m/data/rates.csv", False, "tests", "referenced in m/models.py"),
                            Uncommitted("m/static/img/logo.png", False, "tests", "referenced in m/views/v.xml"),
                            Uncommitted("m/data/rates.csv.bak", False, "other", "")]
+
+
+def test_a_directory_set_to_export_ignore_hides_its_files_and_a_module_is_one_entry(tmp_path):
+    repo = make_repo(tmp_path / "r", {
+        "m/__init__.py": "", "m/__manifest__.py": manifest(data=["data/x.xml"]), "m/data/x.xml": "<odoo/>",
+        "m/static/lib/b.js": "", "wip/__init__.py": "", "wip/__manifest__.py": manifest(),
+        ".gitattributes": "m/static/lib export-ignore\n/wip export-ignore\n"})
+    got = found(repo)
+    assert Uncommitted("m/static/lib/b.js", False, "other", "", export_ignored=True) in got
+    assert Uncommitted("wip/", False, "tests", "module wip is not exported (export-ignore): runbot neither "
+                       "installs nor tests it", export_ignored=True) in got
+    assert not [f for f in got if f.path.startswith("wip/") and f.path != "wip/"]
+
+
+def test_a_reference_needs_a_boundary_on_the_left(tmp_path):
+    repo = module_repo(tmp_path, {"m/views/v.xml": '<odoo><img src="/web/static/img/logo.png"/>'
+                                                     "<t t-esc=\"'other_m/data/rates.csv'\"/></odoo>"})
+    write_files(repo, {"m/static/img/logo.png": "", "m/data/rates.csv": ""})
+    assert [f.effect for f in found(repo)] == ["other", "other"]
+
+
+def test_export_ignored_entries_say_so_and_get_no_git_add():
+    text = uncommitted_warning([Uncommitted("m/data/big.csv", False, "install", "in m's manifest `data`",
+                                            export_ignored=True)])
+    assert "not committed" not in text.splitlines()[0] and "git archive leaves out" in text.splitlines()[0]
+    assert "export-ignore" in text.splitlines()[-1] and "git add" not in text.splitlines()[-1]

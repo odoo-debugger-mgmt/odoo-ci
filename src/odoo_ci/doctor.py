@@ -233,11 +233,15 @@ def _add_command(root: Path, needed: list) -> str:
     add the folder's ignored bytecode too): an ignored folder must be un-ignored first."""
     def add(flag: str, paths: list) -> str:
         return f"git -C {root} add{flag} -- {' '.join(shlex.quote(f.path) for f in paths)}"
+    exported = [f.path for f in needed if f.export_ignored]
+    needed = [f for f in needed if not f.export_ignored]
     plain = [f for f in needed if not f.ignored]
     forced = [f for f in needed if f.ignored and not f.path.endswith("/")]
     folders = [f.path for f in needed if f.ignored and f.path.endswith("/")]
     parts = ([add("", plain)] if plain else []) + ([add(" -f", forced)] if forced else [])
     parts += [f"{d} is ignored by .gitignore: un-ignore it, then git -C {root} add -- {d}" for d in folders]
+    if exported:
+        parts.append(f"remove export-ignore in .gitattributes for {', '.join(exported)}")
     return "; ".join(parts)
 
 

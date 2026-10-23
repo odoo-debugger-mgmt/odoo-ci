@@ -569,7 +569,7 @@ def hook_uninstall(repo: Path = typer.Option(Path("."), "--repo", help="Any path
     typer.echo("removed the pre-push hook" if removed else "no odoo-ci pre-push hook here")
 
 
-BUILD_NAME = re.compile(r"\d+-(\d+)-(\d+)")  # runbot's build folders: 807576-18-0
+BUILD_NAME = re.compile(r"(?:^|/)\d+-(\d+)-(\d+)(?=[/_]|$)")  # runbot's build folders: 807576-18-0
 
 
 @config_app.command("exclusions", epilog=_examples("config exclusions"))
@@ -586,7 +586,7 @@ def config_exclusions(
             text = httpx.get(source, timeout=60, follow_redirects=True).raise_for_status().text
         else:
             text = Path(source).expanduser().read_text(errors="replace")
-    except (OSError, httpx.HTTPError) as e:
+    except (OSError, httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
         _fail(f"cannot read {source}: {e}", hint="pass a build log URL (https://psrunbotNN.odoo.com/runbot/static/"
                                                   "build/<id>-<v>/logs/test_post_install.txt) or a downloaded file")
     exclusions = config_mod.exclusions_from_log(text)

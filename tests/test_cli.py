@@ -717,3 +717,14 @@ def test_config_exclusions_prints_the_toml_for_the_builds_version(tmp_path):
     assert '"-/stock/tests/test_report_tours.py:TestStockReportTour.test_context_from_warehouse_filter",' in result.output
     bad = runner.invoke(cli.app, ["config", "exclusions", str(tmp_path / "missing.txt")])
     assert bad.exit_code == 2
+
+
+def test_config_exclusions_reads_the_version_from_the_build_folder_only(tmp_path):
+    from tests.test_config import LOG_LINE
+
+    log = tmp_path / "2026-10-22-post_install.txt"
+    log.write_text("x\n" + LOG_LINE)
+    result = runner.invoke(cli.app, ["config", "exclusions", str(log)])
+    assert result.exit_code == 2 and "--version" in result.output
+    bad = runner.invoke(cli.app, ["config", "exclusions", "https://exa mple/x"])
+    assert bad.exit_code == 2

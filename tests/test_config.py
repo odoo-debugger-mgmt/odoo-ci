@@ -284,3 +284,17 @@ def test_exclusions_are_read_from_a_build_command_line():
         "-.test_unit_desktop[@html_editor/toolbar/should not close cropper while loading media]",
         "-/stock/tests/test_report_tours.py:TestStockReportTour.test_context_from_warehouse_filter"]
     assert exclusions_from_log("no command here") is None
+
+
+def test_exclusions_split_at_bracket_level_and_keep_known_errors():
+    from odoo_ci.config import exclusions_from_log
+
+    line = ('--test-tags "-:WebSuite.test_unit_desktop,-at_install,/base,'
+            '-.test_unit_desktop[@web/x/should do a, then b],-:TestFoo.test_bar,-post_install"')
+    assert exclusions_from_log(line) == ["-.test_unit_desktop[@web/x/should do a, then b]", "-:TestFoo.test_bar"]
+
+
+def test_exclusions_toml_keeps_unicode():
+    from odoo_ci.config import exclusions_toml
+
+    assert "😀" in exclusions_toml("18.0", ["-.t[@a/😀]"])

@@ -170,13 +170,34 @@ def exclusions_from_log(text: str) -> list[str] | None:
     match = TEST_TAGS_ARG.search(text)
     if match is None:
         return None
-    items = (match[1] if match[1] is not None else match[2]).split(",")
-    return list(dict.fromkeys(item for item in items if item.startswith(("-/", "-."))))
+    items = split_test_tags(match[1] if match[1] is not None else match[2])
+    return list(dict.fromkeys(item for item in items if item.startswith("-") and item not in BUILD_SPLIT_TAGS
+                              and not item.startswith(BUILD_SPLIT_PREFIXES)))
+
+
+# the tags runbot adds to split a branch into builds, not known errors
+BUILD_SPLIT_TAGS = {"-at_install", "-post_install", "-standard"}
+BUILD_SPLIT_PREFIXES = ("-:WebSuite.", "-:MobileWebSuite.")
+
+
+def split_test_tags(spec: str) -> list[str]:
+    """`--test-tags` items, split as Odoo's TagsSelector does: at commas outside `[…]` (JS test names
+    hold commas)."""
+    items, current, depth = [], [], 0
+    for char in spec:
+        if char == "," and depth == 0:
+            items.append("".join(current).strip())
+            current = []
+            continue
+        depth += 1 if char == "[" else -1 if char == "]" and depth else 0
+        current.append(char)
+    items.append("".join(current).strip())
+    return [item for item in items if item]
 
 
 def exclusions_toml(version: str, exclusions: list[str]) -> str:
     lines = [f'[versions."{version}"]', "exclude_tests = ["]
-    lines += [f"    {json.dumps(item)}," for item in exclusions]
+    lines += [f"    {json.dumps(item, ensure_ascii=False)}," for item in exclusions]
     return "\n".join([*lines, "]"])
 
 

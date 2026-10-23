@@ -89,18 +89,27 @@ def tracked_files(repo: Path, pathspecs: list[str]) -> list[str]:
     return sorted(_nul_split(git(repo, "ls-files", "-z", "--", *pathspecs)))
 
 
-def export_ignored(repo: Path, paths: list[str]) -> list[str]:
-    """Those of `paths` that `git archive` leaves out (`export-ignore` in .gitattributes): runbot
-    exports the commit with `git archive`, so it never sees them."""
+def export_ignored(repo: Path, paths: list[str]) -> set[str]:
+    """Which of `paths` (files) and of their folders `git archive` leaves out: `export-ignore` set on the
+    file or on a folder above it, as the committed .gitattributes says (runbot exports the commit with
+    `git archive`, so it never sees them). Folders are returned with a trailing `/`."""
     if not paths:
-        return []
-    proc = subprocess.run(["git", "-C", str(repo), "check-attr", "-z", "--stdin", "export-ignore"],
-                          input="\0".join(paths) + "\0", capture_output=True, text=True, encoding="utf-8",
-                          errors="replace")
+        return set()
+    folders = {"/".join(p.split("/")[:i]) for p in paths for i in range(1, p.count("/") + 1)}
+    asked = sorted(folders) + sorted(paths)
+    proc = subprocess.run(["git", "-C", str(repo), "check-attr", "-z", "--stdin", "--source", "HEAD",
+                           "export-ignore"], input="\0".join(asked) + "\0", capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         raise GitError(f"git check-attr failed in {repo}: {proc.stderr.strip()}")
     fields = proc.stdout.split("\0")
-    return sorted(fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] == "set")
+    on = {fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] == "set"}
+    out = {f"{f}/" for f in folders if f in on}
+    for path in paths:
+        parents = ["/".join(path.split("/")[:i]) for i in range(1, path.count("/") + 1)]
+        if path in on or any(parent in on for parent in parents):
+            out.add(path)
+    return out
 
 
 def upstream_status(repo: Path) -> dict | None:
