@@ -130,7 +130,7 @@ def test_stray_tracebacks_are_found_with_chained_ones_kept_together(tmp_path):
 
     assert [b.splitlines()[-1] for b in blocks] == ["RuntimeError: first", "ValueError: second"]
     assert [b.splitlines()[0] for b in blocks] == ["Exception in thread Thread-1 (_boom):",
-                                                   "some other output"]
+                                                   "Traceback (most recent call last):"]  # see below
     assert "KeyError: 'x'" in blocks[1]
     assert stray_tracebacks(tmp_path / "missing.out") == []
 
@@ -194,3 +194,26 @@ def test_stray_blocks_reads_the_events_next_to_the_out_file(tmp_path):
     assert stray_blocks(out) == [
         ('Traceback (most recent call last):\n  File "/a.py", line 1, in f\nKeyError: 1', None), (hooked, "t1")]
     assert stray_blocks(tmp_path / "missing.out") == []
+
+
+def test_a_message_continued_right_before_the_next_traceback_is_not_its_header(tmp_path):
+    out = tmp_path / "worker-0.out"
+    out.write_text('Traceback (most recent call last):\n  File "/a.py", line 1, in f\n'
+                   'psycopg2.errors.UniqueViolation: duplicate key\nDETAIL:  Key (ref)=(A1) already exists.\n'
+                   'Traceback (most recent call last):\n  File "/b.py", line 2, in g\nKeyError: 2\n')
+
+    blocks = stray_tracebacks(out)
+
+    assert [b.splitlines()[0] for b in blocks] == ["Traceback (most recent call last):"] * 2
+
+
+def test_pythons_header_right_after_a_traceback_starts_the_next_block(tmp_path):
+    out = tmp_path / "worker-0.out"
+    out.write_text('Traceback (most recent call last):\n  File "/a.py", line 1, in f\nKeyError: 1\n'
+                   'Exception ignored in: <function C.__del__ at 0x7f>\n'
+                   'Traceback (most recent call last):\n  File "/b.py", line 2, in __del__\nKeyError: 2\n')
+
+    blocks = stray_tracebacks(out)
+
+    assert [b.splitlines()[0] for b in blocks] == ["Traceback (most recent call last):",
+                                                   "Exception ignored in: <function C.__del__ at 0x7f>"]

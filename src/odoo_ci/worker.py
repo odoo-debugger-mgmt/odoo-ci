@@ -105,6 +105,7 @@ def tail_lines(path: Path, n: int) -> str:
 
 
 TRACEBACK = "Traceback (most recent call last):"
+HEADERS = ("Exception in thread ", "Exception ignored in")  # what Python prints before a traceback
 CHAINED = ("During handling of the above exception, another exception occurred:",
            "The above exception was the direct cause of the following exception:")
 
@@ -116,7 +117,8 @@ def stray_tracebacks(path: Path) -> list[str]:
     the indented lines to the exception line. It starts with the line before when that line is
     not blank and not part of an earlier block ("Exception in thread …", "Exception ignored in:
     …": where it came from). Chained tracebacks stay in one block, also when an exception
-    message spans lines (psycopg2's `DETAIL:`)."""
+    message spans lines (psycopg2's `DETAIL:`). The lines right after a block's exception line
+    continue its message, unless one is Python's header of the next block."""
     try:
         lines = path.read_text(errors="replace").splitlines()
     except FileNotFoundError:
@@ -147,7 +149,11 @@ def stray_tracebacks(path: Path) -> list[str]:
                     continue
             break
         blocks.append("\n".join(lines[start:end]))
-        i = taken = end
+        taken = end
+        while (taken < len(lines) and lines[taken].strip() and lines[taken].strip() != TRACEBACK
+               and not lines[taken].startswith(HEADERS)):
+            taken += 1  # the rest of the exception's message: never the next block's header
+        i = end
     return blocks
 
 
