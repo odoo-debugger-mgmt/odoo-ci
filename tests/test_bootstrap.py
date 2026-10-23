@@ -494,3 +494,27 @@ def test_the_tracer_takes_another_tool_id_or_says_it_cannot_trace(client_module)
             mon.free_tool_id(3)
     finally:
         mon.free_tool_id(4)
+
+
+def test_an_emit_after_close_says_so_instead_of_raising(tmp_path):
+    emitter = bootstrap.Emitter(str(tmp_path / "e.ndjson"))
+    assert emitter.emit(event="x") is True
+    emitter.close()
+    assert emitter.emit(event="late") is False
+
+
+def test_an_object_whose_repr_fails_is_still_reported(harness, stray_hooks):
+    _, events = stray_hooks
+
+    class Broken:
+        def __repr__(self):
+            raise RuntimeError("no repr")
+
+    try:
+        raise KeyError("in __del__")
+    except KeyError as e:
+        error = e
+    sys.unraisablehook(types.SimpleNamespace(exc_type=KeyError, exc_value=error, exc_traceback=error.__traceback__,
+                                             err_msg=None, object=Broken()))
+    [ev] = [e for e in events() if e["event"] == "stray"]
+    assert ev["traceback"].startswith("Exception ignored in: <object repr() failed>")

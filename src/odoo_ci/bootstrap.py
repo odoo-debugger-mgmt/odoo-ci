@@ -67,11 +67,15 @@ class Emitter:
         self._lock = threading.Lock()
         self.closed = False
 
-    def emit(self, **event) -> None:
+    def emit(self, **event) -> bool:
+        """Write one event; False once closed (a thread dying at interpreter shutdown)."""
         line = json.dumps(event, default=str)
         with self._lock:
+            if self.closed:
+                return False
             self._fh.write(line + "\n")
             self._fh.flush()
+        return True
 
     def close(self) -> None:
         with self._lock:
@@ -242,11 +246,11 @@ def install_stray_hooks(emitter: Emitter) -> None:
     thread_hook, unraisable_hook = threading.excepthook, sys.unraisablehook
 
     def emitted(header: str, exc_type, exc_value, exc_tb) -> bool:
-        if emitter.closed:
+        try:
+            block = header + "\n" + "".join(traceback.format_exception(exc_type, exc_value, exc_tb)).rstrip("\n")
+            return emitter.emit(event="stray", traceback=block, test=CURRENT[0])
+        except Exception:  # never lose the original exception to a failure of this hook: Python prints it
             return False
-        block = header + "\n" + "".join(traceback.format_exception(exc_type, exc_value, exc_tb)).rstrip("\n")
-        emitter.emit(event="stray", traceback=block, test=CURRENT[0])
-        return True
 
     def on_thread_exception(args) -> None:
         if args.exc_type is SystemExit:
@@ -257,7 +261,14 @@ def install_stray_hooks(emitter: Emitter) -> None:
 
     def on_unraisable(args) -> None:
         header = args.err_msg or "Exception ignored in"
-        header = f"{header}: {args.object!r}" if args.object is not None else f"{header}:"
+        if args.object is not None:
+            try:
+                shown = repr(args.object)
+            except Exception:  # as CPython's own hook
+                shown = "<object repr() failed>"
+            header = f"{header}: {shown}"
+        else:
+            header = f"{header}:"
         if not emitted(header, args.exc_type, args.exc_value, args.exc_traceback):
             unraisable_hook(args)
 
