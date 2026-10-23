@@ -36,7 +36,7 @@ from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_
                        specs_for_failures, specs_for_modules, specs_without_modules, worker_tags)
 from .uncommitted import find_uncommitted, stored_json, uncommitted_warning
 from .venvcheck import probe, requirement_files, venv_warning
-from .worker import run_odoo, stray_tracebacks, tail_lines
+from .worker import run_odoo, stray_blocks, tail_lines
 
 _logger = logging.getLogger(__name__)
 
@@ -230,20 +230,23 @@ class WarningCollector:
 
 
 def stray_traceback_results(out: Path, worker: int | None) -> list[dict]:
-    """Tracebacks Odoo printed without logging them (see worker.stray_tracebacks): one `stderr`
+    """Tracebacks Odoo printed without logging them (see worker.stray_blocks): one `stderr`
     error per distinct fingerprint, saying how many times it was printed."""
-    return stray_results(stray_tracebacks(out), worker, out)
+    return stray_results(stray_blocks(out), worker, out)
 
 
-def stray_results(blocks: list[str], worker: int | None, logfile: Path) -> list[dict]:
-    """`stderr` results for printed traceback `blocks` read from `logfile`."""
+def stray_results(blocks: list[str | tuple[str, str | None]], worker: int | None, logfile: Path) -> list[dict]:
+    """`stderr` results for printed traceback `blocks` read from `logfile`: a block, or a (block, test
+    id) pair when bootstrap knew the test that was running (the first one names the result)."""
     found: dict[str, dict] = {}
     counts: dict[str, int] = {}
-    for block in blocks:
+    for entry in blocks:
+        block, test = (entry, None) if isinstance(entry, str) else entry
         exception = last_line(block)
         fp = result_fingerprint("stderr", None, block)
         counts[fp] = counts.get(fp, 0) + 1
-        found.setdefault(fp, {"test_id": "stderr", "module": None, "klass": None, "method": None,
+        during = parse_test_id(test) if test else {"module": None, "klass": None, "method": None}
+        found.setdefault(fp, {"test_id": "stderr", **during,
                               "status": "error", "duration": None, "message": exception,
                               "traceback": block, "log_tail": None, "worker": worker,
                               "logfile": str(logfile), "fingerprint": fp})

@@ -13,6 +13,8 @@ Writes one JSON object per line to FILE:
    "test": id|null}   (ERROR/CRITICAL records, and records below WARNING with a traceback)
   {"event": "log_warning", "logger": str, "level": str, "message": str, "traceback": str|null,
    "test": id|null}   (WARNING records: runbot turns the build yellow on any)
+  {"event": "stray", "traceback": str, "test": id|null}   (an exception that ended a thread, or that
+   could not be raised, which Python would print: header line, then the traceback)
   {"event": "trace", "test": id, "functions": [[path, qualname], ...]}   (with ODOOCI_TRACE_ROOTS: the client
    functions the test reached, path relative to its root's parent; Python 3.12+)
   {"event": "exit", "code": int}
@@ -61,6 +63,7 @@ class Emitter:
     def __init__(self, path: str):
         self._fh = open(path, "a", encoding="utf-8")  # noqa: SIM115 - closed in close()
         self._lock = threading.Lock()
+        self.closed = False
 
     def emit(self, **event) -> None:
         line = json.dumps(event, default=str)
@@ -70,6 +73,7 @@ class Emitter:
 
     def close(self) -> None:
         with self._lock:
+            self.closed = True
             self._fh.close()
 
 
@@ -196,6 +200,38 @@ def install_hooks(result_cls, emitter: Emitter, tracer: Tracer | None = None) ->
         setattr(result_cls, fn.__name__, fn)
 
 
+def install_stray_hooks(emitter: Emitter) -> None:
+    """Report what Python prints without logging, an exception that ends a thread
+    (`threading.excepthook`) or that cannot be raised (`sys.unraisablehook`: `__del__`, a callback),
+    as `stray` events naming the running test, in the text Python's own hooks print. Runbot fails on
+    these tracebacks in its output; printed, they could only be found in the output file, with no
+    test. Once the emitter is closed (interpreter shutdown), Python's hooks print them again."""
+    thread_hook, unraisable_hook = threading.excepthook, sys.unraisablehook
+
+    def emitted(header: str, exc_type, exc_value, exc_tb) -> bool:
+        if emitter.closed:
+            return False
+        block = header + "\n" + "".join(traceback.format_exception(exc_type, exc_value, exc_tb)).rstrip("\n")
+        emitter.emit(event="stray", traceback=block, test=CURRENT[0])
+        return True
+
+    def on_thread_exception(args) -> None:
+        if args.exc_type is SystemExit:
+            return
+        name = args.thread.name if args.thread is not None else threading.get_ident()
+        if not emitted(f"Exception in thread {name}:", args.exc_type, args.exc_value, args.exc_traceback):
+            thread_hook(args)
+
+    def on_unraisable(args) -> None:
+        header = args.err_msg or "Exception ignored in"
+        header = f"{header}: {args.object!r}" if args.object is not None else f"{header}:"
+        if not emitted(header, args.exc_type, args.exc_value, args.exc_traceback):
+            unraisable_hook(args)
+
+    threading.excepthook = on_thread_exception
+    sys.unraisablehook = on_unraisable
+
+
 class ErrorLogHandler(logging.Handler):
     """Reports the log records runbot reacts to, except test results.
     - `log_error`: ERROR and CRITICAL records, and records below WARNING that carry a traceback
@@ -251,6 +287,7 @@ def main(argv: list[str] | None = None) -> int:
         if tracer is not None:
             tracer.install()
         install_hooks(odoo_result.OdooTestResult, emitter, tracer)
+        install_stray_hooks(emitter)
         logging.getLogger().addHandler(ErrorLogHandler(emitter))
         sys.argv = [os.path.join(ns.odoo_src, "odoo-bin"), *rest]
         odoo.cli.main()

@@ -1,3 +1,4 @@
+import json
 import sys
 import threading
 import time
@@ -178,3 +179,18 @@ def test_a_traceback_at_the_start_or_right_after_another_has_no_line_before(tmp_
 def test_extra_environment_reaches_odoo(tmp_path, fake):
     run(tmp_path, fake, [], extra_env={"ODOOCI_TRACE_ROOTS": "/repo/psae_x"})
     assert "ODOOCI_TRACE_ROOTS=/repo/psae_x" in (tmp_path / "out").read_text()
+
+
+def test_stray_blocks_reads_the_events_next_to_the_out_file(tmp_path):
+    from odoo_ci.worker import stray_blocks
+
+    out = tmp_path / "worker-0.out"
+    out.write_text('Traceback (most recent call last):\n  File "/a.py", line 1, in f\nKeyError: 1\n')
+    hooked = "Exception in thread cron0:\nTraceback (most recent call last):\n  File \"/b.py\", line 2, in g\nValueError: 2"
+    (tmp_path / "worker-0.events").write_text(
+        '{"event": "start", "test": "t1"}\n'
+        + json.dumps({"event": "stray", "traceback": hooked, "test": "t1"}) + "\n")
+
+    assert stray_blocks(out) == [
+        ('Traceback (most recent call last):\n  File "/a.py", line 1, in f\nKeyError: 1', None), (hooked, "t1")]
+    assert stray_blocks(tmp_path / "missing.out") == []

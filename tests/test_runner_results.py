@@ -267,3 +267,14 @@ def test_an_install_failure_prefers_a_record_with_a_traceback():
 def test_an_install_failure_never_shows_an_info_traceback_over_an_error():
     from odoo_ci.runner import install_traceback
     assert install_traceback([{"level": "INFO", "traceback": "TB info"}, {"level": "ERROR", "traceback": None}]) is None
+
+
+def test_stray_results_name_the_test_the_traceback_happened_in(tmp_path):
+    tb = "Exception in thread cron0:\nTraceback (most recent call last):\n  File \"/b.py\", line 2, in g\nValueError: 2"
+    test = "odoo.addons.acme.tests.test_x.TestX.test_y"
+
+    [r] = stray_results([(tb, test), (tb, "odoo.addons.acme.tests.test_x.TestX.test_z")], 3, tmp_path / "w.out")
+
+    assert (r["test_id"], r["module"], r["klass"], r["method"]) == ("stderr", "acme", "TestX", "test_y")
+    assert r["message"] == "ValueError: 2 (printed 2 times)"
+    assert r["fingerprint"] == stray_results([tb], 3, tmp_path / "w.out")[0]["fingerprint"]

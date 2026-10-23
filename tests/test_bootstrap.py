@@ -1,6 +1,8 @@
 import json
 import logging
 import sys
+import threading
+import types
 import unittest
 import unittest.case
 import unittest.suite
@@ -328,3 +330,67 @@ def test_roots_behind_a_symlink_are_traced(tmp_path):
         sys.path.remove(str(tmp_path / "real"))
         sys.modules.pop("psae_y.mod", None)
         sys.modules.pop("psae_y", None)
+
+
+@pytest.fixture
+def stray_hooks(harness):
+    _, emitter, events = harness
+    saved = threading.excepthook, sys.unraisablehook
+    bootstrap.install_stray_hooks(emitter)
+    try:
+        yield emitter, events
+    finally:
+        threading.excepthook, sys.unraisablehook = saved
+
+
+def test_thread_exception_is_an_event_with_the_running_test(harness, stray_hooks, capsys):
+    result, _, events = harness
+
+    def boom():
+        raise RuntimeError("in a thread")
+
+    a = Sample("test_a")
+    result.startTest(a)
+    thread = threading.Thread(target=boom, name="cron0")
+    thread.start()
+    thread.join()
+    result.stopTest(a)
+
+    [ev] = [e for e in events() if e["event"] == "stray"]
+    assert ev["test"] == A_ID
+    lines = ev["traceback"].splitlines()
+    assert lines[0] == "Exception in thread cron0:" and lines[1] == "Traceback (most recent call last):"
+    assert lines[-1] == "RuntimeError: in a thread"
+    assert "Traceback" not in capsys.readouterr().err  # reported once, as an event
+
+
+def test_unraisable_exception_is_an_event(harness, stray_hooks, capsys):
+    _, _, events = harness
+    try:
+        raise KeyError("in __del__")
+    except KeyError as e:
+        error = e
+    sys.unraisablehook(types.SimpleNamespace(exc_type=KeyError, exc_value=error, exc_traceback=error.__traceback__,
+                                             err_msg=None, object="<Thing>"))
+
+    [ev] = [e for e in events() if e["event"] == "stray"]
+    lines = ev["traceback"].splitlines()
+    assert lines[0] == "Exception ignored in: '<Thing>'" and lines[-1] == "KeyError: 'in __del__'"
+    assert ev["test"] is None
+    assert capsys.readouterr().err == ""
+
+
+def test_stray_hooks_hand_over_to_pythons_once_the_emitter_is_closed(harness):
+    _, emitter, _ = harness
+    saved = threading.excepthook, sys.unraisablehook
+    seen = []
+    threading.excepthook = lambda args: seen.append(args.thread.name)
+    try:
+        bootstrap.install_stray_hooks(emitter)
+        emitter.close()
+        thread = threading.Thread(target=lambda: 1 / 0, name="late")
+        thread.start()
+        thread.join()
+    finally:
+        threading.excepthook, sys.unraisablehook = saved
+    assert seen == ["late"]

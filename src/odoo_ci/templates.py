@@ -18,7 +18,7 @@ from .odoo_cmd import OdooEnv, odoo_args
 from .pgdb import PgAdmin
 from .sources import Snapshot, SourceManager
 from .store import Store
-from .worker import run_odoo, stray_tracebacks
+from .worker import run_odoo, stray_blocks
 
 
 @dataclass(frozen=True)
@@ -216,7 +216,7 @@ class TemplateManager:
         if result.cancelled:
             self.pg.drop(tmp)
             raise RunCancelled()
-        return result, events, stray_tracebacks(logdir / "template.out")
+        return result, events, [block for block, _ in stray_blocks(logdir / "template.out")]
 
     def _build(self, key, project_id, env, snapshot, tree, roots, logdir, cancel, params=None) -> Template:
         tmp, final = f"odooci_tmp_{key}", f"odooci_tpl_{key}"

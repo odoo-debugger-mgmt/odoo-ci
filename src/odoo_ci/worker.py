@@ -151,6 +151,25 @@ def stray_tracebacks(path: Path) -> list[str]:
     return blocks
 
 
+def stray_blocks(out: Path) -> list[tuple[str, str | None]]:
+    """What a process printed without logging, as (traceback block, test id): the blocks found in
+    `out`, which name no test, then the `stray` events bootstrap reported in the `.events` file next
+    to it (thread and unraisable exceptions, with the test that was running)."""
+    blocks: list[tuple[str, str | None]] = [(block, None) for block in stray_tracebacks(out)]
+    try:
+        lines = out.with_suffix(".events").read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return blocks
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:  # torn last line of a crashed process
+            continue
+        if event.get("event") == "stray":
+            blocks.append((event["traceback"], event.get("test")))
+    return blocks
+
+
 def install_command(python: Path, packages: list[str]) -> str:
     """How to install `packages` into this venv: pip when it has pip, else uv (uv venvs have none)."""
     names = " ".join(shlex.quote(p) for p in packages)
