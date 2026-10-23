@@ -127,6 +127,10 @@ id prints `{"runs": [<run>, …]}` (newest first).
   results, and for failures stored before 2026-10-22 until the daemon restarts (it fills them in).
 - `base_message`: for a `changed` result, the message of the base branch's failure of the same
   test (or `null` if it had none); `null` for every other result.
+- `odoo_update`: for a `baseline` result that the base branch did not have before the last Odoo
+  update (the previous baseline of the same base commit, on older sources, passed it), the update,
+  e.g. `"odoo 36ae520f → 840e84e9"` (spec §10, "base branch red on current Odoo"); `null` otherwise
+  (since 2026-10-23).
 - `warn`: a WARNING log line (`test_id` `log:<logger>`, `level` `WARNING`): runbot turns the build
   yellow, never red. One result per distinct warning in the run; `klass`/`method`/`worker` say where
   it was first logged. `occurrences`: how many times it was logged in the run (prepare, workers and
@@ -158,7 +162,8 @@ for a traceback logged below WARNING; null otherwise) and `screenshots` (PNG pat
 
 `baseline` is the latest finished baseline for these sources and base commit, or for older Odoo
 sources when the update since touches neither the framework nor a module the baseline ran; it then
-has `carried_from_snapshot` (the sources it ran on).
+has `carried_from_snapshot` (the sources it ran on). Both are `null` for a repo odoo-ci never ran;
+reading the status changes nothing (no project row, no source export).
 `odoo-ci baseline run --json` prints `{"run_id": N}`.
 
 ## Sources (`odoo-ci sources status --json`)
@@ -167,6 +172,9 @@ has `carried_from_snapshot` (the sources it ran on).
 {"versions": {"18.0": {"odoo": {"path": "/home/me/odoo-dev/odoo-18.0", "branch": "origin/18.0", "sha": "…"}}},
  "last_fetch": "1790000000.0", "last_fetch_results": {"18.0/odoo": "ok"}}
 ```
+
+`last_fetch_results` also has `project/<name>` (the fetch of an active project's base branch) and,
+when queueing its baseline failed, `baseline/<name>` with the error.
 
 ## Doctor (`odoo-ci doctor --json`)
 

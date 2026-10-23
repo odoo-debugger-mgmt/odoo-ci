@@ -30,12 +30,6 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - `runner._test_index` loads indexes it does not need (module/changed/fast specs; raw tags). (2026-10-15)
 
 ## Labels and baselines
-- "Base branch red on current Odoo" label after a source update with no client change (Phase 5).
-- Background baselines limited to idle time / configured hours (spec §9).
-- **Labels after a basecheck that left `stderr`/`install` results** (final review, 2026-10-13): `odoo-ci watch` waits up to 15 min for the full baseline; with background baselines off, the warning's "next baseline" never comes on its own (mention `odoo-ci baseline run`). A basecheck that printed the same stray traceback could label it `baseline` directly.
-- Preemption races (`daemon/executor.py`): an interactive run queued between `next_queued()` and setting `_current` does not preempt; a background run that finishes just as it is preempted is requeued anyway and its labels wait for the duplicate; `ensure_baseline` from the executor and fetcher threads can queue two baselines (check-then-insert). (2026-10-07)
-- `GET /baseline` has side effects: it bumps the project's `last_used_at` and may export sources. (2026-10-07)
-- Fetcher hook: a non-`OdooCiError` from `ensure_baseline` aborts `tick` before `last_fetch` is saved; an `OdooCiError` there overwrites the project's successful fetch result. (2026-10-07)
 
 ## Errors and warnings (runbot parity)
 - WARNING lines printed outside logging: not needed. Runbot's `_check_warning` matches WARNING *log lines* only (`build_config.py`); everything else odoo-ci now covers (sweep 1, 2026-10-23). Left: a traceback printed with `traceback.print_exc()` (no hook sees it) names no test.
