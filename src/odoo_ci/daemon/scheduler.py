@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Callable
 
@@ -104,6 +105,7 @@ class Scheduler:
         self.store = store
         self.sources = sources
         self.wake = wake
+        self._baseline_lock = threading.Lock()  # the executor and the fetcher both ensure baselines
 
     def after_run(self, run_id: int) -> None:
         run = self.store.get_run(run_id)
@@ -129,6 +131,11 @@ class Scheduler:
                         version: str) -> int | None:
         if not self.cfg.background_baselines:
             return None
+        with self._baseline_lock:
+            return self._ensure_baseline(project_id, root, snapshot, base_sha, version)
+
+    def _ensure_baseline(self, project_id: int, root: str, snapshot: dict, base_sha: str,
+                         version: str) -> int | None:
         if (find_reference(self.cfg, self.store, project_id, version, snapshot, base_sha)
                 or self.store.pending_baseline(project_id)):
             return None

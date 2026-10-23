@@ -71,6 +71,8 @@ class Executor:
             run = self.store.get_run(run_id)
             cancel = threading.Event()
             with self._lock:
+                if run["mode"] in BACKGROUND_MODES and self.store.has_queued_interactive():
+                    continue  # an interactive run was queued since the pick: it goes first
                 self._current = (run_id, cancel, run["mode"])
             try:
                 self.runner.execute(run_id, cancel)
@@ -81,6 +83,8 @@ class Executor:
                     self._current = None
                     preempted = run_id in self._preempted
                     self._preempted.discard(run_id)
+            if preempted and self.store.get_run(run_id)["status"] != "cancelled":
+                preempted = False  # it finished before the cancel took effect: a finished run
             if preempted and not self._stopping.is_set():
                 new_id = self.store.create_run(run["project_id"], run["mode"], run["args"])
                 self.store.add_warning(run_id, f"preempted by an interactive run; requeued as run {new_id}")

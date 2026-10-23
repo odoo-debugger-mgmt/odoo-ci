@@ -345,3 +345,65 @@ def test_executor_leaves_a_baseline_queued_outside_its_hours(tmp_path):
     executor.stop()
     assert seen == [fast]
     assert store.get_run(baseline)["status"] == "queued"
+
+
+class OrderRunner(FakeRunner):
+    def __init__(self, store, on_execute=None):
+        super().__init__(store)
+        self.order = []
+        self.on_execute = on_execute
+
+    def execute(self, run_id, cancel):
+        self.order.append(run_id)
+        if self.on_execute:
+            self.on_execute(run_id, cancel)
+        super().execute(run_id, cancel)
+
+
+def run_until(executor, seen, wanted, timeout=5):
+    executor.start()
+    executor.wake()
+    deadline = time.monotonic() + timeout
+    while not set(wanted) <= set(seen) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    executor.stop()
+
+
+def test_an_interactive_run_queued_while_a_baseline_is_taken_runs_first(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    baseline = store.create_run(pid, "baseline", {})
+    later = []
+    original = store.next_queued
+
+    def racing_next_queued(**kw):
+        picked = original(**kw)
+        if picked == baseline and not later:  # an interactive run arrives right after the pick
+            later.append(store.create_run(pid, "fast", {}))
+        return picked
+
+    store.next_queued = racing_next_queued
+    seen = []
+    runner = OrderRunner(store)
+    run_until(Executor(store, runner, on_finished=seen.append), seen, [baseline, *later])
+    assert runner.order == [later[0], baseline]
+
+
+def test_a_baseline_that_finished_as_it_was_preempted_is_not_requeued(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    baseline = store.create_run(pid, "baseline", {})
+    holder = {}
+
+    def interactive_arrives(run_id, cancel):
+        if run_id == baseline:
+            holder["fast"] = store.create_run(pid, "fast", {})
+            holder["executor"].wake()  # preempts: sets cancel, but this runner finishes anyway
+
+    seen = []
+    executor = Executor(store, OrderRunner(store, interactive_arrives), on_finished=seen.append)
+    holder["executor"] = executor
+    run_until(executor, seen, [baseline])
+    assert baseline in seen
+    assert [r["id"] for r in store.list_runs() if r["mode"] == "baseline"] == [baseline]
+    assert store.get_run(baseline)["status"] == "failed"

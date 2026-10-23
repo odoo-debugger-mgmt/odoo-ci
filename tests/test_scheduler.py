@@ -491,3 +491,24 @@ def test_the_unlabelled_warning_names_baseline_run_when_background_baselines_are
     scheduler.after_run(check)
 
     assert "odoo-ci baseline run" in store.get_run(source)["warnings"][0]
+
+
+def test_two_threads_ensuring_a_baseline_queue_one(env, monkeypatch):
+    import threading
+
+    store, pid, scheduler, _ = env
+    original = store.pending_baseline
+
+    def slow_pending(project_id):
+        found = original(project_id)
+        time.sleep(0.1)  # both threads see "none pending" before either queues
+        return found
+
+    monkeypatch.setattr(store, "pending_baseline", slow_pending)
+    threads = [threading.Thread(target=scheduler.ensure_baseline, args=(pid, "/repo", SNAP, "b9", "18.0"))
+               for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert queued(store, pid) == [("baseline", None)]
