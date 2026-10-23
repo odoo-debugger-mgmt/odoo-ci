@@ -42,6 +42,7 @@ IGNORED_LOG_FORMATS = {  # Odoo's summaries of test results already reported one
     "Module %s: %d failures, %d errors of %d tests",  # at_install, per module (16.0-19.0)
     "At least one test failed when loading the modules.",  # at_install, end of loading
 }
+MAX_MESSAGE = 4000  # chars of a logged message kept in an event
 HOLDER = re.compile(r"^(?P<method>\w+) \((?P<path>[\w.]+)\)")
 
 CURRENT: list = [None]  # id of the running test; Odoo runs tests one at a time
@@ -200,6 +201,15 @@ def install_hooks(result_cls, emitter: Emitter, tracer: Tracer | None = None) ->
         setattr(result_cls, fn.__name__, fn)
 
 
+def shortened(message: str, limit: int = MAX_MESSAGE) -> str:
+    """`message` within `limit` chars: its start and its end (a py.warnings stack ends with the
+    client's call site), around a note of what was cut."""
+    if len(message) <= limit:
+        return message
+    half = (limit - 40) // 2
+    return f"{message[:half]}\n[… {len(message) - 2 * half} chars cut …]\n{message[-half:]}"
+
+
 def install_stray_hooks(emitter: Emitter) -> None:
     """Report what Python prints without logging, an exception that ends a thread
     (`threading.excepthook`) or that cannot be raised (`sys.unraisablehook`: `__del__`, a callback),
@@ -249,8 +259,8 @@ class ErrorLogHandler(logging.Handler):
         if record.levelname.startswith("_"):
             return
         has_traceback = bool(record.exc_info and record.exc_info[0] is not None)
-        if record.levelno < logging.WARNING and not has_traceback:
-            return
+        if record.levelno < logging.WARNING and not (has_traceback and record.exc_info[2] is not None):
+            return  # below WARNING, only a printed `Traceback` (a raised exception) matters to runbot
         if record.msg in IGNORED_LOG_FORMATS:
             return
         if record.msg == TEST_REPORT_FORMAT and record.args and record.args[0] in ("FAIL", "ERROR"):
@@ -262,7 +272,7 @@ class ErrorLogHandler(logging.Handler):
         tb = "".join(traceback.format_exception(*record.exc_info)) if has_traceback else None
         warning = logging.WARNING <= record.levelno < logging.ERROR
         self.emitter.emit(event="log_warning" if warning else "log_error", logger=record.name,
-                          level=record.levelname, message=message[:4000], traceback=tb,
+                          level=record.levelname, message=shortened(message), traceback=tb,
                           test=CURRENT[0])
 
 

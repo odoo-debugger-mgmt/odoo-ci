@@ -394,3 +394,36 @@ def test_stray_hooks_hand_over_to_pythons_once_the_emitter_is_closed(harness):
     finally:
         threading.excepthook, sys.unraisablehook = saved
     assert seen == ["late"]
+
+
+@pytest.fixture
+def log_events(harness):
+    _, emitter, events = harness
+    logger = logging.getLogger("odoo.addons.acme.models.other")
+    logger.propagate = False
+    logger.setLevel(logging.DEBUG)
+    handler = bootstrap.ErrorLogHandler(emitter)
+    logger.addHandler(handler)
+    yield logger, events
+    logger.removeHandler(handler)
+
+
+def test_info_with_an_unraised_exception_is_not_reported(log_events):
+    # Odoo prints no "Traceback" line for an exception that was never raised: runbot does not react
+    logger, events = log_events
+    logger.info("could not do it", exc_info=ValueError("never raised"))
+    try:
+        raise KeyError("raised")
+    except KeyError:
+        logger.info("this one has a traceback", exc_info=True)
+
+    assert [e["message"] for e in events() if e["event"] == "log_error"] == ["this one has a traceback"]
+
+
+def test_a_long_message_keeps_its_start_and_its_end(log_events):
+    logger, events = log_events
+    logger.warning("start " + "x" * 9000 + " the client call site")
+
+    [ev] = [e for e in events() if e["event"] == "log_warning"]
+    assert ev["message"].startswith("start ") and ev["message"].endswith(" the client call site")
+    assert len(ev["message"]) < 4100 and "chars cut" in ev["message"]
