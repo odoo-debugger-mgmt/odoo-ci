@@ -67,3 +67,10 @@ def test_a_failed_fresh_install_blames_runbot_only_when_it_installs_like_runbot(
     assert "--full" in message
     assert problem == ("at_install part: installing changed, new on a fresh database failed; "
                        "see the 'install' result")
+
+
+def test_exact_modes_skip_the_at_install_tests_of_modules_the_project_lacks():
+    tests = {**TESTS, **index_of(l10n_xx=[("A", False)])}
+    assert plan("tags", ["/l10n_xx", "/changed"], tests=tests, available={"changed", "new", "post_only"}) == \
+        AtInstall(["changed"], ["/changed"])
+    assert plan("tags", ["/l10n_xx"], tests=tests, available={"changed"}) is None

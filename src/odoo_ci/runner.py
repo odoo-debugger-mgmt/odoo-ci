@@ -74,19 +74,25 @@ class AtInstall:
 
 def at_install_plan(mode: str, specs: list[str], *, roots: list[str], to_install: list[str],
                     to_update: list[str], may_install: list[str], skipped: set[str],
-                    tests: dict[str, ModuleIndex], source_mode: str | None = None) -> AtInstall | None:
+                    tests: dict[str, ModuleIndex], source_mode: str | None = None,
+                    available: set[str] | None = None) -> AtInstall | None:
     """Where this run's at_install tests run: never on the prepared database, where modules
     loaded after the tested one already have their columns (a NOT NULL one breaks its INSERTs).
 
     - full/baseline: every client module, every at_install test;
     - tags/failed/basecheck: the modules the specs name, those specs (a raw tag, or a rerun of
-      a full/baseline run (`source_mode`): every client module, as that run had);
+      a full/baseline run (`source_mode`): every client module, as that run had); never a module
+      the project does not have (`available`): installing it would test something runbot never does;
     - module/changed/fast: the modules the run installs or updates, and the auto_install ones
       Odoo added with them on the prepared database; their at_install tests.
     None when the static index says nothing selected is at_install."""
     if mode in FULL_MODES:
         return AtInstall(roots, None, client_modules=True)
     if mode in EXACT_MODES:
+        if available is not None:
+            specs = [s for s in specs if not s.startswith("/") or s[1:].split(":")[0] in available]
+            if not specs:
+                return None
         kept = at_install_specs(specs, tests)
         if kept is None:
             return AtInstall(roots, specs, client_modules=True)
@@ -471,9 +477,15 @@ class Runner:
             snapshot, tree)
         source_mode = self.store.get_run(args["from_run"])["mode"] if mode in ("failed", "basecheck") \
             else None
+        installed_now = available - skipped
+        if mode in EXACT_MODES:
+            for spec in specs:
+                if spec.startswith("/") and spec[1:].split(":")[0] not in installed_now:
+                    self.store.add_warning(run_id, f"{spec}: not installed in this project; its at_install "
+                                                   "tests are not run")
         at_install = at_install_plan(mode, specs, roots=roots, to_install=to_install,
                                      to_update=to_update, may_install=may_install, skipped=skipped,
-                                     tests=tests, source_mode=source_mode)
+                                     tests=tests, source_mode=source_mode, available=installed_now)
 
         self.store.update_run(run_id, phase="tests")
         shards = self._shards(run, specs, index,
