@@ -317,6 +317,12 @@ class Store:
                            (project_id,))
         return rows[0] if rows else None
 
+    def finished_basecheck(self, from_run: int) -> dict | None:
+        """The latest finished (passed/failed) basecheck of run `from_run`'s failures."""
+        rows = self._query(f"{RUN_SELECT} WHERE r.mode = 'basecheck' AND r.status IN ('passed', 'failed') "
+                           "AND json_extract(r.args_json, '$.from_run') = ? ORDER BY r.id DESC LIMIT 1", (from_run,))
+        return rows[0] if rows else None
+
     def pending_baseline(self, project_id: int) -> dict | None:
         rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.mode = 'baseline' "
                            "AND r.status IN ('queued', 'running') ORDER BY r.id DESC LIMIT 1", (project_id,))

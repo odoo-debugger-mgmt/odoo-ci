@@ -287,3 +287,24 @@ def test_every_distinct_warning_is_kept_whatever_the_order(tmp_path):
     for n in range(40):
         found.add(warning_event(f"Field a.f{n}: unknown parameter"), 0, tmp_path / "w.log")
     assert len(found.results()) == 40
+
+
+def test_a_reused_run_keeps_the_sources_warnings(tmp_path):
+    from odoo_ci.runner import Runner
+    from odoo_ci.store import Store
+
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    source = store.create_run(pid, "fast", {})
+    store.add_warning(source, "no module changed compared to the base branch; nothing to run")
+    store.add_warning(source, "results reused from run 1 (same tree, sources, base commit and tests; …)")
+    store.update_run(source, status="passed", workers=2)
+    run = store.create_run(pid, "fast", {})
+
+    Runner(None, store, None, None, None)._reuse(run, store.get_run(source))
+
+    warnings = store.get_run(run)["warnings"]
+    assert "no module changed compared to the base branch; nothing to run" in warnings
+    assert [w for w in warnings if w.startswith("results reused from run")] == [
+        f"results reused from run {source} (same tree, sources, base commit and tests; odoo-ci run --no-reuse "
+        "to run again)"]

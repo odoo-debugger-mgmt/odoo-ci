@@ -129,7 +129,7 @@ class Scheduler:
                 label_against(self.store, run_id, baseline["id"])
                 mark_odoo_breaks(self.store, run_id, baseline)
                 label_warnings(self.store, run_id, self.store.warning_keys(baseline["id"]))
-            elif self.store.failing_keys(run_id):
+            elif self.store.failing_keys(run_id) and not self._label_from_source_check(run):
                 self._queue(run["project_id"], "basecheck", run["project_root"], from_run=run_id)
             self.ensure_baseline(run["project_id"], run["project_root"], run["snapshot"], run["base_sha"],
                                  run["version"])
@@ -163,6 +163,18 @@ class Scheduler:
             label_against(self.store, run_id, baseline["id"])
             mark_odoo_breaks(self.store, run_id, baseline)
             label_warnings(self.store, run_id, warning_keys)
+
+    def _label_from_source_check(self, run: dict) -> bool:
+        """A reused run (same inputs as `reused_from`): its source's basecheck labels it as well, on the
+        same sources and base commit. False when there is none."""
+        if not run.get("reused_from"):
+            return False
+        check = self.store.finished_basecheck(run["reused_from"])
+        if check is None or (check["snapshot"], check["base_sha"]) != (run["snapshot"], run["base_sha"]):
+            return False
+        label_against(self.store, run["id"], check["id"], rerun_only=True)
+        mark_odoo_breaks(self.store, run["id"], check)
+        return True
 
     def _label_from_check(self, check: dict) -> None:
         source = check["args"].get("from_run")

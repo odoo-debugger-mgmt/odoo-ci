@@ -547,3 +547,17 @@ def test_baselines_the_scheduler_queues_are_background_runs(env):
     scheduler.after_run(run)
     [baseline] = [r for r in store.list_runs() if r["mode"] == "baseline"]
     assert baseline["args"]["background"] is True
+
+
+def test_a_reused_run_is_labelled_by_its_sources_basecheck(env):
+    store, pid, scheduler, _ = env
+    source = finished(store, pid, "fast", fails=["test_a"], base="b7")
+    check = finished(store, pid, "basecheck", fails=["test_a"], from_run=source, base="b7")
+    scheduler.after_run(check)
+    reused = finished(store, pid, "fast", fails=["test_a"], base="b7")
+    store.update_run(reused, reused_from=source)
+
+    scheduler.after_run(reused)
+
+    assert labels(store, reused) == {"test_a": "baseline"}
+    assert ("basecheck", reused) not in queued(store, pid)

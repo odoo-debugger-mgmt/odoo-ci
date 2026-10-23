@@ -521,6 +521,9 @@ class Runner:
         """Same inputs as `source`: its results, unlabelled (the scheduler labels them as usual)."""
         self.store.copy_results(source["id"], run_id)
         self.store.update_run(run_id, reused_from=source["id"], workers=source["workers"])
+        for warning in source.get("warnings") or []:  # what the source said ("nothing to run", the venv, …)
+            if not warning.startswith("results reused from run"):
+                self.store.add_warning(run_id, warning)
         self.store.add_warning(run_id, f"results reused from run {source['id']} (same tree, sources, base commit "
                                        "and tests; odoo-ci run --no-reuse to run again)")
         return source["status"]
