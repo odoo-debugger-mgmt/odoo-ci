@@ -494,8 +494,9 @@ def hook_install(
     if mode is None:
         try:
             mode = load_config().hook
-        except OdooCiError:
-            mode = "warn"
+        except OdooCiError as e:
+            typer.echo(f"installed {path}, but {e}: the hook skips pushes until it is fixed")
+            return
     what = ("blocks a push with failures of yours" if mode == "block"
             else "warns about failures of yours; the push goes on")
     typer.echo(f"installed {path} {ui.DOT} it {what} (hook = \"{mode}\") {ui.DOT} skip it once: git push --no-verify")
@@ -538,8 +539,18 @@ def hook_run(
         typer.echo(f"odoo-ci pre-push: testing HEAD in run {run_id} {ui.DOT} skip: git push --no-verify",
                    err=True)
         deadline = time.monotonic() + cfg.hook_timeout
-        run = client.wait(run_id, cfg.hook_timeout)
+
+        def progress(current: dict) -> None:
+            phase = current.get("phase")
+            if current["status"] == "running" and phase:
+                what = "running the tests" if phase == "tests" else ui.PHASES.get(phase, phase)
+                typer.echo(f"odoo-ci pre-push: run {run_id}: {what}", err=True)
+
+        run = client.wait(run_id, cfg.hook_timeout, on_change=progress)
         while ui.labels_pending(run) and time.monotonic() < deadline:
+            if _baseline_held(client, cfg, root):
+                finish("warn", f"run {run_id}: its labels wait for the background baseline, which waits for "
+                               "background_hours: odoo-ci baseline run starts it now")
             time.sleep(5)
             run = client.call("GET", f"/runs/{run_id}")
         if not as_json and run["status"] != "passed":
@@ -560,6 +571,18 @@ def hook_run(
     except Exception as e:  # odoo-ci being unable to test a push never blocks it
         hint = f" (fix: {e.hint})" if isinstance(e, OdooCiError) and e.hint else ""
         finish("warn", f"odoo-ci could not test this push: {e}{hint}; the push goes on")
+
+
+def _baseline_held(client, cfg, root: Path) -> bool:
+    """Whether the repo's pending baseline is a background one outside `background_hours`."""
+    from datetime import datetime
+
+    try:
+        pending = (client.call("GET", "/baseline", params={"repo": str(root)}) or {}).get("pending")
+    except OdooCiError:  # only a reason to stop waiting early: when unsure, keep waiting
+        return False
+    return bool(pending and pending["status"] == "queued" and (pending.get("args") or {}).get("background")
+                and cfg.background_hours is not None and not config_mod.background_allowed(cfg, datetime.now(), None))
 
 
 @hook_app.command("uninstall", epilog=_examples("hook uninstall"))

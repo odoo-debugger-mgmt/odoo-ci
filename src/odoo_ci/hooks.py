@@ -74,11 +74,15 @@ def install_hook(repo: Path, *, force: bool = False) -> Path:
 
 
 def uninstall_hook(repo: Path) -> bool:
-    """Remove odoo-ci's pre-push hook; any other hook stays. Whether one was removed."""
+    """Remove odoo-ci's pre-push hook, putting back the hook `install --force` saved; any other hook
+    stays. Whether one was removed."""
     path = hooks_dir(repo) / "pre-push"
     if not _ours(path):
         return False
     path.unlink()
+    backup = path.with_name(path.name + BACKUP_SUFFIX)
+    if backup.is_file():
+        backup.rename(path)
     return True
 
 

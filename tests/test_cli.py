@@ -1,4 +1,5 @@
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -728,3 +729,51 @@ def test_config_exclusions_reads_the_version_from_the_build_folder_only(tmp_path
     assert result.exit_code == 2 and "--version" in result.output
     bad = runner.invoke(cli.app, ["config", "exclusions", "https://exa mple/x"])
     assert bad.exit_code == 2
+
+
+def test_hook_run_says_what_it_waits_for(fake, tmp_path):
+    repo, refs = hook_repo(tmp_path)
+    fake.final = run_obj("passed")
+    fake.cfg = hook_cfg(tmp_path, hook="warn", hook_timeout=5)
+
+    def wait(run_id, timeout, on_change=None):
+        for phase in ("template", "tests"):
+            on_change(run_obj("running", phase=phase))
+        return fake.final
+
+    fake.wait = wait
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"], input=refs)
+    assert result.exit_code == 0
+    assert "odoo-ci pre-push: run 7: running the tests" in result.output
+    assert json.loads(result.stdout)["decision"] == "pass"
+
+
+def test_hook_run_does_not_wait_for_a_baseline_held_by_background_hours(fake, tmp_path):
+    import datetime as dt
+
+    repo, refs = hook_repo(tmp_path)
+    fake.final = run_obj("failed", labels={"unlabelled": 1}, counts={"fail": 1})
+    fake.responses[("GET", "/runs/7")] = fake.final
+    fake.responses[("GET", "/baseline")] = {"pending": {"id": 9, "status": "queued", "args": {"background": True}}}
+    now = dt.datetime.now()
+    later = (now.hour * 60 + now.minute + 120) % 1440
+    fake.cfg = hook_cfg(tmp_path, hook="block", hook_timeout=30, background_hours=(later, (later + 60) % 1440))
+
+    started = time.monotonic()
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"], input=refs)
+    assert time.monotonic() - started < 10
+    out = json.loads(result.stdout)
+    assert result.exit_code == 0 and out["decision"] == "warn" and "background" in out["reason"]
+
+
+def test_hook_install_says_when_the_config_is_invalid(tmp_path, monkeypatch):
+    from odoo_ci.errors import ConfigError
+
+    repo = make_repo(tmp_path / "psae-x", {"README.md": "x\n"}, branch="18.0-x")
+
+    def broken():
+        raise ConfigError("config.toml: bad value")
+
+    monkeypatch.setattr(cli, "load_config", broken)
+    result = runner.invoke(cli.app, ["hook", "install", "--repo", str(repo)])
+    assert result.exit_code == 0 and "config.toml: bad value" in result.output

@@ -149,3 +149,14 @@ def test_a_global_hooks_path_needs_force(repo, tmp_path, monkeypatch):
     with pytest.raises(ProjectError, match="every repository"):
         install_hook(repo)
     assert install_hook(repo, force=True) == tmp_path / "global-hooks" / "pre-push"
+
+
+def test_uninstall_puts_the_saved_hook_back(repo):
+    foreign = hooks_dir(repo) / "pre-push"
+    foreign.parent.mkdir(parents=True, exist_ok=True)
+    foreign.write_text("#!/bin/sh\necho mine\n")
+    install_hook(repo, force=True)
+
+    assert uninstall_hook(repo) is True
+    assert foreign.read_text() == "#!/bin/sh\necho mine\n"
+    assert not (foreign.parent / "pre-push.odoo-ci-backup").exists()
