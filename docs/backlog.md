@@ -33,18 +33,12 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - "Base branch red on current Odoo" label after a source update with no client change (Phase 5).
 - Background baselines limited to idle time / configured hours (spec §9).
 - **Labels after a basecheck that left `stderr`/`install` results** (final review, 2026-10-13): `odoo-ci watch` waits up to 15 min for the full baseline; with background baselines off, the warning's "next baseline" never comes on its own (mention `odoo-ci baseline run`). A basecheck that printed the same stray traceback could label it `baseline` directly.
-- Warnings whose text varies per run (`Killing chrome descendants-or-self of <pid>`, `A child process was found, terminating it: psutil.Process(pid=…, started=…)`) read `new`; seen in 2 of ~40 of the user's runs. No cap on distinct warnings per logger. (2026-10-15)
 - Preemption races (`daemon/executor.py`): an interactive run queued between `next_queued()` and setting `_current` does not preempt; a background run that finishes just as it is preempted is requeued anyway and its labels wait for the duplicate; `ensure_baseline` from the executor and fetcher threads can queue two baselines (check-then-insert). (2026-10-07)
 - `GET /baseline` has side effects: it bumps the project's `last_used_at` and may export sources. (2026-10-07)
 - Fetcher hook: a non-`OdooCiError` from `ensure_baseline` aborts `tick` before `last_fetch` is saved; an `OdooCiError` there overwrites the project's successful fetch result. (2026-10-07)
 
 ## Errors and warnings (runbot parity)
-- **Attribute stray tracebacks to a test.** `stderr` results name no test. `bootstrap.py` could wrap `threading.excepthook` and `sys.unraisablehook` to emit them as `log_error` events with the running test (and stop printing them, so the `*.out` scan does not count them twice). (2026-10-13)
-- WARNING lines are not collected from runs that stop before their tests (prepare failed, nothing to run, cancelled), nor when printed outside logging. (2026-10-15)
-- Two tracebacks printed back to back: a multi-line exception message's continuation line can become the next block's header (`worker.stray_tracebacks`; display only). (2026-10-14)
-- `fingerprint.FILESYSTEM_ROOTS` is fixed: sources under `/workspaces`, `/app`, `/code` keep their directories. Derive roots from the configured paths. (2026-10-14)
-- `_logger.info(..., exc_info=<unraised exception>)` is reported, though no `Traceback` line is printed. (2026-10-14)
-- `bootstrap` cuts messages at 4,000 chars: a long py.warnings stack loses the client call site at its end (`log_tail` partly makes up for it). (2026-10-15)
+- WARNING lines printed outside logging: not needed. Runbot's `_check_warning` matches WARNING *log lines* only (`build_config.py`); everything else odoo-ci now covers (sweep 1, 2026-10-23). Left: a traceback printed with `traceback.print_exc()` (no hook sees it) names no test.
 
 ## CLI polish
 - `explain` lists specs dropped later because their module is not installed; they differ from `tags_spec`. (2026-10-07)
