@@ -46,13 +46,19 @@ class Fetcher:
                 resolved = resolve_project(Path(project["root"]), self.cfg)
                 fetch(resolved.root, resolved.base_ref)
                 results[key] = "ok"
-                if self.scheduler is not None:
-                    base = merge_base(resolved.root, "HEAD", resolved.base_ref)
-                    snapshot = self.sources.current(resolved.version).shas()
-                    self.scheduler.ensure_baseline(project["id"], str(resolved.root), snapshot, base,
-                                                   resolved.version)
             except OdooCiError as e:
                 results[key] = str(e)
+                continue
+            if self.scheduler is None:
+                continue
+            try:  # its own result: a failure here is not the fetch's, and must not stop the tick
+                base = merge_base(resolved.root, "HEAD", resolved.base_ref)
+                snapshot = self.sources.current(resolved.version).shas()
+                self.scheduler.ensure_baseline(project["id"], str(resolved.root), snapshot, base,
+                                               resolved.version)
+            except Exception as e:
+                _logger.exception("could not queue a baseline for %s", project["name"])
+                results[f"baseline/{project['name']}"] = str(e) or repr(e)
         self.store.set_meta("last_fetch", str(now))
         self.store.set_meta("last_fetch_results", json.dumps(results))
         return True

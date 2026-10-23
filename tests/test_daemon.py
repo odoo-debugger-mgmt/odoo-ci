@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 from types import SimpleNamespace
@@ -426,3 +427,22 @@ def test_baseline_status_does_not_touch_the_project_or_export_sources(api):
     api.http.get("/baseline", params={"repo": str(api.repo)})
     assert api.store.list_projects()[0]["last_used_at"] == used
     assert FakeSources.exports == exports
+
+
+def test_a_baseline_error_does_not_hide_the_fetch_result_or_stop_the_tick(tmp_path):
+    repo = make_repo(tmp_path / "psae-acme", {"a/__manifest__.py": manifest()}, branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    store = Store(tmp_path / "s.sqlite")
+    store.upsert_project(repo, "psae-acme", "18.0")
+
+    def broken(*args):
+        raise RuntimeError("store locked")
+
+    Fetcher(cfg, store, FakeSources(), scheduler=SimpleNamespace(ensure_baseline=broken)).tick(1_000_000.0)
+
+    results = json.loads(store.get_meta("last_fetch_results"))
+    assert results["project/psae-acme"] == "ok"
+    assert "store locked" in results["baseline/psae-acme"]
+    assert store.get_meta("last_fetch") == str(1_000_000.0)
