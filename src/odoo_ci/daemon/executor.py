@@ -13,10 +13,12 @@ _logger = logging.getLogger(__name__)
 
 
 class Executor:
-    def __init__(self, store: Store, runner, on_finished: Callable[[int], None] | None = None):
+    def __init__(self, store: Store, runner, on_finished: Callable[[int], None] | None = None,
+                 may_run_background: Callable[[], bool] = lambda: True):
         self.store = store
         self.runner = runner
         self.on_finished = on_finished
+        self.may_run_background = may_run_background  # configured hours / idle time (spec §9)
         self._wake = threading.Event()
         self._stopping = threading.Event()
         self._lock = threading.Lock()
@@ -61,8 +63,8 @@ class Executor:
 
     def _loop(self) -> None:
         while not self._stopping.is_set():
-            run_id = self.store.next_queued()
-            if run_id is None:
+            run_id = self.store.next_queued(background=self.may_run_background())
+            if run_id is None:  # also a baseline waiting for its hours: checked again within a minute
                 self._wake.wait(5)
                 self._wake.clear()
                 continue

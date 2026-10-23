@@ -328,3 +328,20 @@ def test_runs_of_a_project_whose_folder_is_gone_can_still_be_listed(api, tmp_pat
     response = api.http.get("/runs", params={"repo": str(gone)})
 
     assert response.status_code == 200 and len(response.json()["runs"]) == 1
+
+
+def test_executor_leaves_a_baseline_queued_outside_its_hours(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    seen = []
+    executor = Executor(store, FakeRunner(store), on_finished=seen.append, may_run_background=lambda: False)
+    executor.start()
+    baseline = store.create_run(pid, "baseline", {})
+    fast = store.create_run(pid, "fast", {})
+    executor.wake()
+    deadline = time.monotonic() + 5
+    while fast not in seen and time.monotonic() < deadline:
+        time.sleep(0.05)
+    executor.stop()
+    assert seen == [fast]
+    assert store.get_run(baseline)["status"] == "queued"

@@ -6,6 +6,7 @@ import os
 import re
 import tomllib
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from psycopg.conninfo import make_conninfo
@@ -89,6 +90,8 @@ class Config:
     hook: str = "warn"  # pre-push hook: "block" refuses a push with failures of yours, "warn" only says so
     hook_timeout: int = 1800  # seconds the pre-push hook waits for its run; then the push goes
     trace: bool = True  # baselines record which client functions each test reaches (impact map; row 15: no cost)
+    background_hours: tuple[int, int] | None = None  # background runs start within (from, to) minutes of the day
+    background_idle_minutes: int = 0  # ... and only this long after the last interactive run
 
 
 def _default_workers() -> int:
@@ -151,7 +154,43 @@ def _config_from(raw: dict, path: Path) -> Config:
         hook=_hook_mode(general.get("hook", "warn"), path),
         hook_timeout=_positive(general.get("hook_timeout", 1800), "hook_timeout", path),
         trace=bool(general.get("trace", True)),
+        background_hours=_hours(general.get("background_hours"), path),
+        background_idle_minutes=_minutes(general.get("background_idle_minutes", 0), "background_idle_minutes", path),
     )
+
+
+HOURS = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$")
+
+
+def _hours(value, where) -> tuple[int, int] | None:
+    """`"20:00-07:00"` (local time, may cross midnight) → (1200, 420) minutes of the day."""
+    if value is None:
+        return None
+    match = HOURS.match(value) if isinstance(value, str) else None
+    if match is None or match.group(1, 2) == match.group(3, 4):
+        raise ConfigError(f"{where}: background_hours must be a range like \"20:00-07:00\", not {value!r}")
+    h1, m1, h2, m2 = map(int, match.groups())
+    return h1 * 60 + m1, h2 * 60 + m2
+
+
+def _minutes(value, name: str, where) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(f"{where}: {name} must be a number of minutes (0 or more), not {value!r}")
+    return value
+
+
+def background_allowed(cfg: Config, now: datetime, last_interactive: float | None) -> bool:
+    """Whether a background run (a baseline) may start at `now` (local time) (spec §9: idle time,
+    configured hours). `last_interactive`: when the last interactive run was queued or finished."""
+    if cfg.background_hours is not None:
+        start, end = cfg.background_hours
+        minute = now.hour * 60 + now.minute
+        inside = start <= minute < end if start < end else (minute >= start or minute < end)
+        if not inside:
+            return False
+    if cfg.background_idle_minutes and last_interactive is not None:
+        return now.timestamp() - last_interactive >= cfg.background_idle_minutes * 60
+    return True
 
 
 def _positive(value, name: str, where) -> int:

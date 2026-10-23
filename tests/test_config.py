@@ -231,3 +231,40 @@ def test_hook_timeout_accepts_seconds_as_floats_but_not_booleans(tmp_path):
     path.write_text("[general]\nhook_timeout = true\n" + MINIMAL)
     with _pytest.raises(ConfigError, match="hook_timeout"):
         load_config(path)
+
+
+def test_background_hours_cross_midnight_and_idle_minutes_wait(tmp_path):
+    from datetime import datetime
+
+    from odoo_ci.config import background_allowed
+
+    path = tmp_path / "config.toml"
+    path.write_text('[general]\nbackground_hours = "20:00-07:30"\nbackground_idle_minutes = 30\n' + MINIMAL)
+    cfg = load_config(path)
+    assert cfg.background_hours == (20 * 60, 7 * 60 + 30) and cfg.background_idle_minutes == 30
+
+    night, morning, day = datetime(2026, 10, 23, 23, 0), datetime(2026, 10, 24, 7, 15), datetime(2026, 10, 23, 12, 0)
+    assert background_allowed(cfg, night, None) and background_allowed(cfg, morning, None)
+    assert not background_allowed(cfg, day, None)
+    assert not background_allowed(cfg, night, night.timestamp() - 10 * 60)  # used 10 min ago
+    assert background_allowed(cfg, night, night.timestamp() - 40 * 60)
+
+
+def test_background_runs_any_time_by_default(tmp_path):
+    from datetime import datetime
+
+    from odoo_ci.config import background_allowed
+
+    path = tmp_path / "config.toml"
+    path.write_text(MINIMAL)
+    cfg = load_config(path)
+    assert cfg.background_hours is None and cfg.background_idle_minutes == 0
+    assert background_allowed(cfg, datetime(2026, 10, 23, 12, 0), datetime(2026, 10, 23, 12, 0).timestamp())
+
+
+@pytest.mark.parametrize("value", ["20-7", "25:00-07:00", "20:00", 20, "08:00-08:00"])
+def test_background_hours_must_be_an_hh_mm_range(tmp_path, value):
+    path = tmp_path / "config.toml"
+    path.write_text(f'[general]\nbackground_hours = {value!r}\n'.replace("'", '"') + MINIMAL)
+    with pytest.raises(ConfigError, match="background_hours"):
+        load_config(path)

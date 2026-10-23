@@ -235,11 +235,19 @@ class Store:
                                (str(project_root), limit))
         return [self._with_counts(r) for r in rows]
 
-    def next_queued(self) -> int | None:
-        """Interactive runs first; background runs (baselines) only when nothing else waits."""
-        rows = self._query("SELECT id FROM runs WHERE status = 'queued' ORDER BY "
+    def next_queued(self, background: bool = True) -> int | None:
+        """Interactive runs first; background runs (baselines) only when nothing else waits, and
+        not at all with `background=False` (outside the configured hours)."""
+        only = "" if background else f"AND mode NOT IN ({_IN(BACKGROUND_MODES)}) "
+        rows = self._query(f"SELECT id FROM runs WHERE status = 'queued' {only}ORDER BY "
                            f"CASE WHEN mode IN ({_IN(BACKGROUND_MODES)}) THEN 1 ELSE 0 END, id LIMIT 1")
         return rows[0]["id"] if rows else None
+
+    def last_interactive_activity(self) -> float | None:
+        """When the latest interactive run was queued or finished (background runs wait for idle time)."""
+        rows = self._query("SELECT MAX(MAX(created_at, COALESCE(finished_at, 0))) AS t FROM runs "
+                           f"WHERE mode NOT IN ({_IN(BACKGROUND_MODES)})")
+        return rows[0]["t"] if rows else None
 
     def queue_info(self, run_id: int) -> dict | None:
         """For a queued run: how many queued runs start before it (same order as next_queued),

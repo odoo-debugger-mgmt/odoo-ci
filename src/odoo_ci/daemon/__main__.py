@@ -4,10 +4,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+from datetime import datetime
 
 import uvicorn
 
-from ..config import load_config
+from ..config import background_allowed, load_config
 from ..pgdb import PgAdmin
 from ..runner import Runner, code_key
 from ..sources import SourceManager
@@ -29,7 +30,9 @@ def main() -> None:
     runner = Runner(cfg, store, sources, TemplateManager(cfg, store, pg, sources), pg)
     code_key()  # the code this daemon runs, hashed now: a reinstall while it runs must not relabel its results
     scheduler = Scheduler(cfg, store, sources)
-    executor = Executor(store, runner, on_finished=scheduler.after_run)
+    executor = Executor(store, runner, on_finished=scheduler.after_run,
+                        may_run_background=lambda: background_allowed(cfg, datetime.now(),
+                                                                       store.last_interactive_activity()))
     scheduler.wake = executor.wake
     executor.start()
     Fetcher(cfg, store, sources, scheduler=scheduler).start()
