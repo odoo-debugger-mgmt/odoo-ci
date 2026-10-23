@@ -449,3 +449,71 @@ def test_tree_key_ignores_editor_and_hidden_files(tmp_path):
     (tree / "a" / ".idea" / "workspace.xml").write_text("junk")
 
     assert tree_key(tree, ["a"], index) == first
+
+
+def gc_store(tmp_path, **cfg_kw):
+    from types import SimpleNamespace
+
+    cfg = make_config(tmp_path / "data", **cfg_kw)
+    store = Store(tmp_path / "s.sqlite")
+    dropped: list[str] = []
+    return cfg, store, SimpleNamespace(drop=dropped.append), dropped
+
+
+def test_gc_keeps_head_templates_per_project(tmp_path):
+    cfg, store, pg, dropped = gc_store(tmp_path)
+    for project in ("a", "b"):
+        pid = store.upsert_project(tmp_path / project, project, "18.0")
+        for i in range(2):
+            store.put_template(f"{project}{i}", f"odooci_tpl_{project}{i}", pid, "ready", installed=["base"],
+                               snapshot={}, tree="/t", kind="head")
+            time.sleep(0.01)
+
+    TemplateManager(cfg, store, pg, FakeSources()).gc()
+
+    assert dropped == [] and len(store.list_templates()) == 4
+
+
+def test_gc_counts_databases_not_carried_rows(tmp_path):
+    cfg, store, pg, dropped = gc_store(tmp_path, max_templates=2)
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    for key, db in (("old", "odooci_tpl_old"), ("mid", "odooci_tpl_mid"), ("carried", "odooci_tpl_mid"),
+                    ("new", "odooci_tpl_new")):  # oldest first; "carried" shares mid's database
+        store.put_template(key, db, pid, "ready", installed=["base"], snapshot={}, tree="/t")
+        time.sleep(0.01)
+
+    TemplateManager(cfg, store, pg, FakeSources()).gc()
+
+    assert dropped == ["odooci_tpl_old"]  # two databases kept: mid's (newest row: carried) and new's
+    assert {t["key"] for t in store.list_templates()} == {"carried", "new"}
+
+
+def test_gc_removes_failed_rows_after_a_day(tmp_path):
+    cfg, store, pg, dropped = gc_store(tmp_path)
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    for key in ("stale", "recent"):
+        store.put_template(key, f"odooci_tpl_{key}", pid, "failed", installed=[], snapshot={}, tree="/t")
+    store._exec("UPDATE templates SET created_at = ?, last_used_at = ? WHERE key = 'stale'",
+                (time.time() - 2 * 86400, time.time() - 2 * 86400))
+
+    TemplateManager(cfg, store, pg, FakeSources()).gc()
+
+    assert {t["key"] for t in store.list_templates()} == {"recent"}
+
+
+def test_tree_key_follows_directory_symlinks_once(tmp_path):
+    from odoo_ci.manifest import ModuleInfo
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "data.xml").write_text("<odoo/>")
+    module = tmp_path / "repo" / "m"
+    module.mkdir(parents=True)
+    (module / "__manifest__.py").write_text("{}")
+    (module / "data").symlink_to(shared, target_is_directory=True)
+    (module / "loop").symlink_to(module, target_is_directory=True)  # must not recurse forever
+    index = {"m": ModuleInfo("m", module, (), False, True)}
+
+    before = tree_key(tmp_path / "repo", ["m"], index)
+    (shared / "data.xml").write_text("<odoo><data/></odoo>")
+    assert tree_key(tmp_path / "repo", ["m"], index) != before

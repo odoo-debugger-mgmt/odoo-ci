@@ -107,7 +107,13 @@ def tree_key(tree: Path, roots: list[str], index: dict[str, ModuleInfo]) -> str:
     digest = hashlib.sha256()
     for name in sorted(r for r in roots if r in index):
         folder = index[name].path
-        for current, dirs, files in os.walk(folder):
+        seen: set[str] = set()  # real directories: a symlink loop is walked once
+        for current, dirs, files in os.walk(folder, followlinks=True):
+            real = os.path.realpath(current)
+            if real in seen:
+                dirs[:] = []
+                continue
+            seen.add(real)
             dirs[:] = sorted(d for d in dirs if d not in SKIPPED_DIRS and not d.startswith("."))
             for file in sorted(f for f in files if not _junk(f)):
                 path = Path(current) / file
@@ -240,16 +246,35 @@ class TemplateManager:
         return Template(key, final, installed, warnings)
 
     def gc(self) -> list[str]:
-        ready = [t for t in self.store.list_templates() if t["status"] == "ready"]  # most recent first
-        base = [t for t in ready if t["kind"] is None]
-        head = [t for t in ready if t["kind"] == "head"]
+        """Keep the `max_templates` most recently used base template databases and `MAX_HEAD_TEMPLATES`
+        head ones per project (databases, not rows: a carried-over row shares its database); per kept
+        database only its newest row. Failed rows go after a day (they only cache the failure)."""
+        rows = self.store.list_templates()  # most recent first
+        ready = [t for t in rows if t["status"] == "ready"]
+        groups = [[t for t in ready if t["kind"] is None]] + [
+            [t for t in ready if t["kind"] == "head" and t["project_id"] == pid]
+            for pid in sorted({t["project_id"] for t in ready if t["kind"] == "head"})]
+        keep_rows: set[str] = set()
+        keep_dbs: set[str] = set()
+        for group, limit in zip(groups, [self.cfg.max_templates] + [MAX_HEAD_TEMPLATES] * (len(groups) - 1)):
+            newest: dict[str, str] = {}
+            for t in group:
+                newest.setdefault(t["dbname"], t["key"])
+            for dbname in list(newest)[:limit]:
+                keep_dbs.add(dbname)
+                keep_rows.add(newest[dbname])
         dropped = []
-        for template in base[self.cfg.max_templates:] + head[MAX_HEAD_TEMPLATES:]:
+        for template in ready:
+            if template["key"] in keep_rows:
+                continue
             self.store.delete_template(template["key"])
-            if any(t["dbname"] == template["dbname"] for t in self.store.list_templates() if t["status"] == "ready"):
-                continue  # a carried-over template still uses this database
-            self.pg.drop(template["dbname"])
-            dropped.append(template["dbname"])
+            if template["dbname"] not in keep_dbs and template["dbname"] not in dropped:
+                self.pg.drop(template["dbname"])
+                dropped.append(template["dbname"])
+        stale = time.time() - 86400
+        for template in rows:
+            if template["status"] == "failed" and (template["last_used_at"] or template["created_at"]) < stale:
+                self.store.delete_template(template["key"])
         keep: set[Path] = set()
         for template in self.store.list_templates():
             keep |= {Path(p) for p in (template["snapshot"] or {}).values()}
