@@ -110,6 +110,9 @@ id prints `{"runs": [<run>, …]}` (newest first).
 ```
 
 - `status`: `pass` | `fail` | `error` | `skip` | `warn`.
+- `test_id` `precommit` (since 2026-10-23): the repo has a `.pre-commit-config.yaml` and
+  `pre-commit run --all-files` failed on an export of `HEAD`, as psxrunbot's precommit build;
+  `log_tail` has its output.
 - `test_id` `install`: the module install/upgrade failed before tests. `log:<logger>`: an ERROR
   log line outside an assertion, or a traceback logged below WARNING (runbot fails on any
   `Traceback` line) (`klass`/`method`: the test running at the time, if any).

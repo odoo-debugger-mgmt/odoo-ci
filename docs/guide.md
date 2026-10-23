@@ -81,6 +81,7 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
   build. `rerun-failed` of a `--full` run starts from the same fresh install (rebuilt when your files
   changed). Other modes start from the base branch's template and update the changed modules:
   confirm a failure that only `--full` shows with `--full`.
+- A repo with a `.pre-commit-config.yaml` gets psxrunbot's precommit check too: `pre-commit run --all-files` on an export of `HEAD` (never in your checkout); a failure is a `precommit` result (install pre-commit, e.g. `pipx install pre-commit`).
 - `odoo-ci status` lists this repo's runs; `odoo-ci status 42` shows one run's summary again.
 - Other modes: `--module NAME` (repeatable), `--tags "/module:Class.test_method"`, `--failed`
   (the failures of this repo's latest run).

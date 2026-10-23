@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import subprocess
 import re
 import shutil
 import threading
@@ -18,7 +19,7 @@ from .changes import analyse_changes
 from .config import Config
 from .errors import OdooCiError, RunCancelled, RunError, ScopeError
 from .fingerprint import last_line, result_fingerprint
-from .gitutil import (changed_paths, content_key, export_tree, is_dirty, merge_base, rev_parse,
+from .gitutil import (changed_paths, content_key, export_tree, is_dirty, merge_base, rev_parse, show_file,
                       upstream_status)
 from .index import ModuleIndex, index_cache_dir, load_index, model_members, orm_members
 from .manifest import ModuleInfo, scan_addons
@@ -107,6 +108,43 @@ def at_install_plan(mode: str, specs: list[str], *, roots: list[str], to_install
     tested = sorted((set(to_install) | set(may_install) | set(to_update)) - skipped)
     kept = at_install_specs(specs_for_modules(tested), tests)
     return AtInstall(install, kept) if kept and install else None
+
+
+PRECOMMIT_CONFIG = ".pre-commit-config.yaml"
+PRECOMMIT_TIMEOUT = 1800
+
+
+def run_precommit(root: Path, head: str, workdir: Path, data_dir: Path, which=shutil.which) -> dict | str | None:
+    """psxrunbot's `precommit` build (gap 13): `pre-commit run --all-files` on an export of `head`
+    when it has a .pre-commit-config.yaml, never in the checkout (hooks rewrite files). An `error`
+    result when it fails, a warning text when pre-commit is not installed, else None."""
+    if show_file(root, head, PRECOMMIT_CONFIG) is None:
+        return None
+    tool = which("pre-commit")
+    if tool is None:
+        return (f"{PRECOMMIT_CONFIG}: psxrunbot runs `pre-commit run --all-files` on this repo; install pre-commit "
+                "(`pipx install pre-commit`) to check it here")
+    shutil.rmtree(workdir, ignore_errors=True)
+    try:
+        export_tree(root, head, workdir)
+        for args in (["init", "-q"], ["add", "-A"]):  # pre-commit needs a git repository: a throwaway one
+            subprocess.run(["git", "-C", str(workdir), *args], check=True, capture_output=True)
+        proc = subprocess.run([tool, "run", "--all-files", "--color", "never"], cwd=workdir, capture_output=True,
+                              text=True, errors="replace", timeout=PRECOMMIT_TIMEOUT,
+                              env={**os.environ, "PRE_COMMIT_HOME": str(data_dir / "pre-commit")})
+    except subprocess.TimeoutExpired:
+        return {"test_id": "precommit", "module": None, "klass": None, "method": None, "status": "error",
+                "message": f"pre-commit run --all-files timed out after {PRECOMMIT_TIMEOUT}s", "log_tail": None}
+    except (subprocess.CalledProcessError, OdooCiError) as e:
+        return f"could not run pre-commit on an export of {head[:12]}: {e}"
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    if proc.returncode == 0:
+        return None
+    output = (proc.stdout + proc.stderr).strip()
+    return {"test_id": "precommit", "module": None, "klass": None, "method": None, "status": "error",
+            "message": f"pre-commit run --all-files failed (exit {proc.returncode}): psxrunbot's precommit build "
+                       "fails the same way", "log_tail": "\n".join(output.splitlines()[-60:])}
 
 
 # warnings about a run itself, not about its inputs: a reused run does not take them over
@@ -484,6 +522,12 @@ class Runner:
             if source is not None:
                 return self._reuse(run_id, source)
 
+        if mode in ("fast", "changed", "module", "tags", "full"):  # the branch's own check, as psxrunbot
+            checked = run_precommit(root, head, rdir / "precommit", self.cfg.data_dir)
+            if isinstance(checked, str):
+                self.store.add_warning(run_id, checked)
+            elif checked is not None:
+                self.store.add_result(run_id, checked)
         self.store.update_run(run_id, phase="prepare")
         prepared = f"odooci_run_{run_id}"
         dbs.append(prepared)

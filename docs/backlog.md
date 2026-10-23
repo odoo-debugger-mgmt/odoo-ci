@@ -6,7 +6,6 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - **Venv parity beyond the requirements.** Runs and doctor compare the venv with every `requirements.txt` and runbot's test packages; doctor also checks runbot's image packages (with `rl-renderPM` beside reportlab 4) and system tools (`faketime`, `ocrmypdf`) (sweep 5, 2026-10-23). Left: the venv's Python version is not compared with the image's (psxrunbot logs name the Docker tag, `odoo:Docker18`, not its Python).
 
 ## Runbot parity (from `docs/measurements/runbot-coverage.md`, 2026-10-20)
-- **pre-commit parity.** psxrunbot runs a `precommit` build (`pre-commit run --all-files`) when the client repo has a `.pre-commit-config.yaml` (gap 13). odoo-ci has no equivalent; none of the 18 repos in `~/Dev/custom` has one (2026-10-21). If one appears: run `pre-commit` in the run's tree and report it like an install failure. (2026-10-21)
 - **Watch the post_install `/module` list.** psxrunbot now passes `/<module>` for every module on the addons path (no effect today). If it switches to runbot's `keep_modified_modules` filter, runbot stops testing unmodified modules and odoo-ci's `--full` tests more than runbot. Check the command line when refreshing the excluded tests. (2026-10-21)
 
 ## Selection
