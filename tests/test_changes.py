@@ -441,7 +441,16 @@ def test_a_changed_class_header_still_touches(tmp_path):
     repo, base = repo_with_module(tmp_path)
     edit(repo, "psae_x/models/sale.py", "class SaleOrder(models.Model):", "class SaleOrder(models.AbstractModel):")
     changes = classify(repo, base)
-    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: class SaleOrder"]}
+    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: bases of SaleOrder changed"]}
+
+
+def test_a_base_class_change_with_a_body_change_is_touched(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "class SaleOrder(models.Model):", "class SaleOrder(models.AbstractModel):")
+    edit(repo, "psae_x/models/sale.py", "return True", "return False")
+    changes = classify(repo, base)
+    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: bases of SaleOrder changed"]}
+    assert changes.additive == {"sale.order": ["psae_x/models/sale.py: own method action_x() in SaleOrder"]}
 
 
 def test_a_field_declared_with_an_imported_class_is_classified_as_a_field(tmp_path):

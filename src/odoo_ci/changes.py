@@ -319,8 +319,10 @@ def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str |
             if lines:
                 changes.notes.append(f"cannot parse {path} ({side} the change): {e.msg} (line {e.lineno}); "
                                      "only its module's tests are selected")
+    rebased: set[str] = set()
     if ctx is not None and trees["before"] is not None and trees["after"] is not None:
         _retargeted(trees["before"], trees["after"], old_lines, new_lines)
+        rebased = _rebased(trees["before"], trees["after"])
     for tree, lines, side in ((trees["before"], old_lines, "before"), (trees["after"], new_lines, "after")):
         if tree is None or not lines:
             continue
@@ -334,7 +336,11 @@ def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str |
                         changes.add("blast", model, f"{path}: {reason} in {node.name}")
                     continue
                 source = (old if side == "before" else new or "").splitlines()
-                for kind, reason in _classify(node, lines, module or "", model, ctx, side == "before", source):
+                classified = _classify(node, lines, module or "", model, ctx, side == "before", source)
+                if node.name in rebased:  # its bases changed: the class header says more than "class X"
+                    changes.add("touched", model, f"{path}: bases of {node.name} changed")
+                    classified = [c for c in classified if c != ("touched", f"class {node.name}")]
+                for kind, reason in classified:
                     changes.add(kind, model, f"{path}: {reason}")
                 _record_functions(changes, node, lines, model, traced_path or path)
 
@@ -357,6 +363,15 @@ def _retargeted(old_tree: ast.Module, new_tree: ast.Module, old_lines: set[int],
             for node, lines in ((old_cls, old_lines), (new_cls, new_lines)):
                 start, end = _span(node)
                 lines.update(range(start, end + 1))
+
+
+def _rebased(old_tree: ast.Module, new_tree: ast.Module) -> set[str]:
+    """Classes present on both sides whose base classes changed (`models.Model` → `models.AbstractModel`,
+    an added mixin class): whatever else changed in them, the class itself changed."""
+    before = {n.name: n for n in ast.walk(old_tree) if isinstance(n, ast.ClassDef)}
+    after = {n.name: n for n in ast.walk(new_tree) if isinstance(n, ast.ClassDef)}
+    return {name for name in before.keys() & after.keys()
+            if [ast.dump(b) for b in before[name].bases] != [ast.dump(b) for b in after[name].bases]}
 
 
 def _depends(text: str | None) -> set[str]:
