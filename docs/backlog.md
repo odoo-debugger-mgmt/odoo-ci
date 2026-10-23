@@ -3,11 +3,9 @@
 Items deferred on purpose, with where they came from. Planned phases (spec "Delivery phases") are not repeated here.
 
 ## Setup and configuration
-- **Venv parity beyond the requirements.** Runs and doctor compare the venv with every `requirements.txt` of the build and runbot's three test packages; doctor also lists `venvcheck.RUNBOT_IMAGE_PACKAGES` (runbot's default image, `dockerfile_data.xml:74`). Left: psxrunbot's own image list may differ from runbot's default (needs a psxrunbot build log); system tools of the image (`faketime`, `ocrmypdf`, `openssl`) are not checked; the venv's Python version is not compared with the image's; `rl-renderPM` (one extra `base` barcode failure in `venv-18.0`) is in neither list. (Step 0; runbot source, 2026-10-13; 2026-10-07; 2026-10-21)
+- **Venv parity beyond the requirements.** Runs and doctor compare the venv with every `requirements.txt` and runbot's test packages; doctor also checks runbot's image packages (with `rl-renderPM` beside reportlab 4) and system tools (`faketime`, `ocrmypdf`) (sweep 5, 2026-10-23). Left: the venv's Python version is not compared with the image's (psxrunbot logs name the Docker tag, `odoo:Docker18`, not its Python).
 
 ## Runbot parity (from `docs/measurements/runbot-coverage.md`, 2026-10-20)
-- **`git archive` drops `export-ignore` files** (`.gitattributes`): runbot never sees them. `odoo-ci run --committed` matches that (it exports with `git archive` too); the uncommitted-files warning does not check it. (2026-10-21)
-- **Files referenced only from XML or Python are `other` in the uncommitted-files warning** (`t-call`/`t-name` templates in a file not listed in the manifest, `file_open(...)`, images in views): runbot still breaks on them. (2026-10-21)
 - **pre-commit parity.** psxrunbot runs a `precommit` build (`pre-commit run --all-files`) when the client repo has a `.pre-commit-config.yaml` (gap 13). odoo-ci has no equivalent; none of the 18 repos in `~/Dev/custom` has one (2026-10-21). If one appears: run `pre-commit` in the run's tree and report it like an install failure. (2026-10-21)
 - **Watch the post_install `/module` list.** psxrunbot now passes `/<module>` for every module on the addons path (no effect today). If it switches to runbot's `keep_modified_modules` filter, runbot stops testing unmodified modules and odoo-ci's `--full` tests more than runbot. Check the command line when refreshing the excluded tests. (2026-10-21)
 
@@ -37,7 +35,7 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 
 ## From the runbot source (2026-10-13)
 Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at `1fc0440c`). psxrunbot's database-side settings (configs, known errors, `.odoorc`) are not in it. Paths below are in that repo.
-- **Excluded tests drift.** Runbot's exclusions are live data (`_disabling_tags`): every known error with `test_tags` set adds `-<tag>`, within its min/max version, and is dropped for a bundle that contains the fixing PR. `DEFAULT_EXCLUDE_TESTS` is a snapshot from 2026-10-21 (16.0 from 2026-10-01). Refresh it from a recent build's command line, maybe with a command that imports them. Recipe (`docs/measurements/runbot-builds-2026-10-21.md`): `curl https://psrunbotNN.odoo.com/runbot/static/build/<id>-<v>/logs/test_post_install.txt` and read line 2; the log hosts have directory listings and no Cloudflare check, unlike `psxrunbot.odoo.com` build pages.
+- **Excluded tests drift.** `DEFAULT_EXCLUDE_TESTS` is a snapshot (2026-10-21; 16.0 from 2026-10-01); `odoo-ci config exclusions <build log>` (sweep 5, 2026-10-23) prints a build's current list. Left: refresh the built-in lists from recent builds now and then.
 - Lower priority: per-module stats parsed from logs (load time, query count; `runbot.build.stat.regex`) to catch query regressions; upgrade testing (restore an older-version dump, `-u all --upgrade-path`, then check no module is left outside installed/uninstalled/uninstallable; `_run_test_upgrade`); lint on added lines only (`_run_semgrep`).
 - Not adopted: Odoo 18+'s native JSON logs (`--log-config` with `odoo.logging.JSONFormatter`, records carry `test.canonical_tag`). `bootstrap.py` already covers 16–19.
 

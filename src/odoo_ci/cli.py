@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 import webbrowser
@@ -51,6 +52,8 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
     "daemon status": [("odoo-ci daemon status", "is it running?")],
     "config init": [("odoo-ci config init", "from ~/Dev/odools.toml, or from the Odoo folders it finds"),
                     ("odoo-ci config init --root ~/work", "look for odoo-<v>, enterprise-<v>, venv-<v> there")],
+    "config exclusions": [("odoo-ci config exclusions https://psrunbot12.odoo.com/runbot/static/build/"
+                           "807576-18-0/logs/test_post_install.txt", "the build's excluded tests, for your config")],
     "hook install": [("odoo-ci hook install", "test each push of this repo (pre-push hook)")],
     "hook uninstall": [("odoo-ci hook uninstall", "remove odoo-ci's pre-push hook")],
     "hook run": [("odoo-ci hook run < refs", "what the hook runs; reads git's pushed refs on stdin")],
@@ -564,6 +567,37 @@ def hook_uninstall(repo: Path = typer.Option(Path("."), "--repo", help="Any path
     """Remove odoo-ci's pre-push hook (another hook is left alone)."""
     removed = uninstall_hook(_repo_root(repo))
     typer.echo("removed the pre-push hook" if removed else "no odoo-ci pre-push hook here")
+
+
+BUILD_NAME = re.compile(r"\d+-(\d+)-(\d+)")  # runbot's build folders: 807576-18-0
+
+
+@config_app.command("exclusions", epilog=_examples("config exclusions"))
+def config_exclusions(
+    source: str = typer.Argument(..., help="A runbot build's log (URL or file), e.g. its test_post_install.txt."),
+    version: Optional[str] = typer.Option(None, "--version", help="The Odoo version (default: from the "
+                                                                  "build name, e.g. 807576-18-0)."),
+):
+    """Print the excluded tests of a runbot build as `exclude_tests` for your config."""
+    import httpx
+
+    try:
+        if source.startswith(("http://", "https://")):
+            text = httpx.get(source, timeout=60, follow_redirects=True).raise_for_status().text
+        else:
+            text = Path(source).expanduser().read_text(errors="replace")
+    except (OSError, httpx.HTTPError) as e:
+        _fail(f"cannot read {source}: {e}", hint="pass a build log URL (https://psrunbotNN.odoo.com/runbot/static/"
+                                                  "build/<id>-<v>/logs/test_post_install.txt) or a downloaded file")
+    exclusions = config_mod.exclusions_from_log(text)
+    if exclusions is None:
+        _fail(f"{source} has no Odoo command line (--test-tags)",
+              hint="use a test step's log: test_at_install.txt or test_post_install.txt")
+    found = BUILD_NAME.search(source)
+    version = version or (f"{found[1]}.{found[2]}" if found else None)
+    if version is None:
+        _fail("cannot tell the Odoo version from the source name", hint="pass --version 18.0")
+    print(config_mod.exclusions_toml(version, exclusions))
 
 
 @config_app.command("init", epilog=_examples("config init"))

@@ -704,3 +704,16 @@ def test_hook_install_with_invalid_settings_says_the_hook_is_installed(tmp_path)
     repo = make_repo(tmp_path / "psae-x", {"README.md": "x\n", ".odoo-ci.toml": 'hook = "blok"\n'}, branch="18.0-x")
     result = runner.invoke(cli.app, ["hook", "install", "--repo", str(repo)])
     assert result.exit_code == 0 and "installed" in result.output and "blok" in result.output
+
+
+def test_config_exclusions_prints_the_toml_for_the_builds_version(tmp_path):
+    from tests.test_config import LOG_LINE
+
+    log = tmp_path / "807576-18-0_logs_test_post_install.txt"
+    log.write_text("x\n" + LOG_LINE)
+    result = runner.invoke(cli.app, ["config", "exclusions", str(log)])
+    assert result.exit_code == 0, result.output
+    assert '[versions."18.0"]' in result.output and "exclude_tests = [" in result.output
+    assert '"-/stock/tests/test_report_tours.py:TestStockReportTour.test_context_from_warehouse_filter",' in result.output
+    bad = runner.invoke(cli.app, ["config", "exclusions", str(tmp_path / "missing.txt")])
+    assert bad.exit_code == 2

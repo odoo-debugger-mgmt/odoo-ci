@@ -7,7 +7,9 @@ run clones it and runs the tests in parallel workers. By default it runs only th
 can affect, and it tells you which failures are yours and which already fail on the base branch.
 
 It behaves like runbot where it matters: runbot's known-broken tests are excluded per version
-(`exclude_tests` in the config; built in for 17.0 and 18.0); at_install tests always run while their
+(`exclude_tests` in the config; built in for 17.0 and 18.0; runbot changes them over time:
+`odoo-ci config exclusions <a recent build's test_post_install.txt URL>` prints the current list to
+paste); at_install tests always run while their
 modules are installed into a fresh database, like runbot's at_install build (a full run, and a
 rerun of its failures, installs every client module there; other runs install only the modules
 they add, update or name, with their dependencies, so `--full` is the exact check); client submodules (e.g. `psae-internal`) are **not** on

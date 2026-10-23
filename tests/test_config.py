@@ -268,3 +268,19 @@ def test_background_hours_must_be_an_hh_mm_range(tmp_path, value):
     path.write_text(f'[general]\nbackground_hours = {value!r}\n'.replace("'", '"') + MINIMAL)
     with pytest.raises(ConfigError, match="background_hours"):
         load_config(path)
+
+
+LOG_LINE = ('2026-10-22 06:19:51,000 26 INFO 807576-18-0-all odoo-bin -d 807576-18-0-all --test-enable '
+            '--test-tags "-:WebSuite.test_unit_desktop,-at_install,/account,/base,'
+            '-.test_unit_desktop[@html_editor/toolbar/should not close cropper while loading media],'
+            '-/stock/tests/test_report_tours.py:TestStockReportTour.test_context_from_warehouse_filter" '
+            '--log-level=test --max-cron-threads=0\n')
+
+
+def test_exclusions_are_read_from_a_build_command_line():
+    from odoo_ci.config import exclusions_from_log
+
+    assert exclusions_from_log("first line\n" + LOG_LINE) == [
+        "-.test_unit_desktop[@html_editor/toolbar/should not close cropper while loading media]",
+        "-/stock/tests/test_report_tours.py:TestStockReportTour.test_context_from_warehouse_filter"]
+    assert exclusions_from_log("no command here") is None

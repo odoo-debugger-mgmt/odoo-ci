@@ -159,6 +159,27 @@ def _config_from(raw: dict, path: Path) -> Config:
     )
 
 
+TEST_TAGS_ARG = re.compile(r'--test-tags[= ](?:"([^"]*)"|(\S+))')
+
+
+def exclusions_from_log(text: str) -> list[str] | None:
+    """The excluded tests of a runbot build, from its log's Odoo command line (`--test-tags`): the
+    `-/module/…` and `-.method[…]` items, not the build's own split (`-at_install`, `-:WebSuite…`).
+    Runbot's exclusions are live data (its known errors); a recent build is the current list. None
+    when the text has no command line."""
+    match = TEST_TAGS_ARG.search(text)
+    if match is None:
+        return None
+    items = (match[1] if match[1] is not None else match[2]).split(",")
+    return list(dict.fromkeys(item for item in items if item.startswith(("-/", "-."))))
+
+
+def exclusions_toml(version: str, exclusions: list[str]) -> str:
+    lines = [f'[versions."{version}"]', "exclude_tests = ["]
+    lines += [f"    {json.dumps(item)}," for item in exclusions]
+    return "\n".join([*lines, "]"])
+
+
 HOURS = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$")
 
 
