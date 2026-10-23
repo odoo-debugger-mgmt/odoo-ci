@@ -540,3 +540,34 @@ def test_an_inherited_view_without_model_touches_its_parents_model(tmp_path):
     assert changes.view_touched == {"sale.order": ["psae_x/views/inherit.xml: view view_order_form_y"]}
     assert changes.views == ["psae_x/views/inherit.xml: view_order_form_y",
                              "psae_x/views/inherit.xml: view_unknown_y"]
+
+
+def test_a_comment_only_edit_inside_a_method_is_additive(tmp_path):
+    repo, base = repo_with_module(tmp_path)
+    edit(repo, "psae_x/models/sale.py", "        return True", "        # always confirm\n        return True")
+    changes = classify(repo, base)
+    assert changes.touched == {} and changes.blast == {}
+    assert changes.additive == {"sale.order": ["psae_x/models/sale.py: comments or blank lines in SaleOrder"]}
+
+
+def test_a_file_starting_with_blank_lines_keeps_old_line_numbers(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    head = '\n\n\nfrom odoo import models\n\n\nclass SaleOrder(models.Model):\n    _inherit = "sale.order"\n'
+    (repo / "psae_x/models/sale.py").write_text(
+        head + '\n    def action_x(self):\n        return 1\n\n    def action_confirm(self):\n        return super().action_confirm()\n')
+    base = commit_all(repo, "blank lines first")
+    (repo / "psae_x/models/sale.py").write_text(head + '\n    def action_x(self):\n        return 1\n')
+    changes = classify(repo, base)
+    assert changes.touched == {"sale.order": ["psae_x/models/sale.py: action_confirm() override in SaleOrder"]}
+    assert changes.additive == {}
+
+
+def test_a_form_feed_does_not_shift_line_numbers(tmp_path):
+    repo, _ = repo_with_module(tmp_path)
+    text = SALE.replace("from odoo import api, fields, models\n", "from odoo import api, fields, models  # \x0c page\n")
+    (repo / "psae_x/models/sale.py").write_text(text)
+    base = commit_all(repo, "a form feed")
+    edit(repo, "psae_x/models/sale.py", "    note_x = fields.Char()\n", "    note_x = fields.Char()\n    # later\n")
+    changes = classify(repo, base)
+    assert changes.touched == {} and changes.additive == {
+        "sale.order": ["psae_x/models/sale.py: comments or blank lines in SaleOrder"]}

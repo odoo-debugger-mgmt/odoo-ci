@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from .gitutil import git
+from .gitutil import git, show_file
 from .index import FIELD_CLASSES, Members, field_call, imported_field_classes, inherit_names, model_names
 from .manifest import ModuleInfo
 from .testspec import changed_modules, module_for_path
@@ -79,7 +79,7 @@ def analyse_changes(repo: Path, base_sha: str, paths: list[str], index: dict[str
         modules.add(module)
         inner = (tree / path).relative_to(index[module].path).parts
         name = inner[-1] if inner else ""
-        old = git(repo, "show", f"{base_sha}:{path}", check=False) or None
+        old = show_file(repo, base_sha, path) or None  # unstripped: leading blank lines keep line numbers
         new = (tree / path).read_text(errors="replace") if (tree / path).is_file() else None
         try:
             if inner and inner[0] == "static":
@@ -116,9 +116,9 @@ def _overlaps(node: ast.AST, lines: set[int]) -> bool:
 def _changed_lines(repo: Path, base_sha: str, path: str, old: str | None,
                    new: str | None, head: str | None = None) -> tuple[set[int], set[int]]:
     if old is None:
-        return set(), set(range(1, len((new or "").splitlines()) + 1))
+        return set(), set(range(1, len(_lines(new or "")) + 1))
     if new is None:
-        return set(range(1, len(old.splitlines()) + 1)), set()
+        return set(range(1, len(_lines(old)) + 1)), set()
     old_lines: set[int] = set()
     new_lines: set[int] = set()
     revs = (base_sha, head) if head else (base_sha,)
@@ -127,6 +127,20 @@ def _changed_lines(repo: Path, base_sha: str, path: str, old: str | None,
         old_lines.update(range(a, a + b))
         new_lines.update(range(c, c + d))
     return old_lines, new_lines
+
+
+def _lines(text: str) -> list[str]:
+    """Lines as git and the parser number them: `str.splitlines` also splits on form feeds."""
+    lines = text.split("\n")
+    return lines[:-1] if lines and lines[-1] == "" else lines
+
+
+def _is_code(source: list[str] | None, line: int) -> bool:
+    """Whether a changed line holds code (not blank, not only a comment)."""
+    if source is None or not 0 < line <= len(source):
+        return True
+    text = source[line - 1].strip()
+    return bool(text) and not text.startswith("#")
 
 
 def _is_required_field(value: ast.expr, names: frozenset[str] = FIELD_CLASSES) -> bool:
@@ -306,8 +320,9 @@ def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
     `existed`: the class is the one before the change (its changed statements were changed or removed)."""
     out: list[tuple[str, str]] = []
     computes = _computed_fields(node, names)
+    code = {line for line in lines if _is_code(source, line)}  # a comment edited inside a method changes nothing
     for stmt in node.body:
-        if not _overlaps(stmt, lines):
+        if not _overlaps(stmt, code):
             continue
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             out.append(_classify_method(stmt, node.name, module, model, ctx, computes))
@@ -329,8 +344,7 @@ def _classify(node: ast.ClassDef, lines: set[int], module: str, model: str,
     if not out and source is not None:  # changed lines between statements: blank or comment lines?
         start, end = _span(node)
         between = [line for line in lines if start < line <= end and 0 < line <= len(source)]
-        if between and all(not source[line - 1].strip() or source[line - 1].strip().startswith("#")
-                           for line in between):
+        if between and not any(_is_code(source, line) for line in between):
             return [("additive", f"comments or blank lines in {node.name}")]
     return out or [("touched", f"class {node.name}")]
 
@@ -367,7 +381,7 @@ def _python(changes: ChangeSet, repo: Path, base_sha: str, path: str, old: str |
                     for reason in _blast_reasons(node, lines, names):
                         changes.add("blast", model, f"{path}: {reason} in {node.name}")
                     continue
-                source = (old if side == "before" else new or "").splitlines()
+                source = _lines(old if side == "before" else new or "")
                 classified = _classify(node, lines, module or "", model, ctx, side == "before", source, names)
                 if node.name in rebased:  # its bases changed: the class header says more than "class X"
                     changes.add("touched", model, f"{path}: bases of {node.name} changed")
