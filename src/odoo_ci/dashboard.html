@@ -58,6 +58,8 @@ const LABELS = [["new", "yours (new)"], ["changed", "changed (fails on the base 
                 [null, "not labelled yet"], ["flaky", "flaky (failed, then passed on a retry)"],
                 ["baseline", "not yours (also failing on the base branch)"]];
 let timer = null;
+let generation = 0;  // the latest route: an older response never replaces its view
+let lastUpdate = null;
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -71,8 +73,15 @@ function el(tag, attrs, ...children) {
 }
 
 async function api(path) {
-  const response = await fetch(path, {headers: {Accept: "application/json"}});
-  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  let response;
+  try {
+    response = await fetch(path, {headers: {Accept: "application/json"}});
+  } catch (error) {  // the daemon is down or restarting
+    throw Object.assign(new Error(`${path}: ${error.message}`), {transient: true});
+  }
+  if (!response.ok) {
+    throw Object.assign(new Error(`${path}: ${response.status}`), {transient: response.status >= 500});
+  }
   return response.json();
 }
 
@@ -116,10 +125,7 @@ function poll(active) {
 async function showRuns() {
   const repo = projectSelect.value;
   const data = await api(`/runs?limit=100${repo ? `&repo=${encodeURIComponent(repo)}` : ""}`);
-  if (!data.runs.length) {
-    view.replaceChildren(el("p", {class: "empty"}, "no runs yet: start one with odoo-ci run"));
-    return poll(false);
-  }
+  if (!data.runs.length) return {nodes: [el("p", {class: "empty"}, "no runs yet: start one with odoo-ci run")], active: false};
   const rows = data.runs.map(run => el("tr", {},
     el("td", {class: "num"}, el("a", {href: `#/run/${run.id}`}, run.id)),
     el("td", {class: "num muted"}, ago(run.created_at)),
@@ -128,11 +134,10 @@ async function showRuns() {
     el("td", {class: run.status}, run.status + (run.phase && run.status === "running" ? ` / ${run.phase}` : "")),
     el("td", {class: "num wide"}, took(run)),
     el("td", {}, resultText(run))));
-  view.replaceChildren(el("table", {},
+  return {nodes: [el("table", {},
     el("thead", {}, el("tr", {}, ["id", "when", "project", "mode", "status", "took", "result"].map(
       (h, i) => el("th", {class: [2, 5].includes(i) ? "wide" : ""}, h)))),
-    el("tbody", {}, rows)));
-  poll(data.runs.some(r => r.status === "queued" || r.status === "running"));
+    el("tbody", {}, rows))], active: data.runs.some(r => r.status === "queued" || r.status === "running")};
 }
 
 async function showRun(id) {
@@ -158,6 +163,7 @@ async function showRun(id) {
     parts.push(el("table", {}, el("tbody", {}, group.map(r => el("tr", {},
       el("td", {class: "num"}, el("a", {href: `#/result/${r.id}`}, r.id)),
       el("td", {}, testName(r)),
+      label === "*" ? el("td", {}, r.label) : null,
       el("td", {class: "muted"}, (r.message || "").split("\n")[0].slice(0, 140)))))));
   }
   if (warns.length) {
@@ -167,8 +173,7 @@ async function showRun(id) {
       el("td", {}, r.label || "not labelled"),
       el("td", {class: "muted"}, `${r.test_id.replace(/^log:/, "")}: ${(r.message || "").split("\n")[0].slice(0, 120)}`))))));
   }
-  view.replaceChildren(...parts);
-  poll(run.status === "queued" || run.status === "running");
+  return {nodes: parts, active: run.status === "queued" || run.status === "running"};
 }
 
 async function showResult(id) {
@@ -185,21 +190,26 @@ async function showResult(id) {
   if (r.klass && r.method && r.test_id !== "install") {
     parts.push(el("p", {class: "muted"}, `rerun: odoo-ci run --tags /${r.module}:${r.klass}.${r.method}`));
   }
-  view.replaceChildren(...parts);
-  poll(false);
+  return {nodes: parts, active: false};
 }
 
 async function route() {
+  const mine = ++generation;
   const [, kind, id] = location.hash.match(/^#\/(run|result)\/(\d+)/) || [];
   try {
-    if (kind === "run") await showRun(id);
-    else if (kind === "result") await showResult(id);
-    else await showRuns();
-    document.getElementById("note").textContent = `updated ${new Date().toLocaleTimeString()}`;
+    const shown = kind === "run" ? await showRun(id) : kind === "result" ? await showResult(id) : await showRuns();
+    if (mine !== generation) return;  // the user went elsewhere meanwhile
+    view.replaceChildren(...shown.nodes);
+    lastUpdate = new Date();
+    document.getElementById("note").textContent = `updated ${lastUpdate.toLocaleTimeString()}`;
+    poll(shown.active);
   } catch (error) {
-    view.replaceChildren(el("p", {class: "empty"}, `could not load: ${error.message} (retrying)`));
-    document.getElementById("note").textContent = `not updated since ${new Date().toLocaleTimeString()}`;
-    poll(true);  // the daemon may be restarting: keep trying
+    if (mine !== generation) return;
+    const again = error.transient === true;  // a restarting daemon: keep trying; a missing run: stop
+    view.replaceChildren(el("p", {class: "empty"}, `could not load: ${error.message}${again ? " (retrying)" : ""}`));
+    document.getElementById("note").textContent = lastUpdate
+      ? `not updated since ${lastUpdate.toLocaleTimeString()}` : "not loaded yet";
+    poll(again);
   }
 }
 
