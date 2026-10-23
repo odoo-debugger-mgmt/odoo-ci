@@ -141,4 +141,24 @@ def test_stored_entries_are_capped_most_important_first():
               [Uncommitted(f"m/f{i:03}.txt", False, "other", "") for i in range(150)]
     stored = stored_json(entries)
     assert len(stored) == STORED == 100
-    assert stored[0] == {"path": "m/a.py", "ignored": False, "effect": "install", "why": "x"}
+    assert stored[0] == {"path": "m/a.py", "ignored": False, "effect": "install", "why": "x", "export_ignored": False}
+
+
+def test_export_ignored_files_are_files_runbot_does_not_see(tmp_path):
+    repo = module_repo(tmp_path, {".gitattributes": "m/data/** export-ignore\nm/data/keep.xml -export-ignore\n",
+                                  "m/data/big.csv": "a", "m/data/keep.xml": "<odoo/>", "m/models.py": ""},
+                       data=["data/big.csv"])
+    assert found(repo) == [Uncommitted("m/data/big.csv", False, "install", "in m's manifest `data`",
+                                       export_ignored=True)]
+    text = uncommitted_warning(found(repo))
+    assert "m/data/big.csv (in m's manifest `data`, export-ignore in .gitattributes)" in text
+
+
+def test_a_file_read_by_code_or_shown_in_a_view_is_not_other(tmp_path):
+    repo = module_repo(tmp_path, {
+        "m/models.py": "def f():\n    return file_open('m/data/rates.csv')\n",
+        "m/views/v.xml": '<odoo><img src="/m/static/img/logo.png"/></odoo>'})
+    write_files(repo, {"m/data/rates.csv": "", "m/static/img/logo.png": "", "m/data/rates.csv.bak": ""})
+    assert found(repo) == [Uncommitted("m/data/rates.csv", False, "tests", "referenced in m/models.py"),
+                           Uncommitted("m/static/img/logo.png", False, "tests", "referenced in m/views/v.xml"),
+                           Uncommitted("m/data/rates.csv.bak", False, "other", "")]

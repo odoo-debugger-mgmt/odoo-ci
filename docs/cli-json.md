@@ -80,9 +80,12 @@ meaning.
   pushed commit, so it will not see them. `effect`: `install` (runbot's install fails: a file in the
   manifest's `data`/`demo`, a `.py` an `__init__.py` imports, a module a committed module depends
   on), `tests` (runbot's tests differ: a test file `tests/__init__.py` imports, a file matching an
-  `assets` glob, a whole module nothing depends on) or `other`. A module whose manifest is not
-  committed is one entry, `"<module>/"`. `ignored`: hidden by `.gitignore` (`git add -f`). `why`
-  says what needs it (`""` for `other`). `[]` when the run did not check (base-branch and
+  `assets` glob, a file another committed file of the module names, like `file_open('m/data/x.csv')`
+  or `<img src="/m/static/x.png">`, a whole module nothing depends on) or `other`. A module whose
+  manifest is not committed is one entry, `"<module>/"`. `ignored`: hidden by `.gitignore`
+  (`git add -f`). `export_ignored` (since 2026-10-23): committed, but `export-ignore` in
+  `.gitattributes`, so `git archive` (runbot's export) leaves it out. `why` says what needs it (`""`
+  for `other`). `[]` when the run did not check (base-branch and
   `--committed` runs, older runs). At most 100 entries, `install` first, then `tests`, then `other`;
   the run's warning counts them all. `node_modules`, `__pycache__`, hidden files and editor leftovers
   are never listed. The run's `warnings` list them too.

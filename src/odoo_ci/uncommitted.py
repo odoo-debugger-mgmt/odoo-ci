@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
 from .errors import ScopeError
-from .gitutil import untracked_files
+from .gitutil import export_ignored, tracked_files, untracked_files
 from .manifest import MANIFEST, ModuleInfo, read_manifest
 
 EFFECTS = ("install", "tests", "other")
@@ -31,6 +31,7 @@ class Uncommitted:
     ignored: bool
     effect: str    # one of EFFECTS
     why: str       # "" for "other"
+    export_ignored: bool = False  # committed, but `git archive` leaves it out (.gitattributes)
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -124,8 +125,31 @@ def _manifest_refs(repo: Path, module: str) -> tuple[dict[str, str], list[tuple[
     return files, globs
 
 
+REFERENCE_SUFFIXES = (".py", ".xml", ".js", ".csv", ".scss", ".css")
+
+
+def _module_texts(repo: Path, module: str) -> dict[str, str]:
+    """The committed text files of a module, by path: where its code names other files."""
+    texts: dict[str, str] = {}
+    for path in tracked_files(repo, [f"{module}/"]):
+        if path.endswith(REFERENCE_SUFFIXES):
+            try:
+                texts[path] = (repo / path).read_text(errors="replace")
+            except OSError:
+                continue
+    return texts
+
+
+def _referenced(path: str, module: str, texts: dict[str, str]) -> str | None:
+    """A committed file of the module that names `path` (`file_open('m/data/x.csv')`, `<img
+    src="/m/static/x.png">`, `data/x.csv` relative to the module), ending at a path boundary."""
+    inner = path.split("/", 1)[1]
+    pattern = re.compile(rf"(?:{re.escape(module)}/)?{re.escape(inner)}(?![\w./-])")
+    return next((name for name, text in sorted(texts.items()) if name != path and pattern.search(text)), None)
+
+
 def _classify(repo: Path, module: str, path: str, refs) -> tuple[str, str]:
-    files, globs = refs
+    files, globs = refs[:2]
     if path in files:
         return "install", f"in {module}'s manifest `{files[path]}`"
     pure = PurePosixPath(path)
@@ -142,6 +166,9 @@ def _classify(repo: Path, module: str, path: str, refs) -> tuple[str, str]:
     for pattern, bundle in globs:
         if asset_matches(pattern, path):
             return "tests", f"in {module}'s manifest `assets` ({bundle})"
+    where = _referenced(path, module, refs[2]())
+    if where:
+        return "tests", f"referenced in {where}"
     return "other", ""
 
 
@@ -168,11 +195,27 @@ def find_uncommitted(repo: Path, roots: list[str], index: dict[str, ModuleInfo])
                 found.append(Uncommitted(f"{module}/", manifest_ignored, "tests",
                                          f"module {module} is not committed: runbot neither installs nor tests it"))
             continue
-        refs = _manifest_refs(repo, module)
+        refs = (*_manifest_refs(repo, module), _texts(repo, module))
         for path in files:
             effect, why = _classify(repo, module, path, refs)
             found.append(Uncommitted(path, path in ignored_set, effect, why))
+    committed = [p for p in tracked_files(repo, [f"{m}/" for m in modules if m not in whole]) if not is_noise(p)]
+    for path in export_ignored(repo, committed):
+        module = path.split("/", 1)[0]
+        effect, why = _classify(repo, module, path, (*_manifest_refs(repo, module), _texts(repo, module)))
+        found.append(Uncommitted(path, False, effect, why, export_ignored=True))
     return sorted(found, key=lambda f: (EFFECTS.index(f.effect), f.path))
+
+
+def _texts(repo: Path, module: str):
+    """The module's committed text files, read on first use (most paths never need them)."""
+    cache: dict[str, str] = {}
+
+    def get() -> dict[str, str]:
+        if not cache:
+            cache.update(_module_texts(repo, module) or {"": ""})
+        return cache
+    return get
 
 
 def stored_json(found: list[Uncommitted]) -> list[dict]:
@@ -181,7 +224,8 @@ def stored_json(found: list[Uncommitted]) -> list[dict]:
 
 
 def _item(f: Uncommitted) -> str:
-    notes = [n for n in (f.why, "ignored by .gitignore" if f.ignored else "") if n]
+    notes = [n for n in (f.why, "ignored by .gitignore" if f.ignored else "",
+                         "export-ignore in .gitattributes" if f.export_ignored else "") if n]
     return f"{f.path} ({', '.join(notes)})" if notes else f.path
 
 

@@ -82,6 +82,27 @@ def untracked_files(repo: Path, pathspecs: list[str]) -> tuple[list[str], list[s
     return sorted(_nul_split(untracked)), sorted(_nul_split(ignored))
 
 
+def tracked_files(repo: Path, pathspecs: list[str]) -> list[str]:
+    """Committed (indexed) files under `pathspecs`, relative to the repo root."""
+    if not pathspecs:
+        return []
+    return sorted(_nul_split(git(repo, "ls-files", "-z", "--", *pathspecs)))
+
+
+def export_ignored(repo: Path, paths: list[str]) -> list[str]:
+    """Those of `paths` that `git archive` leaves out (`export-ignore` in .gitattributes): runbot
+    exports the commit with `git archive`, so it never sees them."""
+    if not paths:
+        return []
+    proc = subprocess.run(["git", "-C", str(repo), "check-attr", "-z", "--stdin", "export-ignore"],
+                          input="\0".join(paths) + "\0", capture_output=True, text=True, encoding="utf-8",
+                          errors="replace")
+    if proc.returncode != 0:
+        raise GitError(f"git check-attr failed in {repo}: {proc.stderr.strip()}")
+    fields = proc.stdout.split("\0")
+    return sorted(fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] == "set")
+
+
 def upstream_status(repo: Path) -> dict | None:
     """How far HEAD is from the branch runbot builds, from local refs only (no fetch).
 
