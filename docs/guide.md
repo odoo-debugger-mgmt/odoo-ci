@@ -74,9 +74,11 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
 - `--full` runs its post_install tests on a fresh install of your tree (`-i` of every client
   module, no tests), as runbot's install build: changed `noupdate` data is loaded, `post_init_hook`s
   run, `migrations/` scripts do not. The first `--full` of a tree builds that install (as long as a
-  template build); a later `--full` of the same files reuses it. Other modes, `rerun-failed`
-  included, start from the base branch's template and update the changed modules: confirm a
-  failure that only `--full` shows with `--full`.
+  template build); a later `--full` of the same files reuses it. What that install logs (errors,
+  warnings, printed tracebacks) is reported in the run: it is your tree, as on runbot's install
+  build. `rerun-failed` of a `--full` run starts from the same fresh install (rebuilt when your files
+  changed). Other modes start from the base branch's template and update the changed modules:
+  confirm a failure that only `--full` shows with `--full`.
 - `odoo-ci status` lists this repo's runs; `odoo-ci status 42` shows one run's summary again.
 - Other modes: `--module NAME` (repeatable), `--tags "/module:Class.test_method"`, `--failed`
   (the failures of this repo's latest run).

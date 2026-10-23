@@ -435,9 +435,10 @@ FRESH_DATA = ("<odoo><data noupdate='1'><record id='partner' model='res.partner'
               "<field name='name'>{name}</field></record></data></odoo>")
 
 
-def fresh_repo(stack, tmp_path):
+def fresh_repo(stack, tmp_path, expect="new"):
     """A module whose `noupdate` record the branch changes: `-u` keeps the old value, a fresh install
-    (runbot's) loads the new one. Committed with "old" at the base; the working tree says "new"."""
+    (runbot's) loads the new one. Committed with "old" at the base; the working tree says "new".
+    Its test expects `expect`."""
     files = {
         "psae_fresh/__init__.py": ("import logging\n\n\ndef post_init(*args):\n"
                                    "    logging.getLogger(__name__).warning('psae_fresh installed')\n"),
@@ -449,7 +450,7 @@ def fresh_repo(stack, tmp_path):
             "@tagged('post_install', '-at_install')\n"
             "class TestFresh(TransactionCase):\n"
             "    def test_the_record_has_the_new_name(self):\n"
-            "        self.assertEqual(self.env.ref('psae_fresh.partner').name, 'new')\n"),
+            f"        self.assertEqual(self.env.ref('psae_fresh.partner').name, {expect!r})\n"),
     }
     repo = make_repo(tmp_path / "psae-fresh", files, branch=f"{stack.version}-fresh")
     add_origin(repo, tmp_path / "psae-fresh-origin.git", ["staging"])
@@ -457,10 +458,10 @@ def fresh_repo(stack, tmp_path):
     return repo
 
 
-def start_in(stack, repo, mode):
+def start_in(stack, repo, mode, from_run=None):
     pid = stack.store.upsert_project(repo, repo.name, stack.version)
     run_id = stack.store.create_run(pid, mode, {"repo": str(repo), "mode": mode, "modules": [], "tags": None,
-                                                "from_run": None, "reuse": False})
+                                                "from_run": from_run, "reuse": False})
     rdir = stack.runner.cfg.data_dir / "runs" / str(run_id)
     shutil.rmtree(rdir, ignore_errors=True)  # run ids restart with each test session's store
     stack.runner.execute(run_id, threading.Event())
@@ -560,3 +561,15 @@ def test_a_traced_baseline_fills_the_impact_map(stack, monkeypatch):
     assert run["status"] in ("passed", "failed"), run["error"]
     rows = stack.store._query("SELECT path, qualname, test FROM impact WHERE run_id = ?", (run["id"],))
     assert rows and all(r["path"].startswith("odooci_fixture") for r in rows), rows[:5]
+
+
+def test_rerun_failed_of_a_full_run_keeps_the_fresh_install(stack, tmp_path):
+    # -u keeps a noupdate record's old value: a rerun on the base template would pass what runbot fails
+    repo = fresh_repo(stack, tmp_path, expect="old")
+
+    full, _ = start_in(stack, repo, "full")
+    rerun, rerun_dir = start_in(stack, repo, "failed", from_run=full["id"])
+
+    for run in (full, rerun):
+        assert outcomes(stack, run["id"])[("TestFresh", "test_the_record_has_the_new_name")] == "fail", run
+    assert not (rerun_dir / "prepare.log").exists()  # no -u on the base template

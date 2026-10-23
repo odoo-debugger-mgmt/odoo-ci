@@ -10,10 +10,6 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - **Files referenced only from XML or Python are `other` in the uncommitted-files warning** (`t-call`/`t-name` templates in a file not listed in the manifest, `file_open(...)`, images in views): runbot still breaks on them. (2026-10-21)
 - **pre-commit parity.** psxrunbot runs a `precommit` build (`pre-commit run --all-files`) when the client repo has a `.pre-commit-config.yaml` (gap 13). odoo-ci has no equivalent; none of the 18 repos in `~/Dev/custom` has one (2026-10-21). If one appears: run `pre-commit` in the run's tree and report it like an install failure. (2026-10-21)
 - **Watch the post_install `/module` list.** psxrunbot now passes `/<module>` for every module on the addons path (no effect today). If it switches to runbot's `keep_modified_modules` filter, runbot stops testing unmodified modules and odoo-ci's `--full` tests more than runbot. Check the command line when refreshing the excluded tests. (2026-10-21)
-- **Modes other than `--full` keep the base install plus `-u`** (gap 3; `--full` installs the head fresh since 2026-10-22). `rerun-failed` of a `--full` run can pass a post_install failure that only a fresh install shows (changed `noupdate` data, `post_init_hook`s, `migrations/` scripts, removed columns). Idea: reuse the run's head template when the tree is unchanged (it is cached per tree).
-
-## Sharding
-- **First-run weights of web's JS suites.** `heuristic_weight` counts `web:WebSuite` and `web:MobileWebSuite` as one browser test each, so a first `--full` can put both on one worker (aimshee: 924 s + 435 s, that worker 47 min, the others 26–32 min). Give HttpCase classes known to run a whole suite a fixed heavy weight, or never pair them. Duration history fixes it from the second run. (`docs/measurements/parity-aimshee-2026-10-23.md`, 2026-10-23)
 
 ## Selection
 - `base:TestReports` is selected when a report action or report template changes (2026-10-22), not yet when a model with a client report changes (needs a model → client reports map; aimshee #6). (2026-10-08)
@@ -24,10 +20,7 @@ Items deferred on purpose, with where they came from. Planned phases (spec "Deli
 - `git()` strips output, so `git show base:path` loses leading blank lines and old-side line numbers can shift by that much. (2026-10-07)
 
 ## at_install part (fresh database)
-- **at_install tests of every module `-m` names.** Module runs run the at_install tests of new/changed modules only; running those of every named module would add a fresh install to every module run. (2026-10-15)
-- tags/failed/basecheck may `-i` modules the project lacks (a fresh install for nothing). (2026-10-15)
-- failed/tags on a dirty tree no longer run the changed modules' at_install tests (the old prepare did). (2026-10-15)
-- `runner._test_index` loads indexes it does not need (module/changed/fast specs; raw tags). (2026-10-15)
+- Kept as decided (sweep 4, 2026-10-23): `-m` runs run the at_install tests of new/changed modules only (every named module would add a fresh install to each module run); `failed`/`tags` on a dirty tree run only their specs (the next fast run covers the changed modules).
 
 ## Labels and baselines
 
@@ -54,11 +47,8 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 - **odoo-ci mode matching that fix.** If psxrunbot adopts trigger dependencies, add a setting that mounts `psae-internal` at its version branch head instead of the pinned submodule commit, so local runs test what runbot does. (2026-10-13)
 
 ## Deferred from the 2026-10-22 reviews (minors)
+- Runs (left after sweep 4, 2026-10-23): `full` reuse still pays `ensure_head` when the head template was evicted; `--full` exports the unused base tree; the first full run indexes every module (27 s cold) and non-full modes parse client modules twice; single-worker runs always clone; carry-over hit rate on a busy branch (measure first); baseline carry-over cannot see modules an update newly brings in.
 - Minors sweep 2: comment/blank-only edits *inside a method* still classify the method (filter blank/comment lines out of the changed lines before `_overlaps`); `.splitlines()` vs git's `\n` line numbering (form feeds); `FIELD_CLASSES` matches any bare `Json(…)`/`Date(…)` call (accept only names imported from `odoo.fields`); `_is_required_field` ignores `Char(required=True)`; bump `INDEX_VERSION` when `class_members` changes; the guide does not say how to see a baseline in backoff.
-- Row 8 (reuse): a reused failed run with no baseline queues another basecheck; `full` reuse still pays `ensure_head` when the head template was evicted; a source that "passed, nothing to run" is reused without its explanation.
-- Rows 11–12: carry-over hit rate is low on a busy branch (ignore `static/`, `tests/`, `i18n` for templates; measure first); baseline carry-over cannot see modules an update newly brings in; gc counts carried rows, not databases; single-worker runs always clone; `stderr` results of a flaky test stay unlabelled; `affected` reason text when a source is missing from the config.
-- Rows 5–6: full mode still exports the unused base tree; `MAX_HEAD_TEMPLATES` is global; `tree_key` does not follow directory symlinks; the guide does not say a head install's results are yours; failed template rows are never removed.
-- Row 9: first full run indexes every module without history (27 s cold); non-full modes parse client modules twice; `_leaves` makes leaves of `setUpClass` rows.
 - Row 10: `additive` lists models whose views changed; `scripts/replay_prs.py` `rule_of` counts them as rule b; `explain` groups a class by its first reason.
 - Rows 13–14: no progress output while the hook waits; `uninstall` does not restore the backup; dashboard requests are not sequenced.
 - Minors sweep 3 review: `hook install` prints `warn` when config.toml exists but is invalid; the dashboard's "not updated since" shows the failure time, its "other labels" group hides the label values, and it retries non-transient errors; `/runs?repo=` matches stored roots exactly (normalize the path); `tree_key` docstring and the redundant `.git` in `SKIPPED_DIRS`.

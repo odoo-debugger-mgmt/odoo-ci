@@ -407,7 +407,11 @@ class Runner:
         scope = compute_scope(roots, index)
         diff_head = head if committed else None
         changed = [] if on_base else changed_modules(changed_paths(root, base, head=diff_head), tree, index)
-        if mode == "full":  # as runbot: the post_install tests run on a fresh install of this tree
+        source_run = self.store.get_run(args["from_run"]) if mode in ("failed", "basecheck") and args.get("from_run") \
+            else None
+        if mode == "full" or (mode == "failed" and source_run and source_run["mode"] == "full"):
+            # as runbot: the post_install tests run on a fresh install of this tree (a rerun of a
+            # `--full` run too: `-u` on the base template would keep what a fresh install changes)
             fresh = self.templates.ensure_head(
                 project_id=run["project_id"], env=env, snapshot=snapshot, tree=tree, roots=roots,
                 scope=scope, index=index, logdir=rdir, cancel=cancel,
