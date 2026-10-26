@@ -620,3 +620,66 @@ def test_stored_fingerprints_are_refreshed_with_the_known_projects_roots(tmp_pat
 
     [r] = reopened.results(run)
     assert r["fingerprint"] == fingerprint.fingerprint('bad value in "a.py"')
+
+
+def passed(store, run_id, name, queries, *, status="pass", path="t"):
+    store.add_result(run_id, {"test_id": f"odoo.addons.m.tests.{path}.C.{name}", "module": "m", "klass": "C",
+                              "method": name, "status": status, "queries": queries})
+
+
+def compared(store, tmp_path, base: dict, head: dict):
+    """Runs whose pass results have these counts (name -> queries), the head compared with the base."""
+    _, base_run = new_run(store, tmp_path / "repo", "baseline")
+    _, head_run = new_run(store, tmp_path / "repo", "fast")
+    for name, queries in base.items():
+        passed(store, base_run, name, queries)
+    for name, queries in head.items():
+        passed(store, head_run, name, queries)
+    store.set_base_queries(head_run, base_run)
+    return base_run, head_run
+
+
+def test_slower_lists_tests_with_clearly_more_queries_than_the_base_run(store, tmp_path):
+    _, head = compared(store, tmp_path, {"t1": 200, "t2": 200, "t3": 100, "t4": 300, "t5": 100},
+                       {"t1": 220, "t2": 219, "t3": 119, "t4": 329, "t5": 300})
+
+    assert [s["method"] for s in store.slower(head)] == ["t5", "t1"]  # +20 at ×1.1 counts; +19 or ×1.097 do not
+    assert store.get_run(head)["slower"][0] == {"test_id": "odoo.addons.m.tests.t.C.t5", "module": "m", "klass": "C",
+                                                "method": "t5", "queries": 300, "base_queries": 100}
+
+
+def test_slower_is_none_when_the_base_run_has_no_counts(store, tmp_path):
+    _, head = compared(store, tmp_path, {"t1": None}, {"t1": 500})
+    assert store.slower(head) is None and store.get_run(head)["slower"] is None
+
+    _, head = compared(store, tmp_path, {"t1": 100}, {"t1": 101})
+    assert store.slower(head) == []
+
+
+def test_failing_tests_are_never_compared(store, tmp_path):
+    _, base = new_run(store, tmp_path / "repo", "baseline")
+    _, head = new_run(store, tmp_path / "repo", "fast")
+    passed(store, base, "t1", 10, status="fail")
+    passed(store, head, "t1", 500)
+    passed(store, base, "t2", 10)
+    passed(store, head, "t2", 500, status="fail")
+    store.set_base_queries(head, base)
+    assert store.slower(head) is None
+
+
+def test_same_class_name_in_two_files_compares_by_test_id(store, tmp_path):
+    _, base = new_run(store, tmp_path / "repo", "baseline")
+    _, head = new_run(store, tmp_path / "repo", "fast")
+    for run_id in (base, head):
+        passed(store, run_id, "test_x", 100, path="f1")
+        passed(store, run_id, "test_x", 500, path="f2")
+    store.set_base_queries(head, base)
+    assert store.slower(head) == []
+
+
+def test_reused_results_keep_counts_but_not_base_counts(store, tmp_path):
+    _, head = compared(store, tmp_path, {"t1": 100}, {"t1": 300})
+    other = store.create_run(store.get_run(head)["project_id"], "fast", {})
+    store.copy_results(head, other)
+    copy = store.results(other)[0]
+    assert (copy["queries"], copy["base_queries"]) == (300, None)

@@ -1,5 +1,6 @@
 from odoo_ci.fingerprint import fingerprint
-from odoo_ci.runner import WarningCollector, head_results, log_error_result, stray_results, stray_traceback_results
+from odoo_ci.runner import (WarningCollector, head_results, log_error_result, result_from_event, stray_results,
+                            stray_traceback_results)
 from odoo_ci.worker import stray_tracebacks
 
 
@@ -341,3 +342,10 @@ def test_a_reused_run_does_not_repeat_its_own_warnings(tmp_path):
 
     warnings = store.get_run(run)["warnings"]
     assert warnings.count("venv lacks x") == 1 and not any(w.startswith("could not check") for w in warnings)
+
+
+def test_result_events_keep_their_query_count_except_in_the_at_install_part(tmp_path):
+    event = {"event": "result", "test": "odoo.addons.m.tests.t.C.test_a", "module": "m", "klass": "C",
+             "method": "test_a", "status": "pass", "duration": 0.1, "queries": 42}
+    assert result_from_event(event, 0, tmp_path / "w.log")["queries"] == 42
+    assert result_from_event(event, 1, tmp_path / "w.log", queries=False)["queries"] is None

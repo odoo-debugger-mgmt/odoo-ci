@@ -277,13 +277,15 @@ def flaky_ids(results: list[dict], retried: dict[str, str]) -> list[int]:
             and f"{r['module']}:{r['klass']}.{r['method']}" in passed]
 
 
-def result_from_event(event: dict, worker: int | None, logfile: Path) -> dict:
+def result_from_event(event: dict, worker: int | None, logfile: Path, *, queries: bool = True) -> dict:
+    """`queries=False`: the at_install part, whose counts are not compared (it installs fewer modules than the
+    baseline's)."""
     failed = event["status"] in ("fail", "error")
     return {"test_id": event["test"], "module": event.get("module"), "klass": event.get("klass"),
             "method": event.get("method"), "status": event["status"], "duration": event.get("duration"),
             "message": event.get("message"), "traceback": event.get("traceback"),
             "log_tail": tail_lines(logfile, 40) if failed else None, "worker": worker,
-            "logfile": str(logfile)}
+            "logfile": str(logfile), "queries": event.get("queries") if queries else None}
 
 
 def log_error_result(event: dict, worker: int | None, logfile: Path) -> dict:
@@ -939,7 +941,7 @@ class Runner:
 
         def on_event(event: dict) -> None:
             if event["event"] == "result":
-                self.store.add_result(run_id, result_from_event(event, worker, log))
+                self.store.add_result(run_id, result_from_event(event, worker, log, queries=False))
             elif event["event"] == "log_error":
                 errors.append(event)
                 for logged in without_known([log_error_result(event, worker, log)], known):
