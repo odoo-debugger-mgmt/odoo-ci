@@ -130,11 +130,18 @@ class Tracer:
         return False
 
     def uninstall(self) -> None:
+        if self.tool is None:
+            return
         mon = sys.monitoring
         mon.set_events(self.tool, 0)
         for event in (mon.events.PY_START, mon.events.PY_RESUME):
             mon.register_callback(self.tool, event, None)
         mon.free_tool_id(self.tool)
+
+    def disarm(self) -> None:
+        """Between suites (at_install: the next module installs): record nothing."""
+        with self._lock:
+            self.armed, self.hits = False, set()
 
     def arm(self) -> None:
         """The tests start: record from now on (what ran before is forgotten, and runs again)."""
@@ -341,8 +348,11 @@ def main(argv: list[str] | None = None) -> int:
             suite_run = odoo_suite.TestSuite.run
 
             def run(self, result, *args, **kwargs):
-                tracer.arm()  # the first suite: setUpClass on, registry load before it off
-                return suite_run(self, result, *args, **kwargs)
+                tracer.arm()  # a suite: setUpClass on; the registry load around suites (at_install: per module) off
+                try:
+                    return suite_run(self, result, *args, **kwargs)
+                finally:
+                    tracer.disarm()
             odoo_suite.TestSuite.run = run
         install_hooks(odoo_result.OdooTestResult, emitter, tracer)
         install_stray_hooks(emitter)

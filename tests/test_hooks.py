@@ -160,3 +160,13 @@ def test_uninstall_puts_the_saved_hook_back(repo):
     assert uninstall_hook(repo) is True
     assert foreign.read_text() == "#!/bin/sh\necho mine\n"
     assert not (foreign.parent / "pre-push.odoo-ci-backup").exists()
+
+
+def test_the_restored_hook_stays_executable(repo):
+    foreign = hooks_dir(repo) / "pre-push"
+    foreign.parent.mkdir(parents=True, exist_ok=True)
+    foreign.write_text("#!/bin/sh\necho mine\n")
+    foreign.chmod(0o755)
+    install_hook(repo, force=True)
+    uninstall_hook(repo)
+    assert os.access(foreign, os.X_OK)

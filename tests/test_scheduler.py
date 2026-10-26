@@ -585,7 +585,8 @@ def test_no_odoo_update_claim_when_the_update_touched_nothing_in_scope(env, monk
     from odoo_ci.daemon import scheduler as scheduler_mod
 
     store, pid, scheduler, _ = env
-    finished(store, pid, "baseline", snapshot=SNAP1, passes=["test_broken"])
+    previous = finished(store, pid, "baseline", snapshot=SNAP1, passes=["test_broken"])
+    store.update_run(previous, tags_spec="/m")
     base = finished(store, pid, "baseline", fails=["test_broken"], snapshot=SNAP2)
     store.update_run(base, tags_spec="/m")
     run = finished(store, pid, "fast", fails=["test_broken"], snapshot=SNAP2)
@@ -611,4 +612,21 @@ def test_a_carried_reference_marks_from_its_own_snapshot(env, monkeypatch):
     scheduler.after_run(run)
 
     assert labels(store, run) == {"test_broken": "baseline"}
+    assert odoo_updates(store, run) == {"test_broken": "odoo o1o1o1o1 → o2o2o2o2"}
+
+
+def test_a_basecheck_reference_still_says_since_the_odoo_update(env, monkeypatch):
+    from odoo_ci.daemon import scheduler as scheduler_mod
+
+    store, pid, scheduler, _ = env
+    previous = finished(store, pid, "baseline", snapshot=SNAP1, passes=["test_broken"])
+    store.update_run(previous, tags_spec="/account,/m")
+    run = finished(store, pid, "fast", fails=["test_broken"], snapshot=SNAP2)
+    check = finished(store, pid, "basecheck", fails=["test_broken"], snapshot=SNAP2, from_run=run)
+    store.update_run(check, tags_spec="/m:C.test_broken")  # a basecheck names only the failures
+    monkeypatch.setattr(scheduler_mod, "affected", lambda cfg, version, old, new, scope:
+                        ["odoo: account (addons/account/models/x.py)"] if "account" in scope else [])
+
+    scheduler.after_run(check)
+
     assert odoo_updates(store, run) == {"test_broken": "odoo o1o1o1o1 → o2o2o2o2"}

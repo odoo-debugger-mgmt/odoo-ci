@@ -777,3 +777,24 @@ def test_hook_install_says_when_the_config_is_invalid(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "load_config", broken)
     result = runner.invoke(cli.app, ["hook", "install", "--repo", str(repo)])
     assert result.exit_code == 0 and "config.toml: bad value" in result.output
+
+
+def test_hook_run_keeps_waiting_while_a_basecheck_labels_the_run(fake, tmp_path):
+    import datetime as dt
+
+    repo, refs = hook_repo(tmp_path)
+    pending = run_obj("failed", labels={"unlabelled": 1}, counts={"fail": 1})
+    labelled = run_obj("failed", labels={"new": 1}, counts={"fail": 1})
+    fake.final = pending
+    answers = iter([pending, labelled])
+    fake.call = lambda method, path, **kw: (
+        {"run_id": 7} if method == "POST" else
+        next(answers, labelled) if path == "/runs/7" else
+        {"runs": [{"id": 8, "mode": "basecheck", "status": "running", "args": {"from_run": 7}}]} if path == "/runs" else
+        {"pending": {"id": 9, "status": "queued", "args": {"background": True}}} if path == "/baseline" else None)
+    now = dt.datetime.now()
+    later = (now.hour * 60 + now.minute + 120) % 1440
+    fake.cfg = hook_cfg(tmp_path, hook="block", hook_timeout=30, background_hours=(later, (later + 60) % 1440))
+
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"], input=refs)
+    assert json.loads(result.stdout)["decision"] == "block", result.stdout  # labelled by the basecheck: yours

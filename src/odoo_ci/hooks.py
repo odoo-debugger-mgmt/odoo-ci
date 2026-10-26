@@ -1,6 +1,7 @@
 """The git pre-push hook: install/uninstall it, and decide whether a run lets a push go."""
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from .errors import ProjectError
@@ -64,7 +65,7 @@ def install_hook(repo: Path, *, force: bool = False) -> Path:
                                hint="odoo-ci hook install --force (it keeps a copy as "
                                     f"pre-push{BACKUP_SUFFIX})")
         if path.exists():
-            path.with_name(path.name + BACKUP_SUFFIX).write_bytes(path.read_bytes())
+            shutil.copy2(path, path.with_name(path.name + BACKUP_SUFFIX))  # with its mode: git skips a hook without +x
     if path.is_symlink():  # never write through a link into the file it points to
         path.unlink()
     path.parent.mkdir(parents=True, exist_ok=True)

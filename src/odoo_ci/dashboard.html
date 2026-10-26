@@ -193,8 +193,14 @@ async function showResult(id) {
   return {nodes: parts, active: false};
 }
 
+let lastRoute = null;
+
 async function route() {
   const mine = ++generation;
+  if (location.hash !== lastRoute) {  // "not updated since" speaks of this view only
+    lastRoute = location.hash;
+    lastUpdate = null;
+  }
   const [, kind, id] = location.hash.match(/^#\/(run|result)\/(\d+)/) || [];
   try {
     const shown = kind === "run" ? await showRun(id) : kind === "result" ? await showResult(id) : await showRuns();
