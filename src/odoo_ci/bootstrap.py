@@ -8,7 +8,8 @@ Writes one JSON object per line to FILE:
   {"event": "start", "test": id, "ts": float}
   {"event": "result", "test": id, "module": str|null, "klass": str|null, "method": str|null,
    "status": "pass"|"fail"|"error"|"skip", "duration": float, "message": str|null,
-   "traceback": str|null}
+   "traceback": str|null, "queries": int}   (`queries`: SQL queries the test ran, from startTest to
+   stopTest; absent for errors with no startTest, such as a failing setUpClass)
   {"event": "log_error", "logger": str, "level": str, "message": str, "traceback": str|null,
    "test": id|null}   (ERROR/CRITICAL records, and records below WARNING with a traceback)
   {"event": "log_warning", "logger": str, "level": str, "message": str, "traceback": str|null,
@@ -170,7 +171,8 @@ class Tracer:
         return [list(hit) for hit in hits]
 
 
-def install_hooks(result_cls, emitter: Emitter, tracer: Tracer | None = None) -> None:
+def install_hooks(result_cls, emitter: Emitter, tracer: Tracer | None = None, queries=None) -> None:
+    """`queries`: a callable returning Odoo's query counter; results then say how many the test ran."""
     state: dict[str, dict] = {}
     orig = {name: getattr(result_cls, name)
             for name in ("startTest", "stopTest", "addError", "addFailure", "addSkip")}
@@ -199,7 +201,7 @@ def install_hooks(result_cls, emitter: Emitter, tracer: Tracer | None = None) ->
     def startTest(self, test):
         test_id = _root_test(test).id()
         state[test_id] = {"t0": time.time(), "status": "pass", "message": None, "traceback": None,
-                          "result": self}
+                          "result": self, "q0": queries() if queries is not None else None}
         CURRENT[0] = test_id
         emitter.emit(event="start", test=test_id, ts=time.time())
         if tracer is not None:
@@ -210,9 +212,10 @@ def install_hooks(result_cls, emitter: Emitter, tracer: Tracer | None = None) ->
         test_id = _root_test(test).id()
         entry = state.pop(test_id, None)
         if entry is not None:
+            counted = {} if queries is None else {"queries": queries() - entry["q0"]}
             emitter.emit(event="result", test=test_id, status=entry["status"],
                          duration=round(time.time() - entry["t0"], 3), message=entry["message"],
-                         traceback=entry["traceback"], **parse_test_id(test_id))
+                         traceback=entry["traceback"], **parse_test_id(test_id), **counted)
             if tracer is not None:
                 emitter.emit(event="trace", test=test_id, functions=tracer.end())
                 tracer.begin()  # re-armed: what runs before the next test (setUpClass) counts for it
@@ -331,6 +334,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         import odoo  # noqa: F401
         import odoo.cli
+        from odoo import sql_db
         from odoo.tests import result as odoo_result
 
         roots = [r for r in os.environ.get("ODOOCI_TRACE_ROOTS", "").split(os.pathsep) if r]
@@ -354,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
                 finally:
                     tracer.disarm()
             odoo_suite.TestSuite.run = run
-        install_hooks(odoo_result.OdooTestResult, emitter, tracer)
+        install_hooks(odoo_result.OdooTestResult, emitter, tracer, queries=lambda: sql_db.sql_counter)
         install_stray_hooks(emitter)
         logging.getLogger().addHandler(ErrorLogHandler(emitter))
         sys.argv = [os.path.join(ns.odoo_src, "odoo-bin"), *rest]
