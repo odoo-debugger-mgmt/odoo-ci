@@ -41,11 +41,23 @@ Previous: `2026-10-26-backlog-sweep.md`. The user picked from the lower-priority
 - Dashboard checked with headless Chrome on a seeded store. The browser pane cannot reach a server started inside
   the sandbox.
 
+## Final review (fresh Opus reviewer)
+- Ready with fixes; no Critical findings. Both fixes were test-first:
+  - a baseline finishing later now also compares passing runs, and runs a basecheck already labelled
+    (`Store.runs_awaiting_comparison`);
+  - an index on `results(run_id, test_id)` makes `set_base_queries` linear: about 1 s per run on a real baseline
+    before, quadratic growth.
+- Deferred minors:
+  - run lists embed the whole `slower` list of each run;
+  - the CLI shows 10 slower tests with no "… N more" line;
+  - same-name classes in two files of a module print the same name.
+
 ## Left
 `docs/backlog.md` "From the runbot source":
 - setUpClass counts are not compared.
 - at_install tests are not counted.
 - Thresholds are measured on 18.0 aimshee only.
+- Also the three deferred minors above.
 
 ## Prompt for the next agent
 ```text

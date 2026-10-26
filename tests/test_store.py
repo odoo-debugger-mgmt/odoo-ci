@@ -683,3 +683,11 @@ def test_reused_results_keep_counts_but_not_base_counts(store, tmp_path):
     store.copy_results(head, other)
     copy = store.results(other)[0]
     assert (copy["queries"], copy["base_queries"]) == (300, None)
+
+
+def test_base_counts_are_looked_up_by_index(store, tmp_path):
+    """set_base_queries looks up each test in the base run: without an index on (run_id, test_id) that is
+    a scan of the base run per test (a second or more per run on a real baseline)."""
+    plan = store._query("EXPLAIN QUERY PLAN SELECT b.queries FROM results b WHERE b.run_id = 1 "
+                        "AND b.status = 'pass' AND b.test_id = 'x' AND b.queries IS NOT NULL LIMIT 1")
+    assert any("results_by_test" in row["detail"] for row in plan), plan

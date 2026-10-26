@@ -173,6 +173,9 @@ class Scheduler:
             mark_odoo_breaks(self.store, run_id, baseline, self.cfg)
             label_warnings(self.store, run_id, warning_keys)
             self.store.set_base_queries(run_id, baseline["id"])
+        for run_id in self.store.runs_awaiting_comparison(baseline["project_id"], baseline["snapshot"],
+                                                          baseline["base_sha"]):
+            self.store.set_base_queries(run_id, baseline["id"])
 
     def _label_from_source_check(self, run: dict) -> bool:
         """A reused run (same inputs as `reused_from`): its source's basecheck labels it as well, on the

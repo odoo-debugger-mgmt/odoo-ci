@@ -667,3 +667,27 @@ def test_a_basecheck_never_compares_counts(env):
     scheduler.after_run(check)
 
     assert store.get_run(source)["slower"] is None
+
+
+def test_a_baseline_finishing_later_compares_passing_runs_too(env):
+    store, pid, scheduler, _ = env
+    waiting = finished(store, pid, "fast", status="passed", passes=["test_a"], queries={"test_a": 300})
+    scheduler.after_run(waiting)
+    baseline = finished(store, pid, "baseline", status="passed", passes=["test_a"], queries={"test_a": 100})
+
+    scheduler.after_run(baseline)
+
+    assert [s["method"] for s in store.get_run(waiting)["slower"]] == ["test_a"]
+
+
+def test_a_baseline_finishing_later_compares_runs_a_basecheck_already_labelled(env):
+    store, pid, scheduler, _ = env
+    source = finished(store, pid, "fast", fails=["test_b"], passes=["test_a"], queries={"test_a": 300})
+    scheduler.after_run(source)
+    scheduler.after_run(finished(store, pid, "basecheck", fails=["test_b"], from_run=source))
+    assert labels(store, source) == {"test_b": "baseline"}
+    baseline = finished(store, pid, "baseline", fails=["test_b"], passes=["test_a"], queries={"test_a": 100})
+
+    scheduler.after_run(baseline)
+
+    assert [s["method"] for s in store.get_run(source)["slower"]] == ["test_a"]

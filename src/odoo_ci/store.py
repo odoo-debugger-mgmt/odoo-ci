@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS results (
 );
 CREATE INDEX IF NOT EXISTS results_by_run ON results(run_id, status);
 CREATE INDEX IF NOT EXISTS results_by_module ON results(module, run_id);
+CREATE INDEX IF NOT EXISTS results_by_test ON results(run_id, test_id);
 CREATE TABLE IF NOT EXISTS templates (
     key TEXT PRIMARY KEY,
     dbname TEXT NOT NULL,
@@ -401,6 +402,18 @@ class Store:
             "WHERE r.project_id = ? AND r.mode NOT IN ('baseline', 'basecheck') "
             "AND r.status IN ('passed', 'failed', 'error') AND r.base_sha = ? AND r.snapshot_json = ? "
             "AND res.status IN ('fail', 'error', 'warn') AND res.label IS NULL ORDER BY r.id",
+            (project_id, base_sha, json.dumps(snapshot, sort_keys=True)))
+        return [r["id"] for r in rows]
+
+    def runs_awaiting_comparison(self, project_id: int, snapshot: dict, base_sha: str) -> list[int]:
+        """Finished non-baseline runs on this key with counted passing tests that no baseline compared yet
+        (a passing run, or one a basecheck labelled, is not awaiting labels)."""
+        rows = self._query(
+            "SELECT r.id FROM runs r WHERE r.project_id = ? AND r.mode NOT IN ('baseline', 'basecheck') "
+            "AND r.status IN ('passed', 'failed', 'error') AND r.base_sha = ? AND r.snapshot_json = ? "
+            "AND EXISTS (SELECT 1 FROM results res WHERE res.run_id = r.id AND res.status = 'pass' "
+            "AND res.queries IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM results res WHERE res.run_id = r.id "
+            "AND res.base_queries IS NOT NULL) ORDER BY r.id",
             (project_id, base_sha, json.dumps(snapshot, sort_keys=True)))
         return [r["id"] for r in rows]
 
