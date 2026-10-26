@@ -67,10 +67,11 @@ def mark_odoo_breaks(store: Store, run_id: int, base_run: dict, cfg: Config | No
                                        base_run["snapshot"])
     if previous is None:
         return
-    if cfg is not None and base_run.get("tags_spec") and base_run.get("version"):
+    scope_spec = previous.get("tags_spec")  # the previous baseline's: every installed module (a basecheck
+    if cfg is not None and scope_spec and base_run.get("version"):  # names only the failures)
         try:  # an update that touched nothing the baseline ran cannot have broken it (flaky, or the venv)
             if not affected(cfg, base_run["version"], previous["snapshot"], base_run["snapshot"],
-                            spec_modules(base_run["tags_spec"].split(","))):
+                            spec_modules(scope_spec.split(","))):
                 return
         except Exception:  # noqa: BLE001 - the sources cannot be compared: keep the claim
             _logger.debug("could not compare %s with %s", previous["snapshot"], base_run["snapshot"], exc_info=True)

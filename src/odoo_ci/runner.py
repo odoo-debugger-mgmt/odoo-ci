@@ -818,11 +818,14 @@ class Runner:
                                            "but runbot runs them")
         problems: list[str] = []
         notices: set[str] = set()  # one warning per distinct notice, whichever process says it
+        notices_lock = threading.Lock()
 
         def notice(event: dict) -> None:
-            if event["message"] not in notices:
+            with notices_lock:
+                if event["message"] in notices:
+                    return
                 notices.add(event["message"])
-                self.store.add_warning(run_id, event["message"])
+            self.store.add_warning(run_id, event["message"])
 
         def work(i: int, specs: list[str]) -> None:
             db = f"{prepared}_w{i}"  # a clone even for one worker: `prepared` stays fresh for retries

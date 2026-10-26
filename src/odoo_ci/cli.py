@@ -547,10 +547,11 @@ def hook_run(
                 typer.echo(f"odoo-ci pre-push: run {run_id}: {what}", err=True)
 
         run = client.wait(run_id, cfg.hook_timeout, on_change=progress)
+        held = False
         while ui.labels_pending(run) and time.monotonic() < deadline:
-            if _baseline_held(client, cfg, root):
-                finish("warn", f"run {run_id}: its labels wait for the background baseline, which waits for "
-                               "background_hours: odoo-ci baseline run starts it now")
+            if _baseline_held(client, cfg, root, run, deadline - time.monotonic()):
+                held = True
+                break
             time.sleep(5)
             run = client.call("GET", f"/runs/{run_id}")
         if not as_json and run["status"] != "passed":
@@ -558,6 +559,9 @@ def hook_run(
                 _show_run(client, run)
             except (Exception, typer.Exit):  # the summary is a courtesy: never a reason to refuse a push
                 pass
+        if held:
+            finish("warn", f"run {run_id}: its labels wait for the background baseline, which waits for "
+                           "background_hours/background_idle_minutes: odoo-ci baseline run starts it now")
         if ui.labels_pending(run):
             finish("warn", f"run {run_id} is still being labelled after the hook's timeout: odoo-ci status {run_id}")
         decision, reason = decide(run, mode)
@@ -573,16 +577,27 @@ def hook_run(
         finish("warn", f"odoo-ci could not test this push: {e}{hint}; the push goes on")
 
 
-def _baseline_held(client, cfg, root: Path) -> bool:
-    """Whether the repo's pending baseline is a background one outside `background_hours`."""
+def _baseline_held(client, cfg, root: Path, run: dict, remaining: float) -> bool:
+    """Whether the run's labels wait only for a background baseline that cannot start within the hook's
+    `remaining` seconds (`background_hours`, `background_idle_minutes` after this very run), and not for a
+    basecheck of its failures."""
     from datetime import datetime
 
     try:
         pending = (client.call("GET", "/baseline", params={"repo": str(root)}) or {}).get("pending")
+        if not (pending and pending["status"] == "queued" and (pending.get("args") or {}).get("background")):
+            return False
+        sources = {run["id"], run.get("reused_from")}
+        runs = (client.call("GET", "/runs", params={"repo": str(root), "limit": 50}) or {}).get("runs") or []
     except OdooCiError:  # only a reason to stop waiting early: when unsure, keep waiting
         return False
-    return bool(pending and pending["status"] == "queued" and (pending.get("args") or {}).get("background")
-                and cfg.background_hours is not None and not config_mod.background_allowed(cfg, datetime.now(), None))
+    if any(r["mode"] == "basecheck" and r["status"] in ("queued", "running")
+           and (r.get("args") or {}).get("from_run") in sources for r in runs):
+        return False  # a basecheck labels the run first
+    if cfg.background_hours is not None and not config_mod.background_allowed(cfg, datetime.now(), None):
+        return True
+    idle_until = (run.get("finished_at") or time.time()) + cfg.background_idle_minutes * 60
+    return bool(cfg.background_idle_minutes) and idle_until > time.time() + remaining
 
 
 @hook_app.command("uninstall", epilog=_examples("hook uninstall"))
