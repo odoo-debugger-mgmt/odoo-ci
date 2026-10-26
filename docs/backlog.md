@@ -46,3 +46,9 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
   path" wording also counts export-ignored files.
 - Selection: inherited views without `model` resolve one level only (a chain of model-less views does not); rule
   (g') does not follow models a reported model reads (its lines).
+
+## Deferred from the 2026-10-26 review (slower tests)
+- Run lists (`odoo-ci status --json` without an id, the dashboard's polled list) embed each run's whole `slower`
+  list; a `slower_count` in lists would be lighter when a hot override makes hundreds of tests slower.
+- The CLI summary shows 10 slower tests with no "… N more" line (its header points to `--json`).
+- Two same-name classes in two files of one module print the same `module:Class.method` (matching uses `test_id`).
