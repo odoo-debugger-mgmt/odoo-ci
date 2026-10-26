@@ -153,7 +153,8 @@ def test_a_traceback_printed_outside_logging_fails_the_run_like_runbot(stack):
     stray = [r for r in stack.store.results(run["id"]) if r["test_id"] == "stderr"]
     assert run["status"] == "failed", run["error"]
     assert [(r["status"], r["message"]) for r in stray] == \
-        [("error", "RuntimeError: deliberate stray traceback")]
+        [("error", "RuntimeError: deliberate stray traceback "
+                   "(during odooci_fixture:TestFixtureStrayTraceback.test_thread_dies)")]  # a hooked thread: its test
     assert stray[0]["fingerprint"]
     assert stack.store.result(stray[0]["id"])["traceback"].startswith("Exception in thread ")
     assert outcomes(stack, run["id"]) == {("TestFixtureStrayTraceback", "test_thread_dies"): "pass"}
@@ -399,7 +400,8 @@ def test_a_run_names_the_files_runbot_will_not_see(stack):
     assert run["status"] == "passed", run["error"]
     assert run["uncommitted_files"] == [{"path": "odooci_fixture_two/wizard.py", "ignored": False,
                                          "effect": "install",
-                                         "why": "imported by odooci_fixture_two/__init__.py"}]
+                                         "why": "imported by odooci_fixture_two/__init__.py",
+                                         "export_ignored": False}]
     assert [w for w in run["warnings"] if w.startswith("runbot will not see 1 path that is not committed")]
     assert run["upstream"] == {"ref": None, "ahead": None, "behind": None}  # only staging is pushed
 
