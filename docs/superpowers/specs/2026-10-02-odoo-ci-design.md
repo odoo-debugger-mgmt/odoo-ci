@@ -286,6 +286,10 @@ left in `docs/roadmap.md`.
    times and durations, failures grouped by label with the next command to run, errors that say
    what to do. `--json` stays the stable contract (`docs/cli-json.md`); human output may change
    freely. Inputs: the backlog's "CLI polish" section.
+8. **Done (2026-10-26, outside the original phases).** Slower tests: per-test SQL query counts from
+   bootstrap, compared with the labelling baseline; a run lists tests with at least ×1.1 and +20
+   queries (`slower`), never a failure. Measurement: `docs/measurements/query-counts.md`; plan
+   `docs/superpowers/plans/2026-10-26-slower-tests.md`.
 
 ## Assumptions (not yet confirmed)
 
