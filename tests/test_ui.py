@@ -675,3 +675,26 @@ def test_explain_shows_a_class_in_every_group_it_has_a_reason_for_and_the_droppe
     assert "forms and tours on changed views 1" in lines
     assert "dropped /l10n_x:TestX (its module is not installed)" in lines
     assert ui.reason_rule("delegates to res.partner (_inherits), changed in x") == "model"
+
+
+SLOWER = {"test_id": "odoo.addons.sale.tests.test_sale.TestSale.test_x", "module": "sale", "klass": "TestSale",
+          "method": "test_x", "queries": 498, "base_queries": 312}
+
+
+def test_render_run_lists_slower_tests_after_the_labels():
+    lines = squash(render(ui.render_run, run(slower=[SLOWER]), [FAIL_NEW, FAIL_BASE], now=NOW))
+    head = "1 test ran more SQL queries than on the base branch (×1.1 and +20 or more) · odoo-ci status 42 --json"
+    assert lines.index(head) > lines.index("yours (new) 1")
+    assert lines[lines.index(head) + 1] == "sale:TestSale.test_x 312 → 498 queries (+186)"
+    assert lines[-1].startswith("next:")
+
+
+def test_render_run_says_nothing_without_slower_tests():
+    for slower in (None, []):
+        assert "SQL queries" not in render(ui.render_run, run(slower=slower), [FAIL_NEW], now=NOW)
+
+
+def test_run_result_keeps_the_pass_count_beside_slower_tests():
+    assert ui.run_result(run(status="passed", counts={"pass": 40}, labels={}, slower=[SLOWER, SLOWER])) == \
+        "40 passed · 2 slower tests"
+    assert ui.run_result(run(labels={"new": 1}, slower=[SLOWER])) == "1 new · 1 slower test"

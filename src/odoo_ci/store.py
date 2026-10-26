@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS results (
 );
 CREATE INDEX IF NOT EXISTS results_by_run ON results(run_id, status);
 CREATE INDEX IF NOT EXISTS results_by_module ON results(module, run_id);
+CREATE INDEX IF NOT EXISTS results_by_test ON results(run_id, test_id);
 CREATE TABLE IF NOT EXISTS templates (
     key TEXT PRIMARY KEY,
     dbname TEXT NOT NULL,
@@ -96,7 +97,8 @@ MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TE
               ("templates", "kind", "TEXT"), ("templates", "events_json", "TEXT"),
               ("runs", "inputs_key", "TEXT"), ("runs", "reused_from", "INTEGER"),
               ("templates", "params_json", "TEXT"), ("templates", "carried_from", "TEXT"),
-              ("results", "odoo_update", "TEXT")]
+              ("results", "odoo_update", "TEXT"), ("results", "queries", "INTEGER"),
+              ("results", "base_queries", "INTEGER")]
 # What a run reports. Bump it when runs start reporting errors older runs did not (2: tracebacks
 # logged at INFO; 3: WARNING records): a baseline recorded with another version is not reused
 # for labels.
@@ -115,9 +117,13 @@ RUN_FIELDS = {"status", "phase", "head_sha", "base_sha", "dirty", "snapshot", "t
               "uncommitted_files", "upstream", "inputs_key", "reused_from"}
 RESULT_COLUMNS = ("test_id", "module", "klass", "method", "status", "duration", "message",
                   "traceback", "log_tail", "label", "worker", "logfile", "fingerprint", "level",
-                  "occurrences", "base_message", "odoo_update")
+                  "occurrences", "base_message", "odoo_update", "queries", "base_queries")
 LIST_COLUMNS = ("id, run_id, test_id, module, klass, method, status, duration, message, label, worker, "
-                "fingerprint, level, occurrences, base_message, odoo_update")
+                "fingerprint, level, occurrences, base_message, odoo_update, queries, base_queries")
+# A passing test is `slower` when it ran at least ×1.1 and 20 more SQL queries than in the baseline: identical
+# runs differ by at most 3 queries, a class run alone by 33 (4.9%) (docs/measurements/query-counts.md).
+SLOWER_RATIO = (11, 10)  # ×1.1 compared in integers (200 * 1.1 is 220.00000000000003)
+SLOWER_MIN_QUERIES = 20
 RUN_SELECT = ("SELECT r.*, p.root AS project_root, p.name AS project_name, p.version AS version "
               "FROM runs r JOIN projects p ON p.id = r.project_id")
 _IN = lambda values: ", ".join(f"'{v}'" for v in values)  # noqa: E731 - constants only, never user input
@@ -223,6 +229,7 @@ class Store:
         rows = self._query("SELECT COALESCE(label, 'unlabelled') AS label, COUNT(*) AS n FROM results "
                            "WHERE run_id = ? AND status = 'warn' GROUP BY 1", (run["id"],))
         run["log_warnings"] = {r["label"]: r["n"] for r in rows}
+        run["slower"] = self.slower(run["id"])
         run["queue"] = self.queue_info(run["id"]) if run["status"] == "queued" else None
         run["uncommitted_files"] = run.get("uncommitted_files") or []
         run["committed"] = bool((run.get("args") or {}).get("committed"))
@@ -398,6 +405,18 @@ class Store:
             (project_id, base_sha, json.dumps(snapshot, sort_keys=True)))
         return [r["id"] for r in rows]
 
+    def runs_awaiting_comparison(self, project_id: int, snapshot: dict, base_sha: str) -> list[int]:
+        """Finished non-baseline runs on this key with counted passing tests that no baseline compared yet
+        (a passing run, or one a basecheck labelled, is not awaiting labels)."""
+        rows = self._query(
+            "SELECT r.id FROM runs r WHERE r.project_id = ? AND r.mode NOT IN ('baseline', 'basecheck') "
+            "AND r.status IN ('passed', 'failed', 'error') AND r.base_sha = ? AND r.snapshot_json = ? "
+            "AND EXISTS (SELECT 1 FROM results res WHERE res.run_id = r.id AND res.status = 'pass' "
+            "AND res.queries IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM results res WHERE res.run_id = r.id "
+            "AND res.base_queries IS NOT NULL) ORDER BY r.id",
+            (project_id, base_sha, json.dumps(snapshot, sort_keys=True)))
+        return [r["id"] for r in rows]
+
     # results
     def add_result(self, run_id: int, result: dict) -> int:
         """A failure without a `fingerprint` key gets one, so the base branch's run can tell the same
@@ -422,6 +441,24 @@ class Store:
             sql += " AND label = ?"
             params.append(label)
         return self._query(sql + " ORDER BY id", params)
+
+    def set_base_queries(self, run_id: int, base_run_id: int) -> None:
+        """Each passing, counted test of `run_id` gets the query count of the same test (`test_id`: the file is
+        part of it) when it passed in `base_run_id`; NULL when it did not."""
+        self._exec("UPDATE results SET base_queries = (SELECT b.queries FROM results b WHERE b.run_id = ? "
+                   "AND b.status = 'pass' AND b.test_id = results.test_id AND b.queries IS NOT NULL LIMIT 1) "
+                   "WHERE run_id = ? AND status = 'pass' AND queries IS NOT NULL", (base_run_id, run_id))
+
+    def slower(self, run_id: int) -> list[dict] | None:
+        """The run's tests with clearly more queries than in its base run, biggest increase first; None when
+        nothing was compared (no base run with counts)."""
+        if not self._query("SELECT 1 FROM results WHERE run_id = ? AND base_queries IS NOT NULL LIMIT 1", (run_id,)):
+            return None
+        num, den = SLOWER_RATIO
+        return self._query("SELECT test_id, module, klass, method, queries, base_queries FROM results "
+                           "WHERE run_id = ? AND base_queries IS NOT NULL AND queries * ? >= base_queries * ? "
+                           "AND queries - base_queries >= ? ORDER BY queries - base_queries DESC, test_id",
+                           (run_id, den, num, SLOWER_MIN_QUERIES))
 
     def result(self, result_id: int) -> dict | None:
         rows = self._query("SELECT * FROM results WHERE id = ?", (result_id,))
@@ -468,7 +505,7 @@ class Store:
         """Copy `source_run`'s results into `run_id`, unlabelled (labelled again against the current
         baseline) but for `flaky`, which comes from the source's own retry; not those whose test_id is in
         `skip`. Rows copied."""
-        columns = [c for c in RESULT_COLUMNS if c not in ("label", "base_message", "odoo_update")]
+        columns = [c for c in RESULT_COLUMNS if c not in ("label", "base_message", "odoo_update", "base_queries")]
         listed = ", ".join(columns)
         skipped = f" AND test_id NOT IN ({', '.join('?' * len(skip))})" if skip else ""
         with self._lock:

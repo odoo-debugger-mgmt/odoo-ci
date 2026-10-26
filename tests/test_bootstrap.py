@@ -518,3 +518,24 @@ def test_an_object_whose_repr_fails_is_still_reported(harness, stray_hooks):
                                              err_msg=None, object=Broken()))
     [ev] = [e for e in events() if e["event"] == "stray"]
     assert ev["traceback"].startswith("Exception ignored in: <object repr() failed>")
+
+
+def test_result_events_count_the_queries_of_the_test(tmp_path):
+    path = tmp_path / "events.ndjson"
+    counter = [100]
+    result_cls = type("Result", (FakeResult,), {})
+    bootstrap.install_hooks(result_cls, bootstrap.Emitter(str(path)), queries=lambda: counter[0])
+    result, a = result_cls(), Sample("test_a")
+    result.startTest(a)
+    counter[0] += 37
+    result.stopTest(a)
+    ev = [json.loads(line) for line in path.read_text().splitlines() if '"result"' in line][0]
+    assert ev["queries"] == 37
+
+
+def test_without_a_counter_results_have_no_queries(harness):
+    result, _, events = harness
+    a = Sample("test_a")
+    result.startTest(a)
+    result.stopTest(a)
+    assert "queries" not in [e for e in events() if e["event"] == "result"][0]

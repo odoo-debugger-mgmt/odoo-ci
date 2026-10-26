@@ -20,13 +20,15 @@ def env(tmp_path):
 
 
 def finished(store, pid, mode, fails=(), status="failed", snapshot=SNAP, base="b1", from_run=None,
-             messages=None, passes=()):
-    """`messages`: method -> the failure's message (its fingerprint is computed when it is stored)."""
+             messages=None, passes=(), queries=None):
+    """`messages`: method -> the failure's message (its fingerprint is computed when it is stored);
+    `queries`: method -> the query count of a passing test."""
     run_id = store.create_run(pid, mode, {"repo": "/repo", "mode": mode, "modules": [], "tags": None,
                                           "from_run": from_run})
     for name in passes:
         store.add_result(run_id, {"test_id": f"odoo.addons.m.tests.t.C.{name}", "module": "m",
-                                  "klass": "C", "method": name, "status": "pass"})
+                                  "klass": "C", "method": name, "status": "pass",
+                                  "queries": (queries or {}).get(name)})
     for name in fails:
         store.add_result(run_id, {"test_id": f"odoo.addons.m.tests.t.C.{name}", "module": "m",
                                   "klass": "C", "method": name, "status": "fail",
@@ -630,3 +632,62 @@ def test_a_basecheck_reference_still_says_since_the_odoo_update(env, monkeypatch
     scheduler.after_run(check)
 
     assert odoo_updates(store, run) == {"test_broken": "odoo o1o1o1o1 → o2o2o2o2"}
+
+
+def test_the_labelling_baseline_compares_query_counts(env):
+    store, pid, scheduler, _ = env
+    finished(store, pid, "baseline", status="passed", passes=["test_a"], queries={"test_a": 100})
+    run = finished(store, pid, "fast", fails=["test_b"], passes=["test_a"], queries={"test_a": 300})
+
+    scheduler.after_run(run)
+
+    got = store.get_run(run)
+    assert [(s["method"], s["queries"], s["base_queries"]) for s in got["slower"]] == [("test_a", 300, 100)]
+    assert got["status"] == "failed" and labels(store, run) == {"test_b": "new"}  # slower changes neither
+
+
+def test_a_baseline_finishing_later_compares_the_waiting_runs(env):
+    store, pid, scheduler, _ = env
+    waiting = finished(store, pid, "fast", fails=["test_b"], passes=["test_a"], queries={"test_a": 300})
+    scheduler.after_run(waiting)
+    assert store.get_run(waiting)["slower"] is None
+    baseline = finished(store, pid, "baseline", status="passed", passes=["test_a"], queries={"test_a": 100})
+
+    scheduler.after_run(baseline)
+
+    assert [s["method"] for s in store.get_run(waiting)["slower"]] == ["test_a"]
+
+
+def test_a_basecheck_never_compares_counts(env):
+    store, pid, scheduler, _ = env
+    source = finished(store, pid, "fast", fails=["test_b"], passes=["test_a"], queries={"test_a": 300})
+    check = finished(store, pid, "basecheck", fails=["test_b"], passes=["test_a"], queries={"test_a": 100},
+                     from_run=source)
+
+    scheduler.after_run(check)
+
+    assert store.get_run(source)["slower"] is None
+
+
+def test_a_baseline_finishing_later_compares_passing_runs_too(env):
+    store, pid, scheduler, _ = env
+    waiting = finished(store, pid, "fast", status="passed", passes=["test_a"], queries={"test_a": 300})
+    scheduler.after_run(waiting)
+    baseline = finished(store, pid, "baseline", status="passed", passes=["test_a"], queries={"test_a": 100})
+
+    scheduler.after_run(baseline)
+
+    assert [s["method"] for s in store.get_run(waiting)["slower"]] == ["test_a"]
+
+
+def test_a_baseline_finishing_later_compares_runs_a_basecheck_already_labelled(env):
+    store, pid, scheduler, _ = env
+    source = finished(store, pid, "fast", fails=["test_b"], passes=["test_a"], queries={"test_a": 300})
+    scheduler.after_run(source)
+    scheduler.after_run(finished(store, pid, "basecheck", fails=["test_b"], from_run=source))
+    assert labels(store, source) == {"test_b": "baseline"}
+    baseline = finished(store, pid, "baseline", fails=["test_b"], passes=["test_a"], queries={"test_a": 100})
+
+    scheduler.after_run(baseline)
+
+    assert [s["method"] for s in store.get_run(source)["slower"]] == ["test_a"]

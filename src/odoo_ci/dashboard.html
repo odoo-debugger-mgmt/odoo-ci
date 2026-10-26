@@ -106,9 +106,14 @@ function resultText(run) {
   const parts = ["new", "changed", "unlabelled", "flaky", "baseline"].filter(k => labels[k]).map(k => `${labels[k]} ${k}`);
   const warnings = (run.log_warnings || {}).new;
   if (warnings) parts.push(`${warnings} new warning${warnings === 1 ? "" : "s"}`);
+  const counts = run.counts || {};
+  const slower = (run.slower || []).length;
+  if (slower && run.status !== "error") {
+    if (!parts.length) parts.push(`${counts.pass || 0} passed`);
+    parts.push(`${slower} slower test${slower === 1 ? "" : "s"}`);
+  }
   if (parts.length) return parts.join(" · ");
   if (run.status === "error") return (run.error || "error").split("\n")[0].slice(0, 80);
-  const counts = run.counts || {};
   return counts.pass ? `${counts.pass} passed` : "";
 }
 
@@ -165,6 +170,13 @@ async function showRun(id) {
       el("td", {}, testName(r)),
       label === "*" ? el("td", {}, r.label) : null,
       el("td", {class: "muted"}, (r.message || "").split("\n")[0].slice(0, 140)))))));
+  }
+  if ((run.slower || []).length) {
+    parts.push(el("h2", {}, `more SQL queries than on the base branch ${run.slower.length}`));
+    parts.push(el("table", {}, el("tbody", {}, run.slower.map(s => el("tr", {},
+      el("td", {}, testName(s)),
+      el("td", {class: "num"}, `${s.base_queries} → ${s.queries}`),
+      el("td", {class: "num"}, `+${s.queries - s.base_queries}`))))));
   }
   if (warns.length) {
     parts.push(el("h2", {}, `WARNING lines ${warns.length} (runbot: yellow)`));

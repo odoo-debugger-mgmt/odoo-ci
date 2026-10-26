@@ -189,6 +189,10 @@ def test_full_run_adds_an_at_install_part_and_workers_skip_at_install_tests(stac
     assert len(got) == 1, got
     assert got[0]["status"] == "pass" and got[0]["worker"] == run["workers"]
     assert run_databases(stack, run["id"]) == []
+    passing = stack.store.results(run["id"], ["pass"])
+    assert all(isinstance(r["queries"], int) for r in passing if r["worker"] < run["workers"])
+    assert all(r["queries"] is None for r in passing if r["worker"] == run["workers"])
+    assert any(r["worker"] < run["workers"] for r in passing)
 
 
 def test_changed_modules_run_their_at_install_tests_on_a_fresh_database(stack):

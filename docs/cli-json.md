@@ -26,7 +26,9 @@ meaning.
                 "additive": {"res.partner": ["psae_x/models/partner.py: own method _x_label() in Partner"]}},
   "warnings": ["submodule psae-internal is not initialized …"],
   "queue": null, "error": null, "created_at": 1790000000.0, "started_at": 1790000001.0, "finished_at": 1790000100.0,
-  "inputs_key": "9c1e…", "reused_from": null
+  "inputs_key": "9c1e…", "reused_from": null,
+  "slower": [{"test_id": "odoo.addons.sale.tests.test_sale.TestSale.test_x", "module": "sale", "klass": "TestSale",
+              "method": "test_x", "queries": 498, "base_queries": 312}]
 }
 ```
 
@@ -35,6 +37,11 @@ meaning.
   sources, base commit, tests and exclusions, the venv's installed packages, whether Chrome is there,
   demo data, how the database is prepared (`full`, `tags` and the other modes apart) and odoo-ci's
   version. `null` for modes that never reuse.
+- `slower` (since 2026-10-26): passing post_install tests that ran at least ×1.1 and at least 20 more SQL
+  queries than in the baseline that labels the run (passing there too, same `test_id`), biggest increase first;
+  `[]` when compared and none; `null` when there is nothing to compare (no baseline yet, a baseline from before
+  2026-10-26, a `baseline`/`basecheck` run). It never changes `status`, `labels` or exit codes, and the pre-push
+  hook ignores it.
 - `reused_from`: the id of an earlier run with the same `inputs_key` whose results this run copied instead of
   running Odoo; `null` when it ran. Its results are unlabelled copies, labelled again as usual.
   `fast`, `changed`, `module`, `tags` and `full` runs reuse; `failed`, `baseline` and `basecheck` never
@@ -110,7 +117,7 @@ id prints `{"runs": [<run>, …]}` (newest first).
               "module": "sale", "klass": "TestSale", "method": "test_x", "status": "fail",
               "duration": 1.2, "message": "AssertionError: 1 != 2", "label": null, "worker": 0,
               "fingerprint": "3f1c0a9b2d4e5f60", "level": null, "occurrences": null,
-              "base_message": null}]}
+              "base_message": null, "queries": 312, "base_queries": 300}]}
 ```
 
 - `status`: `pass` | `fail` | `error` | `skip` | `warn`.
@@ -136,6 +143,9 @@ id prints `{"runs": [<run>, …]}` (newest first).
   `odoo-ci failures N --label new|changed|flaky|baseline|unlabelled` (`?label=` on the API).
   `flaky`: a browser test (tour, JS suite) that failed in a worker and passed when retried once on a
   fresh copy of the prepared database (with the errors it logged); the run `status` is unchanged.
+- `queries` (since 2026-10-26): the test's SQL query count (post_install tests; `null` for the at_install part
+  and results that are not a test); `base_queries`: the same test's count in the baseline that labels the run
+  (`null` when it did not pass there or was not counted).
 - `fingerprint`: for every `fail`/`error` result (and `warn`), a hash of the cleaned error message
   and exception; the same error on the base branch has the same fingerprint, another error in the
   same test (or from the same logger in the same test) does not. `null` for passed and skipped

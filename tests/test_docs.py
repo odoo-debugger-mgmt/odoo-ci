@@ -103,3 +103,8 @@ def test_contract_and_skill_document_the_changed_label():
     assert "`changed`" in contract and '"base_message"' in contract
     skill = (ROOT / "skill" / "odoo-ci" / "SKILL.md").read_text()
     assert "--label changed" in skill and "base_message" in skill
+
+
+def test_contract_documents_slower_tests():
+    contract = (ROOT / "docs" / "cli-json.md").read_text()
+    assert '"slower"' in contract and '"base_queries"' in contract

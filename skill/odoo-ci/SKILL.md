@@ -45,6 +45,8 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
   fails on these too. It names no test; read its `traceback`.
 - Read the run's `warnings`: uninitialized submodules, errors logged by the base install,
   nothing to run.
+- `slower` on the run lists tests that run clearly more SQL queries than on the base branch: a
+  performance hint to check (a query in a loop?), never a failure.
 - Labels: `new` = yours to fix. `baseline` = the same test fails on the base branch with the
   same error: not caused by this change; report it, do not fix it here.
   `flaky` = a tour or JS suite that failed, then passed on a retry: not caused by this change;

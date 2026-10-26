@@ -33,6 +33,7 @@ def test_bootstrap_reports_every_outcome_on_real_odoo(tmp_path, fixtures_dir):
     evs = [json.loads(line) for line in events.read_text().splitlines()]
     results = {(e["klass"], e["method"]): e for e in evs if e["event"] == "result"}
     assert results[("TestFixtureOutcomes", "test_pass")]["status"] == "pass"
+    assert isinstance(results[("TestFixtureOutcomes", "test_pass")]["queries"], int)
     assert results[("TestFixtureOutcomes", "test_fail")]["status"] == "fail"
     assert "deliberate failure" in results[("TestFixtureOutcomes", "test_fail")]["traceback"]
     assert results[("TestFixtureOutcomes", "test_error")]["status"] == "error"

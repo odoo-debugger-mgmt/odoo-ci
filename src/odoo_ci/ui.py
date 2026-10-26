@@ -346,6 +346,18 @@ def _label_groups(con: Console, run: dict, failures: list[dict]) -> None:
                        "or passed on a retry", style="green"))
 
 
+def _slower(con: Console, run: dict) -> None:
+    """Tests that ran clearly more SQL queries than in the baseline: a hint, never a failure."""
+    slower = run.get("slower") or []
+    if not slower:
+        return
+    con.print(f"  {plural(len(slower), 'test')} ran more SQL queries than on the base branch "
+              f"(×1.1 and +20 or more) {DOT} odoo-ci status {run['id']} --json")
+    for entry in slower[:NEW_SHOWN]:
+        con.print(Text(f"    {test_name(entry)}  {entry['base_queries']} → {entry['queries']} queries "
+                       f"(+{entry['queries'] - entry['base_queries']})"))
+
+
 def render_run(con: Console, run: dict, failures: list[dict], *, now: float, new_warnings=()) -> None:
     """A run's summary: verdict, counts, failures by label (yours first), warnings, next command."""
     status, rid = run["status"], run["id"]
@@ -386,6 +398,7 @@ def render_run(con: Console, run: dict, failures: list[dict], *, now: float, new
             con.print(f"  failing on the base branch: {failing} {DOT} odoo-ci failures {rid}")
     else:
         _label_groups(con, run, failures)
+        _slower(con, run)
     colour = runbot_text(run, failures) if status not in ("queued", "running") else ""
     if colour:
         con.print(Text(f"  {colour} {DOT} odoo-ci results {rid} --status warn", style="yellow"))
@@ -422,6 +435,9 @@ def run_result(run: dict) -> str:
     new_warnings = (run.get("log_warnings") or {}).get("new")
     if new_warnings:
         parts.append(plural(new_warnings, "new warning"))
+    slower = run.get("slower")
+    if slower:
+        parts = (parts or [f"{counts.get('pass', 0)} passed"]) + [plural(len(slower), "slower test")]
     if parts:
         return f" {DOT} ".join(parts)
     if counts and not any(n for key, n in counts.items() if key != "warn"):
