@@ -46,7 +46,9 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
     "baseline status": [("odoo-ci baseline status", "the base-branch run used for the labels")],
     "baseline run": [("odoo-ci baseline run", "queue a full run of the base branch now")],
     "sources status": [("odoo-ci sources status", "tracked Odoo commits and the last fetch")],
-    "sources fetch": [("odoo-ci sources fetch", "git fetch the Odoo sources now")],
+    "sources fetch": [("odoo-ci sources fetch", "git fetch the Odoo sources now"),
+                      ("odoo-ci sources fetch --no-wait",
+                       "start it in the background; `odoo-ci sources status` follows it")],
     "daemon start": [("odoo-ci daemon start", "start it (other commands do it for you)")],
     "daemon stop": [("odoo-ci daemon stop", "stop it, e.g. after upgrading odoo-ci")],
     "daemon status": [("odoo-ci daemon status", "is it running?")],
@@ -395,10 +397,50 @@ def sources_status(as_json: bool = _json_option()):
 
 
 @sources_app.command("fetch", epilog=_examples("sources fetch"))
-def sources_fetch(as_json: bool = _json_option()):
-    """git fetch every configured source now."""
-    _emit(_call(_get_client(), "POST", "/sources/fetch"), as_json,
-          lambda d: [typer.echo(f"{k}: {v}") for k, v in d["results"].items()])
+def sources_fetch(no_wait: bool = typer.Option(False, "--no-wait",
+                                               help="Start the fetch and return; `odoo-ci sources status` follows it."),
+                  as_json: bool = _json_option()):
+    """git fetch every configured source now, and follow it until it ends."""
+    client = _get_client()
+    started = _call(client, "POST", "/sources/fetch")
+    job = started["fetch"]
+    if no_wait:
+        _emit(job, as_json, lambda d: typer.echo(f"fetch {d['state']}: odoo-ci sources status follows it"))
+        return
+    con = _console()
+    printed: set[str] = set()
+
+    def show_done(current: dict) -> None:
+        for key, source in current["sources"].items():
+            if key not in printed and source["state"] in ui.FETCH_DONE:
+                printed.add(key)
+                ui.render_fetch_source(con, key, source)
+
+    if not as_json:
+        count = len(job["sources"])
+        if started.get("started", True):
+            parallel = min(count, client.cfg.fetch_parallel)
+            con.print(f"fetching {ui.plural(count, 'source')} ({parallel} at a time)")
+        else:
+            con.print(f"joined the fetch started {ui.ago(job['started_at'], time.time())}")
+    try:
+        final = client.wait_fetch(job["id"], on_change=None if as_json else show_done)
+    except KeyboardInterrupt:
+        typer.echo("stopped waiting; the fetch goes on: odoo-ci sources status")
+        raise typer.Exit(130)
+    except OdooCiError as e:
+        _fail(str(e), hint=e.hint)
+    if not as_json:
+        show_done(final)
+        for key, source in final["sources"].items():
+            if key not in printed:
+                printed.add(key)
+                con.print(f"{key:<24}{source['state']}")
+        ui.render_fetch_summary(con, final)
+    else:
+        typer.echo(json.dumps(final, indent=2, default=str))
+    if final["state"] != "finished" or any(s["state"] != "ok" for s in final["sources"].values()):
+        raise typer.Exit(1)
 
 
 @daemon_app.command("start", epilog=_examples("daemon start"))

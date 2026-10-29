@@ -698,3 +698,33 @@ def test_run_result_keeps_the_pass_count_beside_slower_tests():
     assert ui.run_result(run(status="passed", counts={"pass": 40}, labels={}, slower=[SLOWER, SLOWER])) == \
         "40 passed · 2 slower tests"
     assert ui.run_result(run(labels={"new": 1}, slower=[SLOWER])) == "1 new · 1 slower test"
+
+
+def test_sources_view_shows_a_running_or_interrupted_fetch():
+    base = {"versions": {}, "last_fetch": None, "last_fetch_results": {}}
+    states = {"18.0/odoo": "ok", "18.0/enterprise": "failed", "18.0/design-themes": "fetching"}
+    sources = {k: {"state": s, "error": None, "seconds": None} for k, s in states.items()}
+    running = {"id": 1, "state": "running", "started_at": NOW - 60, "sources": sources}
+    assert "fetch running: 2 of 3 done (started 1 min ago)" in squash(
+        render(ui.render_sources, {**base, "fetch": running}, now=NOW))
+    interrupted = {**running, "state": "interrupted"}
+    assert "odoo-ci sources fetch" in render(ui.render_sources, {**base, "fetch": interrupted}, now=NOW)
+    assert render(ui.render_sources, {**base, "fetch": None}, now=NOW) == render(ui.render_sources, base, now=NOW)
+    finished = {**running, "state": "finished"}
+    assert render(ui.render_sources, {**base, "fetch": finished}, now=NOW) == render(ui.render_sources, base, now=NOW)
+
+
+def test_fetch_source_and_summary_lines():
+    ok = {"state": "ok", "error": None, "seconds": 42.0}
+    assert squash(render(ui.render_fetch_source, "18.0/odoo", ok)) == ["18.0/odoo ok (42 s)"]
+    failed = {"state": "failed", "error": "Permission denied", "seconds": 1.0}
+    assert squash(render(ui.render_fetch_source, "18.0/enterprise", failed)) == [
+        "18.0/enterprise failed: Permission denied"]
+    timeout = {"state": "timed out", "error": "timed out after 15 min", "seconds": 900.0}
+    assert squash(render(ui.render_fetch_source, "18.0/odoo", timeout)) == [
+        "18.0/odoo timed out: timed out after 15 min"]
+    job = {"state": "finished", "sources": {"a": ok, "b": ok, "c": ok, "d": ok, "e": failed}}
+    assert squash(render(ui.render_fetch_summary, job)) == ["5 sources: 4 ok, 1 failed"]
+    job = {"state": "interrupted", "sources": {"a": ok}}
+    assert "the fetch was interrupted (the daemon restarted): odoo-ci sources fetch" in squash(
+        render(ui.render_fetch_summary, job))[-1]

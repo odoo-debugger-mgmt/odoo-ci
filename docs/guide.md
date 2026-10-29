@@ -38,6 +38,8 @@ uv tool install --managed-python --python 3.12 /path/to/odoo-ci
 odoo-ci config init     # from ~/Dev/odools.toml, or from the odoo-<v>/enterprise-<v>/venv-<v> folders it finds
 odoo-ci doctor          # checks everything; each problem comes with the command that fixes it
 odoo-ci sources fetch   # fetches the tracked branch (origin/<version>) of odoo, enterprise, design-themes
+                        # runs in the daemon: one line per repo as it ends, exit 1 if any failed;
+                        # --no-wait starts it and returns (odoo-ci sources status follows it)
 ```
 
 - `config init` looks under `~/odoo-dev`, `~/Dev` and `~/src` (`--root PATH` to look elsewhere). It
@@ -204,6 +206,10 @@ Run `odoo-ci doctor` first: each line below is one of its checks.
   `[postgres]` host/port/user, or `ALTER ROLE <you> CREATEDB` as the postgres user.
 - **<version> odoo / enterprise / design-themes**: the path is not a git checkout, or lacks its
   tracked branch. Fix the path, or `git -C <path> fetch origin`.
+- **`sources fetch` fails with "Permission denied (publickey)"** (or a hint about the SSH agent): the
+  daemon fetches over SSH without prompts, so it needs a key from an agent. Start your agent and
+  `ssh-add`, then `odoo-ci daemon stop` (the next command starts a daemon that sees the agent) and
+  `odoo-ci sources fetch` again. A fetch the daemon lost in a restart shows as interrupted: run it again.
 - **venv**: missing, broken, or unlike what runbot installs: packages missing from Odoo's
   `requirements.txt` or runbot's test packages, or at other versions than its pins. Install them
   with the command doctor prints (uv venvs have no pip: `uv pip install --python <venv>/bin/python …`).

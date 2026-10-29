@@ -201,6 +201,27 @@ reading the status changes nothing (no project row, no source export).
 `last_fetch_results` also has `project/<name>` (the fetch of an active project's base branch) and,
 when queueing its baseline failed, `baseline/<name>` with the error.
 
+`"fetch"` is the latest fetch job, or `null` when none ran since the daemon started (the job shape is below).
+
+`odoo-ci sources fetch --json` prints the job object at top level, after following it until it ends:
+
+```json
+{"id": 3, "state": "finished", "origin": "api", "started_at": 1790000000.0, "finished_at": 1790000042.0,
+ "sources": {"18.0/odoo": {"state": "ok", "error": null, "seconds": 41.8},
+             "18.0/enterprise": {"state": "failed", "error": "Permission denied (publickey).", "seconds": 1.2}},
+ "results": {"18.0/odoo": "ok", "18.0/enterprise": "Permission denied (publickey)."}}
+```
+
+- `state`: `"running"`, `"finished"`, or `"interrupted"` (the daemon restarted while it ran).
+- `origin`: `"api"` (a `sources fetch`) or `"daily"` (the daily tick). A second `sources fetch` while one
+  runs joins it.
+- Source `state`: `"pending"`, `"fetching"`, `"ok"`, `"failed"`, `"timed out"`. `error` is git's reason
+  (with a hint when there is one; a timeout reads `timed out after 15 min`), `null` when ok.
+- `results` is kept for old callers: `"ok"` or the error text per source.
+- `--no-wait` prints the started (or joined) job at once, `"state": "running"`, and exits 0.
+- Exit code: `0` all sources ok, `1` a source failed or the job was interrupted, `130` you stopped
+  waiting with Ctrl-C (the fetch goes on).
+
 ## Doctor (`odoo-ci doctor --json`)
 
 ```json

@@ -108,3 +108,9 @@ def test_contract_and_skill_document_the_changed_label():
 def test_contract_documents_slower_tests():
     contract = (ROOT / "docs" / "cli-json.md").read_text()
     assert '"slower"' in contract and '"base_queries"' in contract
+
+
+def test_contract_documents_the_fetch_job():
+    contract = (ROOT / "docs" / "cli-json.md").read_text()
+    for text in ('"fetch"', '"interrupted"', '"timed out"', "--no-wait", "`results`"):
+        assert text in contract

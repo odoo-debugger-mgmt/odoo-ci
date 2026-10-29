@@ -22,6 +22,7 @@ class FakeClient:
         self.final = final
         self.wait_error = wait_error
         self.calls = []
+        self.cfg = SimpleNamespace(fetch_parallel=3)
 
     def call(self, method, path, **kwargs):
         self.calls.append((method, path, kwargs))
@@ -41,6 +42,13 @@ class FakeClient:
     def wait(self, run_id, timeout, on_change=None):
         if self.wait_error:
             raise self.wait_error
+        return self.final
+
+    def wait_fetch(self, job_id, on_change=None, interval=1.0):
+        if self.wait_error:
+            raise self.wait_error
+        if on_change:
+            on_change(self.final)
         return self.final
 
 
@@ -798,3 +806,51 @@ def test_hook_run_keeps_waiting_while_a_basecheck_labels_the_run(fake, tmp_path)
 
     result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"], input=refs)
     assert json.loads(result.stdout)["decision"] == "block", result.stdout  # labelled by the basecheck: yours
+
+
+def job(state="finished", **sources):
+    return {"id": 3, "state": state, "origin": "api", "started_at": 1.0, "finished_at": 2.0,
+            "sources": {k: {"state": s, "error": None if s == "ok" else "Permission denied (publickey).",
+                            "seconds": 1.0} for k, s in sources.items()},
+            "results": {k: "ok" if s == "ok" else "Permission denied (publickey)." for k, s in sources.items()}}
+
+
+def test_sources_fetch_prints_each_source_and_exits_0_when_all_ok(fake):
+    started = job("running", **{"18.0/odoo": "pending"})
+    fake.responses[("POST", "/sources/fetch")] = {"fetch": started, "started": True}
+    fake.final = job(**{"18.0/odoo": "ok"})
+    result = runner.invoke(cli.app, ["sources", "fetch"])
+    assert result.exit_code == 0 and "fetching 1 source" in result.stdout and "18.0/odoo" in result.stdout and "ok" in result.stdout
+
+
+def test_sources_fetch_exits_1_when_a_source_failed(fake):
+    fake.responses[("POST", "/sources/fetch")] = {"fetch": job("running", **{"18.0/odoo": "pending"}),
+                                                  "started": False}
+    fake.final = job(**{"18.0/odoo": "ok", "18.0/enterprise": "failed"})
+    result = runner.invoke(cli.app, ["sources", "fetch"])
+    assert result.exit_code == 1 and "Permission denied (publickey)." in result.stdout
+    assert "joined the fetch" in result.stdout
+
+
+def test_sources_fetch_exits_1_when_the_job_was_interrupted(fake):
+    fake.responses[("POST", "/sources/fetch")] = {"fetch": job("running", **{"18.0/odoo": "fetching"})}
+    fake.final = job("interrupted", **{"18.0/odoo": "fetching"})
+    result = runner.invoke(cli.app, ["sources", "fetch"])
+    assert result.exit_code == 1 and "interrupted" in result.stdout
+
+
+def test_sources_fetch_json_keeps_results_and_no_wait_returns_at_once(fake):
+    started = job("running", **{"18.0/odoo": "pending"})
+    fake.responses[("POST", "/sources/fetch")] = {"fetch": started}
+    fake.final = job(**{"18.0/odoo": "ok"})
+    data = json.loads(runner.invoke(cli.app, ["sources", "fetch", "--json"]).stdout)
+    assert data["results"] == {"18.0/odoo": "ok"} and data["state"] == "finished"
+    result = runner.invoke(cli.app, ["sources", "fetch", "--no-wait", "--json"])
+    assert result.exit_code == 0 and json.loads(result.stdout)["state"] == "running"
+
+
+def test_ctrl_c_stops_waiting_not_the_fetch(fake):
+    fake.responses[("POST", "/sources/fetch")] = {"fetch": job("running", **{"18.0/odoo": "pending"})}
+    fake.wait_error = KeyboardInterrupt()
+    result = runner.invoke(cli.app, ["sources", "fetch"])
+    assert result.exit_code == 130 and "odoo-ci sources status" in result.stdout

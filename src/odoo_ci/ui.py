@@ -714,6 +714,39 @@ def render_sources(con: Console, data: dict, *, now: float) -> None:
     for key, result in (data.get("last_fetch_results") or {}).items():
         if result != "ok":
             con.print(Text(f"  {WARN} {key}: {first_line(str(result))}", style="yellow"))
+    fetch = data.get("fetch")
+    if fetch and fetch["state"] == "running":
+        sources = fetch["sources"].values()
+        done = sum(s["state"] in FETCH_DONE for s in sources)
+        con.print(f"fetch running: {done} of {len(sources)} done (started {ago(fetch['started_at'], now)})")
+    elif fetch and fetch["state"] == "interrupted":
+        con.print(Text(f"{WARN} the last fetch was interrupted (the daemon restarted): odoo-ci sources fetch",
+                       style="yellow"))
+
+
+FETCH_DONE = ("ok", "failed", "timed out")
+
+
+def render_fetch_source(con: Console, key: str, source: dict) -> None:
+    """One line for a source whose fetch ended."""
+    if source["state"] == "ok":
+        seconds = source.get("seconds")
+        took = f" ({round(seconds)} s)" if seconds is not None else ""
+        con.print(f"{key:<24}ok{took}")
+    else:
+        con.print(Text(f"{key:<24}{source['state']}: {source.get('error') or ''}", style="red"))
+
+
+def render_fetch_summary(con: Console, job: dict) -> None:
+    sources = list(job["sources"].values())
+    ok = sum(s["state"] == "ok" for s in sources)
+    failed = len(sources) - ok
+    if job["state"] == "interrupted":
+        con.print(Text(f"{WARN} the fetch was interrupted (the daemon restarted): odoo-ci sources fetch",
+                       style="yellow"))
+        return
+    tally = f"{ok} ok" + (f", {failed} failed" if failed else "")
+    con.print(Text(f"{plural(len(sources), 'source')}: {tally}", style="red" if failed else "green"))
 
 
 CHECK_MARK = {"ok": (OK, "green"), "warn": (WARN, "yellow"), "fail": (FAIL, "red")}
