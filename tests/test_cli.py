@@ -847,6 +847,16 @@ def test_sources_fetch_json_keeps_results_and_no_wait_returns_at_once(fake):
     assert data["results"] == {"18.0/odoo": "ok"} and data["state"] == "finished"
     result = runner.invoke(cli.app, ["sources", "fetch", "--no-wait", "--json"])
     assert result.exit_code == 0 and json.loads(result.stdout)["state"] == "running"
+    assert json.loads(result.stdout)["started"] is True
+    fake.responses[("POST", "/sources/fetch")] = {"fetch": started, "started": False}
+    assert json.loads(runner.invoke(cli.app, ["sources", "fetch", "--no-wait", "--json"]).stdout)["started"] is False
+
+
+def test_sources_fetch_against_an_older_daemon_says_so_instead_of_a_traceback(fake):
+    fake.responses[("POST", "/sources/fetch")] = {"started": True}
+    result = runner.invoke(cli.app, ["sources", "fetch"])
+    assert result.exit_code == 2 and "the daemon runs older odoo-ci code than this command" in result.output
+    assert "odoo-ci daemon stop" in result.output and not isinstance(result.exception, KeyError)
 
 
 def test_ctrl_c_stops_waiting_not_the_fetch(fake):

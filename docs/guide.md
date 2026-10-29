@@ -42,6 +42,10 @@ odoo-ci sources fetch   # fetches the tracked branch (origin/<version>) of odoo,
                         # --no-wait starts it and returns (odoo-ci sources status follows it)
 ```
 
+`sources fetch` runs up to `fetch_parallel` fetches at once (`[general]`, default 3; sources sharing one git
+directory go one after another) and kills a fetch that takes longer than `fetch_timeout_minutes` (`[general]`,
+default 15; the failure says so and names the key).
+
 - `config init` looks under `~/odoo-dev`, `~/Dev` and `~/src` (`--root PATH` to look elsewhere). It
   never changes a config that exists: re-running it only adds the versions it lacks (`--force`
   rewrites it). The config is `~/.config/odoo-ci/config.toml` (`ODOOCI_CONFIG` to use another).
@@ -209,7 +213,8 @@ Run `odoo-ci doctor` first: each line below is one of its checks.
 - **`sources fetch` fails with "Permission denied (publickey)"** (or a hint about the SSH agent): the
   daemon fetches over SSH without prompts, so it needs a key from an agent. Start your agent and
   `ssh-add`, then `odoo-ci daemon stop` (the next command starts a daemon that sees the agent) and
-  `odoo-ci sources fetch` again. A fetch the daemon lost in a restart shows as interrupted: run it again.
+  `odoo-ci sources fetch` again. A fetch that "timed out" hit `fetch_timeout_minutes` (default 15, in `[general]`):
+  raise it, or run the `git fetch` it names once yourself. A fetch the daemon lost in a restart shows as interrupted: run it again.
 - **venv**: missing, broken, or unlike what runbot installs: packages missing from Odoo's
   `requirements.txt` or runbot's test packages, or at other versions than its pins. Install them
   with the command doctor prints (uv venvs have no pip: `uv pip install --python <venv>/bin/python …`).

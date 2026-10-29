@@ -115,8 +115,9 @@ what to do next, without reading the code.
 - **HTTP timeout.** The 30 s client timeout stays for ordinary calls. On a timeout, the client probes `/health`
   with a 3 s timeout:
   - it answers → "the daemon is busy: <method> <path> took over 30 s";
-  - it does not → "the daemon (pid N from daemon.json) is not responding; its log: …; `odoo-ci daemon stop`
-    restarts it".
+  - it does not → "the daemon (pid N from daemon.json) is not responding; its log: …; stop it with `kill N`
+    (the next odoo-ci command starts a new one)" (`pkill -f odoo_ci.daemon` when the pid is unknown; `daemon stop`
+    cannot stop a hung daemon: its health check times out).
   - Connection refused stays "cannot reach the daemon".
   - FastAPI runs sync endpoints in a thread pool, so `/health` answers while a long sync endpoint runs. After
     this change no endpoint should do network or git work inline: review `app.py` for others (e.g. a baseline or

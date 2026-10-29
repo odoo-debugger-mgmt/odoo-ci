@@ -403,9 +403,12 @@ def sources_fetch(no_wait: bool = typer.Option(False, "--no-wait",
     """git fetch every configured source now, and follow it until it ends."""
     client = _get_client()
     started = _call(client, "POST", "/sources/fetch")
+    if "fetch" not in started:
+        _fail("the daemon runs older odoo-ci code than this command",
+              hint="odoo-ci daemon stop (the next command starts the new one)")
     job = started["fetch"]
     if no_wait:
-        _emit(job, as_json, lambda d: typer.echo(f"fetch {d['state']}: odoo-ci sources status follows it"))
+        _emit({**job, "started": started.get("started", True)}, as_json, lambda d: typer.echo(f"fetch {d['state']}: odoo-ci sources status follows it"))
         return
     con = _console()
     printed: set[str] = set()

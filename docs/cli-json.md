@@ -195,13 +195,15 @@ reading the status changes nothing (no project row, no source export).
 
 ```json
 {"versions": {"18.0": {"odoo": {"path": "/home/me/odoo-dev/odoo-18.0", "branch": "origin/18.0", "sha": "…"}}},
- "last_fetch": "1790000000.0", "last_fetch_results": {"18.0/odoo": "ok"}}
+ "last_fetch": "1790000000.0", "last_fetch_results": {"18.0/odoo": "ok"},
+ "fetch": {"id": 3, "state": "finished", "…": "the job object, below"}}
 ```
 
 `last_fetch_results` also has `project/<name>` (the fetch of an active project's base branch) and,
 when queueing its baseline failed, `baseline/<name>` with the error.
 
-`"fetch"` is the latest fetch job, or `null` when none ran since the daemon started (the job shape is below).
+`"fetch"` is the latest fetch job, or `null` only when no fetch has ever run. The last job is kept across
+daemon restarts: one that was running at a restart shows `"interrupted"` (the job shape is below).
 
 `odoo-ci sources fetch --json` prints the job object at top level, after following it until it ends:
 
@@ -216,9 +218,11 @@ when queueing its baseline failed, `baseline/<name>` with the error.
 - `origin`: `"api"` (a `sources fetch`) or `"daily"` (the daily tick). A second `sources fetch` while one
   runs joins it.
 - Source `state`: `"pending"`, `"fetching"`, `"ok"`, `"failed"`, `"timed out"`. `error` is git's reason
-  (with a hint when there is one; a timeout reads `timed out after 15 min`), `null` when ok.
+  (with a hint when there is one; a timeout reads `timed out after 15 min — raise fetch_timeout_minutes …`),
+  `null` when ok.
 - `results` is kept for old callers: `"ok"` or the error text per source.
-- `--no-wait` prints the started (or joined) job at once, `"state": "running"`, and exits 0.
+- `--no-wait` prints the started (or joined) job at once, `"state": "running"`, and exits 0. It adds
+  `"started"` (since 2026-10-29): `true` when this call started the job, `false` when one was already running.
 - Exit code: `0` all sources ok, `1` a source failed or the job was interrupted, `130` you stopped
   waiting with Ctrl-C (the fetch goes on).
 

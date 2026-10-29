@@ -193,11 +193,12 @@ def export_tree(repo: Path, sha: str, dest: Path) -> list[str]:
 
 def remote_env(repo: Path, environ: Mapping[str, str]) -> dict[str, str]:
     """`environ` set up so a git call to a remote fails instead of prompting: no terminal or askpass
-    prompts, and ssh in batch mode with a connect timeout (added to the user's ssh command, if any)."""
+    prompts, and ssh in batch mode with a connect timeout (added to the user's ssh command, if any).
+    `LC_ALL=C` keeps git's messages English, which the failure hints match on."""
     base = environ.get("GIT_SSH_COMMAND") or git(repo, "config", "--get", "core.sshCommand", check=False)
     if not base:
         base = shlex.quote(environ["GIT_SSH"]) if environ.get("GIT_SSH") else "ssh"
-    return {**environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "",
+    return {**environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "LC_ALL": "C",
             "GIT_SSH_COMMAND": f"{base} -o BatchMode=yes -o ConnectTimeout=20"}
 
 
@@ -219,6 +220,23 @@ _FETCH_BOILERPLATE = ("fatal: Could not read from remote repository.",
                       "Please make sure you have the correct access rights", "and the repository exists.")
 
 
+def _stop_group(proc: subprocess.Popen) -> None:
+    """SIGTERM to git's process group (ssh cleans up), SIGKILL after 3 s if git is still there; reap it."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)  # also reaches a child that outlived git
+    except ProcessLookupError:
+        pass
+    proc.communicate()
+
+
 def fetch(repo: Path, ref: str, timeout: float | None = None,
           environ: Mapping[str, str] | None = None) -> None:
     """`fetch(repo, "origin/18.0")` runs `git fetch origin 18.0`: remote-tracking refs only.
@@ -235,9 +253,10 @@ def fetch(repo: Path, ref: str, timeout: float | None = None,
     try:
         _, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
-        raise GitTimeout(f"timed out after {timeout / 60:g} min") from None
+        _stop_group(proc)
+        raise GitTimeout(f"timed out after {timeout / 60:g} min",
+                         hint="raise fetch_timeout_minutes in [general] of the odoo-ci config, or run "
+                              f"`git -C {repo} fetch {remote} {branch}` once yourself") from None
     if proc.returncode != 0:
         # the last lines of a failed remote read are git's boilerplate; the cause is above them
         lines = [line for line in stderr.splitlines()

@@ -52,3 +52,8 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
   list; a `slower_count` in lists would be lighter when a hot override makes hundreds of tests slower.
 - The CLI summary shows 10 slower tests with no "… N more" line (its header points to `--json`).
 - Two same-name classes in two files of one module print the same `module:Class.method` (matching uses `test_id`).
+
+## Fetch job (2026-10-29 review)
+- git processes of a stopped daemon keep running (own session); FetchJobs could kill their groups on shutdown.
+- Ctrl-C during `sources fetch --json` prints its hint on stdout.
+- a store error mid-job can leave sources pending in a finished job.

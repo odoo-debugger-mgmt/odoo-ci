@@ -602,15 +602,17 @@ def test_a_timeout_on_a_hung_daemon_names_its_pid_and_log(tmp_path):
     (cfg.data_dir / "daemon.json").write_text(json.dumps({"pid": 4242, "port": 1}))
     with pytest.raises(DaemonError, match=r"the daemon \(pid 4242 from daemon.json\) is not responding") as info:
         mock_client(cfg, handler).call("GET", "/sources")
-    assert "daemon.log" in info.value.hint and "odoo-ci daemon stop" in info.value.hint
+    assert info.value.hint == (f"its log: {cfg.data_dir / 'daemon.log'}; stop it with `kill 4242` "
+                               "(the next odoo-ci command starts a new one)")
 
 
 def test_a_hung_daemon_without_daemon_json_says_pid_unknown(tmp_path):
     def handler(request):
         raise httpx.ReadTimeout("slow", request=request)
 
-    with pytest.raises(DaemonError, match=r"the daemon \(pid \? from daemon.json\) is not responding"):
+    with pytest.raises(DaemonError, match=r"the daemon \(pid \? from daemon.json\) is not responding") as info:
         mock_client(make_config(tmp_path / "data", {}), handler).call("GET", "/sources")
+    assert "stop it with `pkill -f odoo_ci.daemon`" in info.value.hint
 
 
 def test_a_refused_connection_keeps_the_cannot_reach_message(tmp_path):

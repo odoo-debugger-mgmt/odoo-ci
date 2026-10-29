@@ -105,8 +105,11 @@ class DaemonClient:
             pid = json.loads((self.cfg.data_dir / "daemon.json").read_text())["pid"]
         except (OSError, ValueError, KeyError, TypeError):
             pid = "?"
+        # `odoo-ci daemon stop` cannot help: its health check times out too and it says "daemon not running"
+        kill = f"kill {pid}" if pid != "?" else "pkill -f odoo_ci.daemon"
         return DaemonError(f"the daemon (pid {pid} from daemon.json) is not responding",
-                           hint=f"its log: {self.cfg.data_dir / 'daemon.log'}; `odoo-ci daemon stop` restarts it")
+                           hint=f"its log: {self.cfg.data_dir / 'daemon.log'}; stop it with `{kill}` "
+                                "(the next odoo-ci command starts a new one)")
 
     def stale_daemon(self) -> bool:
         """Whether a running daemon started before odoo-ci's code last changed (it runs old code)."""

@@ -138,6 +138,7 @@ class FetchJobs:
 def _group_key(path: Path) -> str:
     """Worktrees of one repository share a git directory; their fetches must not run at once."""
     try:
-        return gitutil.git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        out = gitutil.git(path, "rev-parse", "--git-common-dir")  # relative to `path` on git < 2.31 and in the main tree
+        return str((path / out).resolve())
     except Exception:
         return str(path.resolve())

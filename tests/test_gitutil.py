@@ -18,30 +18,8 @@ from odoo_ci.gitutil import (
     untracked_files,
     upstream_status,
 )
-from tests.helpers import add_origin, commit_all, git, make_repo, manifest, write_files
-
-
-def fake_ssh(tmp_path, body: str) -> str:
-    """A GIT_SSH_COMMAND that logs its arguments, then runs `body` (bash); `$CMD` is git's remote command."""
-    script = tmp_path / "fakessh"
-    script.write_text(f'#!/bin/bash\necho "$@" >> {tmp_path}/ssh.log\nCMD="${{@: -1}}"\n{body}\n')
-    script.chmod(0o755)
-    return str(script)
-
-
-def with_ssh(ssh: str) -> dict[str, str]:
-    """This environment (PATH for git and the script) with `ssh` as the ssh command and no SSH agent."""
-    keep = {k: v for k, v in os.environ.items() if k not in ("SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "GIT_SSH")}
-    return {**keep, "GIT_SSH_COMMAND": ssh}
-
-
-def ssh_clone(tmp_path):
-    """A clone whose origin is `fake:<bare>` (an ssh-style URL), and the bare repo."""
-    src = make_repo(tmp_path / "src", {"f": "1"})
-    add_origin(src, tmp_path / "o.git", ["main"])
-    git(tmp_path, "clone", "-q", str(tmp_path / "o.git"), "clone")
-    git(tmp_path / "clone", "remote", "set-url", "origin", f"fake:{tmp_path / 'o.git'}")
-    return tmp_path / "clone"
+from tests.helpers import (add_origin, commit_all, fake_ssh, git, make_repo, manifest, ssh_clone, with_ssh,
+                           write_files)
 
 
 def test_changed_paths_include_uncommitted_and_untracked(tmp_path):
@@ -227,6 +205,7 @@ def test_remote_env_never_prompts_and_keeps_the_users_ssh_command(tmp_path):
     git(repo, "config", "core.sshCommand", "ssh -i ~/.ssh/client")
     assert remote_env(repo, {})["GIT_SSH_COMMAND"].startswith("ssh -i ~/.ssh/client -o BatchMode=yes")
     assert remote_env(repo, {"GIT_SSH_COMMAND": "mine"})["GIT_SSH_COMMAND"].startswith("mine -o")
+    assert remote_env(repo, {"LC_ALL": "de_DE.UTF-8"})["LC_ALL"] == "C"  # git's messages stay English
 
 
 def test_fetch_passes_the_fail_fast_options_to_ssh(tmp_path):
@@ -254,6 +233,24 @@ def test_a_silent_remote_times_out_and_leaves_no_process_behind(tmp_path):
     with pytest.raises(GitTimeout, match="timed out after 0.025 min"):
         fetch(clone, "origin/main", timeout=1.5, environ=with_ssh(fake_ssh(tmp_path, "sleep 60")))
     assert time.monotonic() - start < 8  # the sleeping ssh child holds git's pipes: it must be killed too
+
+
+def test_a_timeout_carries_a_hint_naming_the_config_key_and_the_manual_fetch(tmp_path):
+    clone = ssh_clone(tmp_path)
+    with pytest.raises(GitTimeout) as info:
+        fetch(clone, "origin/main", timeout=1.5, environ=with_ssh(fake_ssh(tmp_path, "sleep 60")))
+    assert str(info.value) == "timed out after 0.025 min"
+    assert info.value.hint == ("raise fetch_timeout_minutes in [general] of the odoo-ci config, or run "
+                               f"`git -C {clone} fetch origin main` once yourself")
+
+
+def test_a_timeout_sends_sigterm_first_so_ssh_can_clean_up(tmp_path):
+    clone = ssh_clone(tmp_path)
+    marker = tmp_path / "got-term"
+    ssh = fake_ssh(tmp_path, f"trap 'echo term > {marker}; exit 0' TERM\nsleep 60 &\nwait")
+    with pytest.raises(GitTimeout):
+        fetch(clone, "origin/main", timeout=1.5, environ=with_ssh(ssh))
+    assert marker.exists()
 
 
 @pytest.mark.parametrize("stderr, environ, expected", [

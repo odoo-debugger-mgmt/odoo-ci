@@ -1,6 +1,7 @@
 """Builders for throwaway git repos and configs used across tests."""
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -76,3 +77,26 @@ def build_client_repo(tmp: Path, fixtures_dir: Path, version: str) -> Path:
     repo = make_repo(tmp / "psae-fixture", files, branch=f"{version}-fixture")
     add_origin(repo, tmp / "psae-fixture-origin.git", ["staging"])
     return repo
+
+
+def fake_ssh(tmp_path, body: str) -> str:
+    """A GIT_SSH_COMMAND that logs its arguments, then runs `body` (bash); `$CMD` is git's remote command."""
+    script = tmp_path / "fakessh"
+    script.write_text(f'#!/bin/bash\necho "$@" >> {tmp_path}/ssh.log\nCMD="${{@: -1}}"\n{body}\n')
+    script.chmod(0o755)
+    return str(script)
+
+
+def with_ssh(ssh: str) -> dict[str, str]:
+    """This environment (PATH for git and the script) with `ssh` as the ssh command and no SSH agent."""
+    keep = {k: v for k, v in os.environ.items() if k not in ("SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "GIT_SSH")}
+    return {**keep, "GIT_SSH_COMMAND": ssh}
+
+
+def ssh_clone(tmp_path):
+    """A clone whose origin is `fake:<bare>` (an ssh-style URL), and the bare repo."""
+    src = make_repo(tmp_path / "src", {"f": "1"})
+    add_origin(src, tmp_path / "o.git", ["main"])
+    git(tmp_path, "clone", "-q", str(tmp_path / "o.git"), "clone")
+    git(tmp_path / "clone", "remote", "set-url", "origin", f"fake:{tmp_path / 'o.git'}")
+    return tmp_path / "clone"

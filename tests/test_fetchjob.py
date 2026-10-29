@@ -4,12 +4,13 @@ import time
 from pathlib import Path
 from unittest.mock import ANY
 
+from odoo_ci import gitutil
 from odoo_ci.config import SourceRepo, VersionConfig
 from odoo_ci.daemon.fetchjob import FetchJobs, fetch_error_text
 from odoo_ci.errors import GitError, GitTimeout
 from odoo_ci.store import Store
 
-from tests.helpers import git, make_config, make_repo
+from tests.helpers import add_origin, fake_ssh, git, make_config, make_repo, ssh_clone
 
 NAMES = ("odoo", "enterprise", "design-themes")
 
@@ -40,7 +41,7 @@ def test_a_job_fetches_in_parallel_and_records_each_source(tmp_path):
         if path.name == "enterprise":
             raise GitError("Permission denied (publickey).", hint="the daemon has no SSH agent; …")
         if path.name == "design-themes":
-            raise GitTimeout("timed out after 15 min")
+            raise GitTimeout("timed out after 15 min", hint="raise fetch_timeout_minutes …")
 
     jobs = FetchJobs(cfg, store, fetch=fake)
     job = jobs.run_if_idle()
@@ -49,7 +50,7 @@ def test_a_job_fetches_in_parallel_and_records_each_source(tmp_path):
     assert job["sources"]["18.0/enterprise"] == {"state": "failed", "seconds": ANY,
         "error": "Permission denied (publickey). — the daemon has no SSH agent; …"}
     assert job["sources"]["18.0/design-themes"]["state"] == "timed out"
-    assert job["results"]["18.0/design-themes"] == "timed out after 15 min"
+    assert job["results"]["18.0/design-themes"] == "timed out after 15 min — raise fetch_timeout_minutes …"
     assert json.loads(store.get_meta("last_fetch_results")) == job["results"]
     assert json.loads(store.get_meta("fetch_job")) == job
     assert timeouts == {15 * 60}
@@ -165,3 +166,38 @@ def test_fetch_error_text():
     assert fetch_error_text(GitError("bad")) == "bad"
     assert fetch_error_text(GitError("bad", hint="")) == "bad"
     assert fetch_error_text(RuntimeError()) == "RuntimeError()"
+
+
+def test_the_real_fetch_in_a_job_ends_ok_for_a_local_remote_and_failed_with_the_hint_for_a_refused_ssh_one(
+        tmp_path, monkeypatch):
+    plain_src = make_repo(tmp_path / "plain-src", {"f": "1"})
+    add_origin(plain_src, tmp_path / "plain.git", ["main"])
+    git(tmp_path, "clone", "-q", str(tmp_path / "plain.git"), "plain")
+    ssh = fake_ssh(tmp_path, 'echo "git@github.com: Permission denied (publickey)." >&2; exit 255')
+    monkeypatch.setenv("GIT_SSH_COMMAND", ssh)
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    (tmp_path / "ssh").mkdir()
+    remote = ssh_clone(tmp_path / "ssh")
+    sources = {"plain": SourceRepo("plain", tmp_path / "plain", "origin/main"),
+               "remote": SourceRepo("remote", remote, "origin/main")}
+    cfg = make_config(tmp_path / "d", {"18.0": VersionConfig("18.0", tmp_path / "venv", sources)})
+    job = FetchJobs(cfg, Store(tmp_path / "s.sqlite")).run_if_idle()  # the real gitutil.fetch
+    assert job["sources"]["18.0/plain"]["state"] == "ok"
+    failed = job["sources"]["18.0/remote"]
+    assert failed["state"] == "failed"
+    assert failed["error"].startswith("git@github.com: Permission denied (publickey). — the daemon has no SSH agent")
+
+
+def test_worktrees_are_grouped_by_git_directory_without_path_format_absolute(tmp_path, monkeypatch):
+    from odoo_ci.daemon.fetchjob import _group_key
+    make_repo(tmp_path / "a", {"f": "x"})
+    git(tmp_path / "a", "worktree", "add", "-q", str(tmp_path / "b"), "-b", "w")
+    real = gitutil.git
+
+    def old_git(repo, *args, **kw):  # git < 2.31 does not know --path-format
+        assert "--path-format=absolute" not in args
+        return real(repo, *args, **kw)
+
+    monkeypatch.setattr(gitutil, "git", old_git)
+    assert _group_key(tmp_path / "a") == _group_key(tmp_path / "b") == str((tmp_path / "a" / ".git").resolve())
