@@ -1,9 +1,17 @@
+import os
+import time
+
+import pytest
+
+from odoo_ci.errors import GitError, GitTimeout
 from odoo_ci.gitutil import (
+    auth_hint,
     changed_paths,
     content_key,
     export_tree,
     fetch,
     merge_base,
+    remote_env,
     rev_parse,
     show_file,
     tracked_dirs,
@@ -11,6 +19,29 @@ from odoo_ci.gitutil import (
     upstream_status,
 )
 from tests.helpers import add_origin, commit_all, git, make_repo, manifest, write_files
+
+
+def fake_ssh(tmp_path, body: str) -> str:
+    """A GIT_SSH_COMMAND that logs its arguments, then runs `body` (bash); `$CMD` is git's remote command."""
+    script = tmp_path / "fakessh"
+    script.write_text(f'#!/bin/bash\necho "$@" >> {tmp_path}/ssh.log\nCMD="${{@: -1}}"\n{body}\n')
+    script.chmod(0o755)
+    return str(script)
+
+
+def with_ssh(ssh: str) -> dict[str, str]:
+    """This environment (PATH for git and the script) with `ssh` as the ssh command and no SSH agent."""
+    keep = {k: v for k, v in os.environ.items() if k not in ("SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "GIT_SSH")}
+    return {**keep, "GIT_SSH_COMMAND": ssh}
+
+
+def ssh_clone(tmp_path):
+    """A clone whose origin is `fake:<bare>` (an ssh-style URL), and the bare repo."""
+    src = make_repo(tmp_path / "src", {"f": "1"})
+    add_origin(src, tmp_path / "o.git", ["main"])
+    git(tmp_path, "clone", "-q", str(tmp_path / "o.git"), "clone")
+    git(tmp_path / "clone", "remote", "set-url", "origin", f"fake:{tmp_path / 'o.git'}")
+    return tmp_path / "clone"
 
 
 def test_changed_paths_include_uncommitted_and_untracked(tmp_path):
@@ -184,3 +215,55 @@ def test_upstream_prefers_the_pushed_branch_over_the_base_branch_it_was_cut_from
     git(repo, "push", "-q", "origin", "feat")  # without -u: @{u} stays origin/main
     git(repo, "fetch", "-q", "origin")
     assert upstream_status(repo) == {"ref": "origin/feat", "ahead": 0, "behind": 0}
+
+
+def test_remote_env_never_prompts_and_keeps_the_users_ssh_command(tmp_path):
+    repo = make_repo(tmp_path / "r", {"f": "1"})
+    env = remote_env(repo, {"PATH": "/bin", "GIT_ASKPASS": "/usr/bin/ksshaskpass"})
+    assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GIT_ASKPASS"] == "" and env["SSH_ASKPASS"] == ""
+    assert env["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes -o ConnectTimeout=20" and env["PATH"] == "/bin"
+    assert remote_env(repo, {"GIT_SSH_COMMAND": "ssh -i ~/.ssh/work"})["GIT_SSH_COMMAND"] == \
+        "ssh -i ~/.ssh/work -o BatchMode=yes -o ConnectTimeout=20"
+    git(repo, "config", "core.sshCommand", "ssh -i ~/.ssh/client")
+    assert remote_env(repo, {})["GIT_SSH_COMMAND"].startswith("ssh -i ~/.ssh/client -o BatchMode=yes")
+    assert remote_env(repo, {"GIT_SSH_COMMAND": "mine"})["GIT_SSH_COMMAND"].startswith("mine -o")
+
+
+def test_fetch_passes_the_fail_fast_options_to_ssh(tmp_path):
+    clone = ssh_clone(tmp_path)
+    fetch(clone, "origin/main", environ=with_ssh(fake_ssh(tmp_path, 'exec bash -c "$CMD"')))
+    assert "-o BatchMode=yes -o ConnectTimeout=20" in (tmp_path / "ssh.log").read_text()
+
+
+def test_a_prompting_remote_fails_at_once_with_the_agent_hint(tmp_path):
+    clone = ssh_clone(tmp_path)
+    # a prompt would read the terminal: the fetch has none (new session), so opening it fails
+    ssh = fake_ssh(tmp_path, 'read -r answer </dev/tty 2>/dev/null || '
+                             '{ echo "git@github.com: Permission denied (publickey)." >&2; exit 255; }')
+    start = time.monotonic()
+    with pytest.raises(GitError) as info:
+        fetch(clone, "origin/main", timeout=30, environ=with_ssh(ssh))
+    assert time.monotonic() - start < 10
+    assert str(info.value) == "git@github.com: Permission denied (publickey)."
+    assert "the daemon has no SSH agent" in info.value.hint and "odoo-ci daemon stop" in info.value.hint
+
+
+def test_a_silent_remote_times_out_and_leaves_no_process_behind(tmp_path):
+    clone = ssh_clone(tmp_path)
+    start = time.monotonic()
+    with pytest.raises(GitTimeout, match="timed out after 0.025 min"):
+        fetch(clone, "origin/main", timeout=1.5, environ=with_ssh(fake_ssh(tmp_path, "sleep 60")))
+    assert time.monotonic() - start < 8  # the sleeping ssh child holds git's pipes: it must be killed too
+
+
+@pytest.mark.parametrize("stderr, environ, expected", [
+    ("Permission denied (publickey).", {}, "the daemon has no SSH agent"),
+    ("Permission denied (publickey).", {"SSH_AUTH_SOCK": "/s"}, "could not authenticate without a prompt"),
+    ("fatal: could not read Username for 'https://github.com': terminal prompts disabled", {"SSH_AUTH_SOCK": "/s"},
+     "could not authenticate without a prompt"),
+    ("Host key verification failed.", {}, "host key"),
+    ("fatal: couldn't find remote ref 18.0", {}, None),
+])
+def test_auth_hint(stderr, environ, expected):
+    hint = auth_hint(stderr, environ)
+    assert hint is None if expected is None else expected in hint

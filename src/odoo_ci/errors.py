@@ -29,6 +29,10 @@ class GitError(OdooCiError):
     pass
 
 
+class GitTimeout(GitError):
+    pass
+
+
 class TemplateError(OdooCiError):
     pass
 

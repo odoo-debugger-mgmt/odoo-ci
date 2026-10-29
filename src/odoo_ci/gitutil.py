@@ -5,10 +5,14 @@ Never modifies a working tree: read-only commands, `fetch` and `archive` only.
 from __future__ import annotations
 
 import hashlib
+import os
+import shlex
+import signal
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
-from .errors import GitError
+from .errors import GitError, GitTimeout
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
@@ -187,12 +191,59 @@ def export_tree(repo: Path, sha: str, dest: Path) -> list[str]:
     return warnings
 
 
-def fetch(repo: Path, ref: str) -> None:
-    """`fetch(repo, "origin/18.0")` runs `git fetch origin 18.0`: remote-tracking refs only."""
+def remote_env(repo: Path, environ: Mapping[str, str]) -> dict[str, str]:
+    """`environ` set up so a git call to a remote fails instead of prompting: no terminal or askpass
+    prompts, and ssh in batch mode with a connect timeout (added to the user's ssh command, if any)."""
+    base = environ.get("GIT_SSH_COMMAND") or git(repo, "config", "--get", "core.sshCommand", check=False)
+    if not base:
+        base = shlex.quote(environ["GIT_SSH"]) if environ.get("GIT_SSH") else "ssh"
+    return {**environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "",
+            "GIT_SSH_COMMAND": f"{base} -o BatchMode=yes -o ConnectTimeout=20"}
+
+
+def auth_hint(stderr: str, environ: Mapping[str, str]) -> str | None:
+    """What to do about an authentication failure in git's `stderr`, None for any other failure."""
+    if "Permission denied (publickey" in stderr and "SSH_AUTH_SOCK" not in environ:
+        return ("the daemon has no SSH agent; restart it from a shell where `ssh -T git@github.com` works "
+                "(`odoo-ci daemon stop`)")
+    if any(s in stderr for s in ("Permission denied (publickey", "terminal prompts disabled",
+                                 "could not read Username", "Authentication failed")):
+        return ("git could not authenticate without a prompt: check `ssh -T git@github.com` (or your HTTPS "
+                "credentials) in the shell that starts the daemon, then `odoo-ci daemon stop`")
+    if "Host key verification failed" in stderr:
+        return "the remote's host key is not known yet: run `ssh -T git@github.com` once in a shell to accept it"
+    return None
+
+
+_FETCH_BOILERPLATE = ("fatal: Could not read from remote repository.",
+                      "Please make sure you have the correct access rights", "and the repository exists.")
+
+
+def fetch(repo: Path, ref: str, timeout: float | None = None,
+          environ: Mapping[str, str] | None = None) -> None:
+    """`fetch(repo, "origin/18.0")` runs `git fetch origin 18.0`: remote-tracking refs only.
+
+    Never prompts. After `timeout` seconds git and its children (ssh) are killed and GitTimeout is raised."""
     remote, _, branch = ref.partition("/")
     if not branch:
         raise GitError(f"{ref!r} is not a remote branch like origin/18.0")
-    git(repo, "fetch", "--quiet", remote, branch)
+    environ = os.environ if environ is None else environ
+    proc = subprocess.Popen(["git", "-C", str(repo), "fetch", "--quiet", remote, branch],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8", errors="replace", env=remote_env(repo, environ),
+                            start_new_session=True)  # own process group: a timeout kills ssh too
+    try:
+        _, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise GitTimeout(f"timed out after {timeout / 60:g} min") from None
+    if proc.returncode != 0:
+        # the last lines of a failed remote read are git's boilerplate; the cause is above them
+        lines = [line for line in stderr.splitlines()
+                 if line.strip() and line.strip() not in _FETCH_BOILERPLATE]
+        raise GitError(lines[-1].strip() if lines else f"git fetch failed (exit {proc.returncode})",
+                       hint=auth_hint(stderr, environ))
 
 
 def content_key(repo: Path, sha: str) -> str:
