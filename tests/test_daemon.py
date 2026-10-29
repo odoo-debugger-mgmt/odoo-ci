@@ -3,6 +3,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -574,3 +575,85 @@ def test_last_interactive_activity_ignores_background_runs(tmp_path):
     fast = store.create_run(pid, "fast", {})
     store.update_run(fast, finished_at=time.time() + 100)
     assert store.last_interactive_activity() >= time.time() + 50
+
+
+def mock_client(cfg, handler):
+    return DaemonClient(cfg, http=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://d"))
+
+
+def test_a_timeout_on_a_live_daemon_says_busy(tmp_path):
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={})
+        raise httpx.ReadTimeout("slow", request=request)
+
+    client = mock_client(make_config(tmp_path / "data", {}), handler)
+    with pytest.raises(DaemonError, match=r"the daemon is busy: GET /sources took over 30 s") as info:
+        client.call("GET", "/sources")
+    assert "odoo-ci daemon status" in info.value.hint
+
+
+def test_a_timeout_on_a_hung_daemon_names_its_pid_and_log(tmp_path):
+    def handler(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    cfg = make_config(tmp_path / "data", {})
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.data_dir / "daemon.json").write_text(json.dumps({"pid": 4242, "port": 1}))
+    with pytest.raises(DaemonError, match=r"the daemon \(pid 4242 from daemon.json\) is not responding") as info:
+        mock_client(cfg, handler).call("GET", "/sources")
+    assert "daemon.log" in info.value.hint and "odoo-ci daemon stop" in info.value.hint
+
+
+def test_a_hung_daemon_without_daemon_json_says_pid_unknown(tmp_path):
+    def handler(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with pytest.raises(DaemonError, match=r"the daemon \(pid \? from daemon.json\) is not responding"):
+        mock_client(make_config(tmp_path / "data", {}), handler).call("GET", "/sources")
+
+
+def test_a_refused_connection_keeps_the_cannot_reach_message(tmp_path):
+    def handler(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    with pytest.raises(DaemonError, match="cannot reach the odoo-ci daemon"):
+        mock_client(make_config(tmp_path / "data", {}), handler).call("GET", "/sources")
+
+
+def test_wait_fetch_reports_progress_and_returns_the_finished_job(tmp_path):
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    store = Store(tmp_path / "s.sqlite")
+    seen_one = threading.Event()
+    jobs = FetchJobs(cfg, store, fetch=lambda path, ref, timeout=None: seen_one.wait(10))
+    executor = Executor(store, FakeRunner(store))
+    client = DaemonClient(cfg, http=TestClient(create_app(cfg, store, executor, FakeSources(), jobs)))
+    job = client.call("POST", "/sources/fetch")["fetch"]
+    seen = []
+
+    def on_change(j):
+        seen.append(j)
+        seen_one.set()  # the fake fetch finishes only after the first report
+
+    done = client.wait_fetch(job["id"], on_change, interval=0.05)
+    assert done["state"] == "finished" and done["results"] == {"18.0/odoo": "ok"}
+    assert seen and seen[-1]["sources"]["18.0/odoo"]["state"] == "ok"
+
+
+def test_wait_fetch_stops_when_the_daemon_lost_the_job(tmp_path):
+    def job(id_):
+        return {"id": id_, "state": "running", "sources": {"18.0/odoo": {"state": "fetching"}}, "results": {}}
+
+    answers = [{"fetch": job(7)}, {"fetch": job(8)}]
+    handler = lambda request: httpx.Response(200, json=answers.pop(0) if len(answers) > 1 else answers[0])
+    seen = []
+    done = mock_client(make_config(tmp_path / "data", {}), handler).wait_fetch(7, seen.append, interval=0.01)
+    assert done["state"] == "interrupted" and done["id"] == 7
+    assert len(seen) == 1
+
+
+def test_wait_fetch_stops_when_the_daemon_has_no_job(tmp_path):
+    handler = lambda request: httpx.Response(200, json={"fetch": None})
+    done = mock_client(make_config(tmp_path / "data", {}), handler).wait_fetch(7, interval=0.01)
+    assert done == {"id": 7, "state": "interrupted", "sources": {}, "results": {}}

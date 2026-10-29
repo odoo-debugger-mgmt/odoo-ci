@@ -1,10 +1,12 @@
 """HTTP client for the daemon; starts the daemon on first use."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -75,6 +77,8 @@ class DaemonClient:
         self.ensure_running()
         try:
             response = self.http.request(method, path, **kwargs)
+        except httpx.TimeoutException as e:
+            raise self._timeout_error(method, path) from e
         except httpx.HTTPError as e:
             raise DaemonError(f"cannot reach the odoo-ci daemon: {e}",
                               hint=f"check it with `odoo-ci daemon status`; its log: "
@@ -87,6 +91,22 @@ class DaemonClient:
                 detail, hint = response.text, None
             raise DaemonError(str(detail), hint=hint)
         return response.json()
+
+    def _timeout_error(self, method: str, path: str) -> DaemonError:
+        """A request timed out: the daemon is either busy (it still answers /health) or hung."""
+        try:
+            alive = self.http.get("/health", timeout=3).status_code == 200
+        except httpx.HTTPError:
+            alive = False
+        if alive:
+            return DaemonError(f"the daemon is busy: {method} {path} took over 30 s",
+                               hint="try again; `odoo-ci daemon status` shows it is up")
+        try:
+            pid = json.loads((self.cfg.data_dir / "daemon.json").read_text())["pid"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pid = "?"
+        return DaemonError(f"the daemon (pid {pid} from daemon.json) is not responding",
+                           hint=f"its log: {self.cfg.data_dir / 'daemon.log'}; `odoo-ci daemon stop` restarts it")
 
     def stale_daemon(self) -> bool:
         """Whether a running daemon started before odoo-ci's code last changed (it runs old code)."""
@@ -110,3 +130,23 @@ class DaemonClient:
             if time.monotonic() > deadline:
                 raise WaitTimeout(run)
             time.sleep(min(2.0, max(0.05, deadline - time.monotonic())))
+
+    def wait_fetch(self, job_id: int, on_change: Callable[[dict], None] | None = None, interval: float = 1.0) -> dict:
+        """Follow fetch job `job_id` until it ends; `on_change(job)` runs when a source's state changed.
+
+        When the daemon no longer has that job (a restart, or a newer one), return the last job seen, interrupted.
+        """
+        last_states = None
+        last = {"id": job_id, "state": "running", "sources": {}, "results": {}}
+        while True:
+            job = self.call("GET", "/sources/fetch")["fetch"]
+            if job is None or job["id"] != job_id:
+                return {**last, "state": "interrupted"}
+            last = job
+            states = {key: s["state"] for key, s in job["sources"].items()}
+            if on_change and states != last_states:
+                on_change(job)
+                last_states = states
+            if job["state"] != "running":
+                return job
+            time.sleep(interval)
