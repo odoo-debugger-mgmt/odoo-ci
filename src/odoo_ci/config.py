@@ -92,6 +92,8 @@ class Config:
     trace: bool = True  # baselines record which client functions each test reaches (impact map; row 15: no cost)
     background_hours: tuple[int, int] | None = None  # background runs start within (from, to) minutes of the day
     background_idle_minutes: int = 0  # ... and only this long after the last interactive run
+    fetch_parallel: int = 3  # sources fetched at once (sources of one git directory go one after another)
+    fetch_timeout_minutes: int = 15  # one `git fetch` is killed after this long
 
 
 def _default_workers() -> int:
@@ -156,6 +158,8 @@ def _config_from(raw: dict, path: Path) -> Config:
         trace=bool(general.get("trace", True)),
         background_hours=_hours(general.get("background_hours"), path),
         background_idle_minutes=_minutes(general.get("background_idle_minutes", 0), "background_idle_minutes", path),
+        fetch_parallel=_count(general.get("fetch_parallel", 3), "fetch_parallel", path),
+        fetch_timeout_minutes=_count(general.get("fetch_timeout_minutes", 15), "fetch_timeout_minutes", path),
     )
 
 
@@ -218,6 +222,12 @@ def _hours(value, where) -> tuple[int, int] | None:
 def _minutes(value, name: str, where) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ConfigError(f"{where}: {name} must be a number of minutes (0 or more), not {value!r}")
+    return value
+
+
+def _count(value, name: str, where) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(f"{where}: {name} must be a whole number of 1 or more, not {value!r}")
     return value
 
 

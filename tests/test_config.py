@@ -298,3 +298,13 @@ def test_exclusions_toml_keeps_unicode():
     from odoo_ci.config import exclusions_toml
 
     assert "😀" in exclusions_toml("18.0", ["-.t[@a/😀]"])
+
+
+def test_fetch_settings_have_defaults_and_are_checked(tmp_path):
+    path = tmp_path / "c.toml"
+    path.write_text(MINIMAL)
+    cfg = load_config(path)
+    assert (cfg.fetch_parallel, cfg.fetch_timeout_minutes) == (3, 15)
+    path.write_text("[general]\nfetch_parallel = 0\n" + MINIMAL)
+    with pytest.raises(ConfigError, match="fetch_parallel"):
+        load_config(path)
