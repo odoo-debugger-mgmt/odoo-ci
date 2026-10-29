@@ -36,6 +36,18 @@ def make_repo(path: Path, files: dict[str, str], branch: str = "main") -> Path:
     return path
 
 
+def uninit_clone(tmp_path: Path, files: dict[str, str], sub_files: dict[str, str],
+                 sub_path: str = "psae-internal", branch: str = "main") -> Path:
+    """A clone of a repo (`files`, on `branch`) whose submodule at `sub_path` (`sub_files`) is not
+    initialized: `git clone` without --recurse-submodules leaves its folder empty."""
+    sub = make_repo(tmp_path / "sub", sub_files)
+    parent = make_repo(tmp_path / "parent", files, branch=branch)
+    git(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), sub_path)
+    commit_all(parent, "add submodule")
+    git(tmp_path, "clone", "-q", str(parent), "clone")
+    return tmp_path / "clone"
+
+
 def add_origin(repo: Path, bare: Path, branches: list[str]) -> None:
     """Create a bare `origin` for `repo` and push HEAD to each of `branches`."""
     git(bare.parent, "init", "-q", "--bare", bare.name)

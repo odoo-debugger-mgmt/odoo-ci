@@ -5,9 +5,10 @@ import pytest
 
 from odoo_ci.errors import ScopeError
 from odoo_ci.manifest import module_containers, read_manifest, scan_addons
-from odoo_ci.scope import (client_modules, compute_scope, dependents, modules_to_install, scope_added,
-                           submodule_only_deps)
-from tests.helpers import commit_all, git, make_repo, manifest, write_files
+from odoo_ci.scope import (SUBMODULE_RUNBOT_NOTE, MissingDependency, client_modules, compute_scope,
+                           dependency_closure, dependents, explain_missing, missing_dependencies,
+                           modules_to_install, scope_added, submodule_only_deps)
+from tests.helpers import commit_all, git, make_repo, manifest, uninit_clone, write_files
 
 
 def mod(root: Path, name: str, **manifest) -> Path:
@@ -231,3 +232,113 @@ def test_untracked_folder_does_not_trigger_the_submodule_only_check(tmp_path):
     repo = make_repo(tmp_path / "r", {"a/__init__.py": "", "a/__manifest__.py": manifest(depends=["y"])})
     write_files(repo, {"backup/old/y/__manifest__.py": manifest()})
     assert submodule_only_deps(["a"], repo, scan_addons([repo])) == []
+
+
+def test_missing_dependency_from_an_initialized_submodule(tmp_path, std):
+    repo = make_repo(tmp_path / "r", {"a/__manifest__.py": manifest(depends=["inner", "product"]),
+                                      "psae-internal/inner/__manifest__.py": manifest()})
+    without = scan_addons([repo, std])
+    assert missing_dependencies(["a"], repo, without, repo, "HEAD") == [
+        MissingDependency("inner", ("a",), submodule="psae-internal")]
+    assert missing_dependencies(["a"], repo, scan_addons([repo, repo / "psae-internal", std]), repo, "HEAD") == []
+
+
+def test_missing_dependency_names_a_nested_submodule_by_its_path(tmp_path, std):
+    repo = make_repo(tmp_path / "r", {"a/__manifest__.py": manifest(depends=["deep", "product"]),
+                                      "odoo-ps/psae-internal/deep/__manifest__.py": manifest()})
+    assert missing_dependencies(["a"], repo, scan_addons([repo, std]), repo, "HEAD") == [
+        MissingDependency("deep", ("a",), submodule="odoo-ps/psae-internal")]
+
+
+def test_missing_dependency_from_an_uninitialized_submodule(tmp_path, std):
+    clone = uninit_clone(tmp_path, {"a/__manifest__.py": manifest(depends=["inner"])},
+                         {"inner/__manifest__.py": manifest()})
+    assert missing_dependencies(["a"], clone, scan_addons([clone, std]), clone, "HEAD") == [
+        MissingDependency("inner", ("a",), uninitialized=("psae-internal",))]
+
+
+def test_an_initialized_provider_wins_over_uninitialized_submodules(tmp_path, std):
+    clone = uninit_clone(tmp_path, {"a/__manifest__.py": manifest(depends=["inner"]),
+                                    "vendor/inner/__manifest__.py": manifest()},
+                         {"other/__manifest__.py": manifest()})
+    assert missing_dependencies(["a"], clone, scan_addons([clone, std]), clone, "HEAD") == [
+        MissingDependency("inner", ("a",), submodule="vendor")]
+
+
+def test_a_missing_module_with_no_submodule_is_unknown(tmp_path, std):
+    repo = make_repo(tmp_path / "r", {"a/__manifest__.py": manifest(depends=["b"]),
+                                      "b/__manifest__.py": manifest(depends=["ghost"])})
+    assert missing_dependencies(["a"], repo, scan_addons([repo, std]), repo, "HEAD") == [
+        MissingDependency("ghost", ("a", "b"))]
+
+
+def test_a_module_two_roots_need_is_reported_once(tmp_path, std):
+    repo = make_repo(tmp_path / "r", {"a/__manifest__.py": manifest(depends=["ghost"]),
+                                      "b/__manifest__.py": manifest(depends=["ghost"])})
+    assert missing_dependencies(["a", "b"], repo, scan_addons([repo, std]), repo, "HEAD") == [
+        MissingDependency("ghost", ("a",))]
+
+
+def test_a_present_uninstallable_module_is_left_to_dependency_closure(tmp_path, std):
+    repo = make_repo(tmp_path / "r", {"a/__manifest__.py": manifest(depends=["old"]),
+                                      "old/__manifest__.py": manifest(installable=False)})
+    index = scan_addons([repo, std])
+    assert missing_dependencies(["a"], repo, index, repo, "HEAD") == []
+    with pytest.raises(ScopeError, match="not installable"):
+        dependency_closure(["a"], index)
+
+
+def test_an_untracked_folder_is_no_provider(tmp_path):
+    repo = make_repo(tmp_path / "r", {"a/__init__.py": "", "a/__manifest__.py": manifest(depends=["y"])})
+    write_files(repo, {"backup/old/y/__manifest__.py": manifest()})
+    assert missing_dependencies(["a"], repo, scan_addons([repo]), repo, "HEAD") == [MissingDependency("y", ("a",))]
+
+
+ROOT = Path("/w/psae-x")
+NOTE_TEXT = ('psxrunbot does not mount submodules: its install of this repo fails the same way (build 801228); '
+             'the lasting fix is copying the module into the repo or a psxrunbot trigger dependency '
+             '(docs/backlog.md "Submodules").')
+
+
+def test_explain_an_uninitialized_submodule():
+    dep = MissingDependency("base_record_rules", ("psae_product_visibility",), uninitialized=("psae-internal",))
+    assert SUBMODULE_RUNBOT_NOTE == NOTE_TEXT
+    assert explain_missing(dep, repo_root=ROOT, submodules_on=False, addons_path=[]) == (
+        "`base_record_rules` (needed by psae_product_visibility) is not on the addons path. The repo's submodule "
+        "`psae-internal` is not initialized and may provide it: `git -C /w/psae-x submodule update --init "
+        "psae-internal`, then `submodules = true` in `.odoo-ci.toml` to test with it. " + NOTE_TEXT,
+        "git -C /w/psae-x submodule update --init psae-internal, then submodules = true in .odoo-ci.toml")
+    message, fix = explain_missing(dep, repo_root=ROOT, submodules_on=True, addons_path=[])
+    assert "update --init psae-internal`. psxrunbot" in message and "submodules = true" not in message
+    assert fix == "git -C /w/psae-x submodule update --init psae-internal"
+
+
+def test_explain_several_uninitialized_submodules():
+    dep = MissingDependency("x", ("a",), uninitialized=("one", "two"))
+    message, _ = explain_missing(dep, repo_root=ROOT, submodules_on=False, addons_path=[])
+    assert ("The repo's submodules `one`, `two` are not initialized and one of them may provide it: "
+            "`git -C /w/psae-x submodule update --init one two`") in message
+
+
+def test_explain_an_initialized_submodule():
+    dep = MissingDependency("inner", ("a",), submodule="psae-internal")
+    assert explain_missing(dep, repo_root=ROOT, submodules_on=False, addons_path=[]) == (
+        "`inner` (needed by a) is not on the addons path: it is only in the repo's submodule `psae-internal`, "
+        "which odoo-ci leaves out by default, as psxrunbot does. Set `submodules = true` in `.odoo-ci.toml` to "
+        "test with it. " + NOTE_TEXT,
+        "submodules = true in .odoo-ci.toml (psxrunbot still fails: copy the module into the repo)")
+
+
+def test_explain_an_unknown_module():
+    dep = MissingDependency("ghost", ("a", "b"))
+    assert explain_missing(dep, repo_root=ROOT, submodules_on=False,
+                           addons_path=[ROOT, Path("/src/odoo/addons")]) == (
+        "`ghost` (needed by a -> b) is not on the addons path: /w/psae-x, /src/odoo/addons.",
+        "check the depends of b in its __manifest__.py, or add `ghost` to the repo")
+
+
+def test_commands_quote_the_repo_path():
+    dep = MissingDependency("x", ("a",), uninitialized=("psae-internal",))
+    message, fix = explain_missing(dep, repo_root=Path("/w/my repo"), submodules_on=True, addons_path=[])
+    assert "git -C '/w/my repo' submodule update --init psae-internal" in message
+    assert fix == "git -C '/w/my repo' submodule update --init psae-internal"

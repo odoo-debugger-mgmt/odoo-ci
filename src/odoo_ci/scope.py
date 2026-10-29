@@ -1,10 +1,13 @@
 """Which modules a project installs (its scope) and which modules depend on others."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+import shlex
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import ScopeError
+from .gitutil import submodules
 from .manifest import ModuleInfo, is_module, module_containers, module_info
 
 
@@ -128,3 +131,78 @@ def submodule_only_deps(roots: Iterable[str], tree: Path,
                 found.append((dep, name, provided[dep][0]))
             todo.append(dep)
     return found
+
+
+SUBMODULE_RUNBOT_NOTE = ('psxrunbot does not mount submodules: its install of this repo fails the same way '
+                         '(build 801228); the lasting fix is copying the module into the repo or a psxrunbot '
+                         'trigger dependency (docs/backlog.md "Submodules").')
+
+
+@dataclass(frozen=True)
+class MissingDependency:
+    """A module the scope depends on that is not on the addons path, and where it may come from."""
+    module: str
+    needed_by: tuple[str, ...]           # from a root to the module that lists it in depends
+    submodule: str | None = None         # initialized submodule (path relative to the tree) that provides it
+    uninitialized: tuple[str, ...] = ()  # submodules not checked out, which may provide it
+
+
+def missing_dependencies(roots: Iterable[str], tree: Path, index: dict[str, ModuleInfo],
+                         repo_root: Path, sha: str) -> list[MissingDependency]:
+    """Dependencies of `roots` that `index` lacks, one per module (the shortest chain), with their source.
+
+    An initialized submodule of `tree` that provides the module wins; otherwise every submodule of
+    `repo_root` at `sha` that is not checked out may provide it; otherwise the source is unknown. A
+    module that is present but not installable is left to dependency_closure.
+    """
+    provided: dict[str, tuple[str, ModuleInfo]] = {}
+    for container in module_containers(tree):
+        for child in sorted(container.iterdir()):
+            if child.is_dir() and is_module(child) and child.name not in provided:
+                provided[child.name] = (container.relative_to(tree).as_posix(), module_info(child))
+    uninitialized = tuple(path for path, _ in submodules(repo_root, sha)
+                          if not (repo_root / path / ".git").exists())
+
+    def info_of(name: str) -> ModuleInfo | None:
+        return index.get(name) or (provided[name][1] if name in provided else None)
+
+    found: dict[str, MissingDependency] = {}
+    seen: set[str] = set()
+    todo = [(root, (root,)) for root in roots]
+    while todo:
+        name, chain = todo.pop(0)
+        if name in seen:
+            continue
+        seen.add(name)
+        info = info_of(name)
+        if info is None:
+            continue
+        for dep in info.depends:
+            if dep not in index and dep not in found:
+                found[dep] = (MissingDependency(dep, chain, submodule=provided[dep][0]) if dep in provided
+                              else MissingDependency(dep, chain, uninitialized=uninitialized))
+            todo.append((dep, (*chain, dep)))
+    return list(found.values())
+
+
+def explain_missing(dep: MissingDependency, *, repo_root: Path, submodules_on: bool,
+                    addons_path: Sequence[Path]) -> tuple[str, str]:
+    """(message, fix) for one missing dependency; the message holds the fix too (a run shows only it)."""
+    head = f"`{dep.module}` (needed by {' -> '.join(dep.needed_by)}) is not on the addons path"
+    if dep.submodule:
+        return (f"{head}: it is only in the repo's submodule `{dep.submodule}`, which odoo-ci leaves out by "
+                "default, as psxrunbot does. Set `submodules = true` in `.odoo-ci.toml` to test with it. "
+                + SUBMODULE_RUNBOT_NOTE,
+                "submodules = true in .odoo-ci.toml (psxrunbot still fails: copy the module into the repo)")
+    if dep.uninitialized:
+        command = (f"git -C {shlex.quote(str(repo_root))} submodule update --init "
+                   + " ".join(shlex.quote(p) for p in dep.uninitialized))
+        names = ", ".join(f"`{p}`" for p in dep.uninitialized)
+        which = (f"The repo's submodule {names} is not initialized and may provide it"
+                 if len(dep.uninitialized) == 1 else
+                 f"The repo's submodules {names} are not initialized and one of them may provide it")
+        then = "" if submodules_on else ", then `submodules = true` in `.odoo-ci.toml` to test with it"
+        fix_then = "" if submodules_on else ", then submodules = true in .odoo-ci.toml"
+        return f"{head}. {which}: `{command}`{then}. {SUBMODULE_RUNBOT_NOTE}", command + fix_then
+    return (f"{head}: {', '.join(str(p) for p in addons_path)}.",
+            f"check the depends of {dep.needed_by[-1]} in its __manifest__.py, or add `{dep.module}` to the repo")
