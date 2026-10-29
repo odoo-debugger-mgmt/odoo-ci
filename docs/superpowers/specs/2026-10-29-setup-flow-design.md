@@ -1,6 +1,6 @@
 # Setup flow: fetch, discovery, doctor, submodules — design
 
-Status: approved by the user 2026-10-29 (calls included), not built · Author: salm@odoo.com (design by the agent)
+Status: approved by the user 2026-10-29 (calls included); A built 2026-10-29 (branch `fetch-job`), B–E not built · Author: salm@odoo.com (design by the agent)
 
 ## Why
 

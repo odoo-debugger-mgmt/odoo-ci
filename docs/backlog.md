@@ -57,3 +57,10 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 - git processes of a stopped daemon keep running (own session); FetchJobs could kill their groups on shutdown.
 - Ctrl-C during `sources fetch --json` prints its hint on stdout.
 - a store error mid-job can leave sources pending in a finished job.
+- Smaller, from the task reviews: `run_if_idle` returns `current()`, which may already be a newer API job (production
+  ignores it); an older job's `record` could overwrite a newer one's results in a microsecond window; a failed
+  `Thread.start()` would leave the job `running` until restart; the tick catches only `OdooCiError` around a client
+  repo's fetch; `wait_fetch` starts from an empty job, so a restart before the first poll shows no sources.
+- Copy and tests: "busy … over 30 s" is hardcoded, not taken from the client timeout; the timeout hint does not quote
+  a repo path with spaces; after SIGTERM the group is SIGKILLed as soon as git exits (ssh gets little grace); a zero-
+  source config prints "(0 at a time)"; no test checks that a source line prints once, or the probe's `timeout=3`.
