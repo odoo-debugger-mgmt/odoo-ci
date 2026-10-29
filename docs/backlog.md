@@ -64,3 +64,16 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 - Copy and tests: "busy … over 30 s" is hardcoded, not taken from the client timeout; the timeout hint does not quote
   a repo path with spaces; after SIGTERM the group is SIGKILLed as soon as git exits (ssh gets little grace); a zero-
   source config prints "(0 at a time)"; no test checks that a source line prints once, or the probe's `timeout=3`.
+
+## Missing dependencies (2026-10-29 review)
+- The message calls any folder holding modules a "submodule", tracked folders such as `vendor/` included (wording
+  inherited from the old check): say "folder" unless the path is a gitlink.
+- `missing_dependencies` parses every container module's manifest and runs `git ls-tree -r` even when nothing is
+  missing; in doctor a broken manifest in a container collapses the repo section into one FAIL.
+- Doctor indexes the checkouts' working trees, which may be on another branch than the configured one (plan
+  decision 4): a false OK or FAIL is possible; not said in the guide.
+- `docs/cli-json.md` does not say `dependencies` appears once per missing module (consumers keying by name lose
+  entries).
+- The `base branch` and `submodules` doctor fixes do not `shlex.quote` the repo path.
+- A run without enterprise configured explains enterprise modules as missing (unknown, or possibly from an
+  uninitialized submodule); part C makes missing enterprise a doctor FAIL.
