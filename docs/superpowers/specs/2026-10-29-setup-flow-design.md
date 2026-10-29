@@ -1,6 +1,6 @@
 # Setup flow: fetch, discovery, doctor, submodules — design
 
-Status: proposed 2026-10-29, awaiting the user's approval · Author: salm@odoo.com (design by the agent)
+Status: approved by the user 2026-10-29 (calls included), not built · Author: salm@odoo.com (design by the agent)
 
 ## Why
 

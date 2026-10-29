@@ -16,11 +16,10 @@ Previous: `2026-10-26-slower-tests-done.md` (slower tests merged into main and p
   - Doctor never requires enterprise.
   - An uninitialized submodule gives a generic "module 'X' … is not available" error. The submodule warning
     sits in a separate message.
-- **Design written**, builder-checked (10 questions, all settled in the doc), and **awaiting the user's approval**:
-  `docs/superpowers/specs/2026-10-29-setup-flow-design.md`. Its last section lists the agent's calls for the user to
-  check.
+- **Design written**, builder-checked (10 questions, all settled in the doc), and **approved by the user
+  (2026-10-29), its "Calls made by the agent" included**: `docs/superpowers/specs/2026-10-29-setup-flow-design.md`.
 
-## Next: setup-flow work (after the user approves the design)
+## Next: setup-flow work (design approved)
 Write one plan per part with superpowers:writing-plans. The order, from the design:
 
 | # | Part | Size | What done looks like |
@@ -78,8 +77,7 @@ Testing notes:
 ## Prompt for the next agent
 ```text
 Continue odoo-ci in /home/odoo/Dev/.other/odoo-ci. Read CLAUDE.md, docs/handoff/2026-10-29-setup-flow-next.md and
-docs/superpowers/specs/2026-10-29-setup-flow-design.md. Ask the user to approve the setup-flow design (or apply their
-changes) and to check the "Calls made by the agent" list. Then write the plan for part A (fetch as a background
-job) with superpowers:writing-plans and wait for the user's choice of execution. Parts D, C, B, E follow in that
-order. Other pending items are listed in the handoff.
+docs/superpowers/specs/2026-10-29-setup-flow-design.md (approved, calls included). Write the plan for part A (fetch
+as a background job) with superpowers:writing-plans and wait for the user's choice of execution. Parts D, C, B, E
+follow in that order, one plan each. Other pending items are listed in the handoff.
 ```
