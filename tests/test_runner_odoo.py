@@ -13,7 +13,8 @@ from odoo_ci.runner import Runner
 from odoo_ci.sources import SourceManager
 from odoo_ci.store import Store
 from odoo_ci.templates import TemplateManager
-from tests.helpers import add_origin, build_client_repo, commit_all, make_repo, manifest, write_files
+from tests.helpers import (add_origin, build_client_repo, commit_all, git, make_repo, manifest, uninit_clone,
+                           write_files)
 
 pytestmark = [pytest.mark.odoo, pytest.mark.pg]
 
@@ -228,8 +229,30 @@ def test_module_needed_only_from_a_submodule_fails_like_runbot(stack, tmp_path):
     run = stack.store.get_run(run_id)
 
     assert run["status"] == "error"
-    assert "inner_tool" in run["error"] and "psae-internal" in run["error"]
-    assert "runbot" in run["error"]
+    assert "`inner_tool` (needed by psae_needs_inner)" in run["error"]
+    assert "is only in the repo's submodule `psae-internal`" in run["error"]
+    assert "build 801228" in run["error"]
+
+
+def test_a_module_from_an_uninitialized_submodule_gets_one_error_before_any_template(stack, tmp_path):
+    clone = uninit_clone(tmp_path, {"psae_needs_inner/__init__.py": "",
+                                    "psae_needs_inner/__manifest__.py": manifest(depends=["inner_tool"],
+                                                                                 license="LGPL-3")},
+                         {"inner_tool/__init__.py": "", "inner_tool/__manifest__.py": manifest(license="LGPL-3")},
+                         branch=f"{stack.version}-uninit")
+    git(tmp_path / "parent", "branch", "staging")  # the clone's origin is the parent: its base branch
+    git(clone, "fetch", "-q", "origin")
+    pid = stack.store.upsert_project(clone, "psae-uninit", stack.version)
+    run_id = stack.store.create_run(pid, "module", {"repo": str(clone), "mode": "module",
+                                                    "modules": ["psae_needs_inner"], "tags": None,
+                                                    "from_run": None})
+    stack.runner.execute(run_id, threading.Event())
+    run = stack.store.get_run(run_id)
+
+    assert run["status"] == "error"
+    assert "submodule `psae-internal` is not initialized and may provide it" in run["error"]
+    assert "not available or not installable" not in run["error"]
+    assert [t for t in stack.store.list_templates() if t["project_id"] == pid] == []
 
 
 def test_a_young_repo_installs_no_country_module_odoo_would_skip(stack, tmp_path):

@@ -30,8 +30,8 @@ from .manifest import ModuleInfo, scan_addons
 from .odoo_cmd import OdooEnv, build_odoo_env, odoo_args
 from .pgdb import PgAdmin
 from .project import Project, resolve_project
-from .scope import (client_modules, compute_scope, dependents, modules_to_install, scope_added,
-                    submodule_only_deps)
+from .scope import (client_modules, compute_scope, dependents, explain_missing, missing_dependencies,
+                    modules_to_install, scope_added)
 from .selector import drop_specs, select_tests
 from .sharding import plan_shards
 from .sources import Snapshot, SourceManager
@@ -484,13 +484,10 @@ class Runner:
         if not on_base and not committed:
             self._report_uncommitted(run_id, root, roots, index)
         self._precommit(run_id, run, root, head, rdir, cancel)  # whatever the run tests, before any reuse
-        if not settings.submodules:
-            missing = submodule_only_deps(roots, tree, index)
-            if missing:
-                raise ScopeError("\n".join(
-                    f"runbot will fail to install: {dep} (needed by {module}) is only in submodule "
-                    f"{sub}, which runbot does not mount; set submodules = true in .odoo-ci.toml "
-                    "if your runbot provides it" for dep, module, sub in missing))
+        missing = missing_dependencies(roots, tree, index, root, base if on_base else head)
+        if missing:
+            raise ScopeError("\n".join(explain_missing(m, repo_root=root, submodules_on=settings.submodules,
+                                                       addons_path=env.addons_path)[0] for m in missing))
 
         scope = compute_scope(roots, index)
         diff_head = head if committed else None

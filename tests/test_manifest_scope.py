@@ -7,7 +7,7 @@ from odoo_ci.errors import ScopeError
 from odoo_ci.manifest import module_containers, read_manifest, scan_addons
 from odoo_ci.scope import (SUBMODULE_RUNBOT_NOTE, MissingDependency, client_modules, compute_scope,
                            dependency_closure, dependents, explain_missing, missing_dependencies,
-                           modules_to_install, scope_added, submodule_only_deps)
+                           modules_to_install, scope_added)
 from tests.helpers import commit_all, git, make_repo, manifest, uninit_clone, write_files
 
 
@@ -195,25 +195,6 @@ def test_modules_to_install_leave_auto_install_modules_to_odoo(tmp_path, std):
     assert modules_to_install(["psae_x"], index, {"account", "base", "product"}) == ["psae_x", "sale"]
 
 
-def test_submodule_only_deps_names_the_missing_module_and_its_submodule(tmp_path, std):
-    client = tmp_path / "client"
-    mod(client, "a", depends=["inner", "product"])
-    mod(client / "psae-internal", "inner", depends=["base"])
-    without = scan_addons([client, std])
-    with_containers = scan_addons([client, client / "psae-internal", std])
-
-    assert submodule_only_deps(["a"], client, without) == [("inner", "a", "psae-internal")]
-    assert submodule_only_deps(["a"], client, with_containers) == []
-
-
-def test_submodule_only_deps_names_a_nested_submodule_by_its_path(tmp_path, std):
-    client = tmp_path / "client"
-    mod(client, "a", depends=["deep", "product"])
-    mod(client / "odoo-ps" / "psae-internal", "deep", depends=["base"])
-    without = scan_addons([client, std])
-    assert submodule_only_deps(["a"], client, without) == [("deep", "a", "odoo-ps/psae-internal")]
-
-
 def test_module_containers_of_a_checkout_skip_untracked_and_ignored_folders(tmp_path):
     repo = make_repo(tmp_path / "r", {".gitignore": "ignored/\n", "vendor/x/__manifest__.py": manifest()})
     write_files(repo, {"backup/old/y/__manifest__.py": manifest(), "ignored/z/__manifest__.py": manifest()})
@@ -226,12 +207,6 @@ def test_module_containers_of_a_checkout_include_submodules(tmp_path):
     git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "odoo-ps/psae-internal")
     commit_all(repo, "add submodule")
     assert repo / "odoo-ps" / "psae-internal" in module_containers(repo)
-
-
-def test_untracked_folder_does_not_trigger_the_submodule_only_check(tmp_path):
-    repo = make_repo(tmp_path / "r", {"a/__init__.py": "", "a/__manifest__.py": manifest(depends=["y"])})
-    write_files(repo, {"backup/old/y/__manifest__.py": manifest()})
-    assert submodule_only_deps(["a"], repo, scan_addons([repo])) == []
 
 
 def test_missing_dependency_from_an_initialized_submodule(tmp_path, std):
