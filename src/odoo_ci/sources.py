@@ -8,12 +8,13 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Config
 from .errors import GitError, SourceError
-from .gitutil import export_tree, rev_parse
+from .gitutil import export_tree, rev_parse, submodules
 from .project import Project
 
 MARKER = ".odoo-ci-export.json"
@@ -79,12 +80,14 @@ class SourceManager:
         return dict(sorted(shas.items()))
 
     def export_client_tree(self, project: Project, sha: str) -> tuple[Path, list[str]]:
-        return self._export(project.root, sha, self.tree_root / f"{project.name}@{sha[:12]}")
+        dest = self.tree_root / f"{project.name}@{sha[:12]}"
+        return self._export(project.root, sha, dest, still_valid=lambda: _submodules_exported(project.root, sha, dest))
 
-    def _export(self, repo: Path, sha: str, dest: Path) -> tuple[Path, list[str]]:
+    def _export(self, repo: Path, sha: str, dest: Path,
+                still_valid: Callable[[], bool] | None = None) -> tuple[Path, list[str]]:
         with self._lock:
             marker = dest / MARKER
-            if marker.exists():
+            if marker.exists() and (still_valid is None or still_valid()):
                 return dest, json.loads(marker.read_text())["warnings"]
             partial = dest.with_name(dest.name + ".partial")
             shutil.rmtree(partial, ignore_errors=True)
@@ -116,3 +119,14 @@ class SourceManager:
                         shutil.rmtree(d, ignore_errors=True)
                         removed.append(d)
         return removed
+
+
+def _submodules_exported(repo: Path, sha: str, dest: Path) -> bool:
+    """False when a submodule the export of `repo` at `sha` left empty can now be exported: it was
+    initialized since (as the missing-dependency error tells the user to do)."""
+    for path, sub_sha in submodules(repo, sha):
+        sub_repo, out = repo / path, dest / path
+        if ((sub_repo / ".git").exists() and rev_parse(sub_repo, sub_sha) is not None
+                and not (out.is_dir() and any(out.iterdir()))):
+            return False
+    return True

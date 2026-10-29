@@ -215,11 +215,14 @@ def _repo_checks(path: Path, cfg: Config) -> list[Check]:
 def _dependency_checks(project: Project, roots: list[str],
                        cfg: Config) -> tuple[list[Check], list[MissingDependency]]:
     """The client modules' dependencies against the run's addons path, built from the configured
-    checkouts (not exports: only module presence matters). Skipped when the version or its odoo
-    checkout is missing: the version checks report that, and without `base` everything looks missing."""
+    checkouts (not exports: only module presence matters). Skipped when the version, its odoo checkout
+    or its enterprise checkout is missing: without `base` everything looks missing, and without
+    enterprise every enterprise module does, with a wrong fix (runbot always has enterprise)."""
     vc = cfg.versions.get(project.version)
     odoo = vc.sources.get("odoo") if vc else None
-    if odoo is None or not (odoo.path / "odoo" / "addons" / "base" / "__manifest__.py").is_file():
+    enterprise = vc.sources.get("enterprise") if vc else None
+    if (odoo is None or not (odoo.path / "odoo" / "addons" / "base" / "__manifest__.py").is_file()
+            or enterprise is None or not enterprise.path.is_dir()):
         return [], []
     snapshot = Snapshot(project.version, {name: SourceRev(name, "", src.path) for name, src in vc.sources.items()})
     env = build_odoo_env(cfg, project, snapshot, project.root)

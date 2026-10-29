@@ -97,6 +97,28 @@ def test_client_tree_export_reports_and_remembers_submodule_warnings(setup, tmp_
     assert sm.export_client_tree(project, sha) == (tree, warnings)
 
 
+
+def test_a_client_export_is_redone_once_its_submodule_is_initialized(setup, tmp_path):
+    """The missing-dependency error tells the user to initialize the submodule: the cached export of
+    the same commit must not keep the empty folder."""
+    cfg, _, _ = setup
+    sub = make_repo(tmp_path / "sub", {"inner/__manifest__.py": manifest()})
+    parent = make_repo(tmp_path / "parent", {"top/__manifest__.py": manifest()})
+    git(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "internal")
+    commit_all(parent, "add submodule")
+    git(tmp_path, "clone", "-q", str(parent), "client")
+    client = tmp_path / "client"
+    project = Project(client, "client", "18.0", "origin/main", RepoSettings())
+    sha = git(client, "rev-parse", "HEAD")
+    sm = SourceManager(cfg)
+    tree, _ = sm.export_client_tree(project, sha)
+    assert not (tree / "internal/inner/__manifest__.py").exists()
+
+    git(client, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init", "internal")
+
+    assert sm.export_client_tree(project, sha) == (tree, [])
+    assert (tree / "internal/inner/__manifest__.py").exists()
+
 def test_gc_removes_unreferenced_exports(setup):
     cfg, _, _ = setup
     sm = SourceManager(cfg)

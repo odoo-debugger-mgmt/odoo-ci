@@ -290,9 +290,13 @@ def odoo_checkout(tmp_path: Path) -> Path:
     return odoo
 
 
-def odoo_config(tmp_path: Path, odoo: Path):
+def odoo_config(tmp_path: Path, odoo: Path, enterprise: Path | None = None):
+    if enterprise is None:
+        enterprise = tmp_path / "enterprise"
+        enterprise.mkdir(exist_ok=True)
     return make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
-        "odoo": SourceRepo("odoo", odoo, "origin/18.0")})})
+        "odoo": SourceRepo("odoo", odoo, "origin/18.0"),
+        "enterprise": SourceRepo("enterprise", enterprise, "origin/18.0")})})
 
 
 def client_with_uninit_submodule(tmp_path: Path, depends: list[str]) -> Path:
@@ -338,3 +342,18 @@ def test_dependency_check_is_skipped_without_an_odoo_checkout(tmp_path):
     add_origin(repo, tmp_path / "o.git", ["staging"])
     cfg = odoo_config(tmp_path, tmp_path / "no-odoo")
     assert [c for c in doctor.check_repo(repo, cfg) if c.name == "dependencies"] == []
+
+
+def test_dependency_check_is_skipped_without_enterprise(tmp_path):
+    """Without enterprise every enterprise module would read as missing, with a wrong fix: runbot has
+    enterprise, so doctor checks nothing until it is configured."""
+    repo = make_repo(tmp_path / "psae-acme", {"psae_x/__init__.py": "",
+                                              "psae_x/__manifest__.py": manifest(depends=["account_accountant"])},
+                     branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    odoo = odoo_checkout(tmp_path)
+    unconfigured = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", odoo, "origin/18.0")})})
+    assert [c for c in doctor.check_repo(repo, unconfigured) if c.name == "dependencies"] == []
+    missing = odoo_config(tmp_path, odoo, enterprise=tmp_path / "no-enterprise")
+    assert [c for c in doctor.check_repo(repo, missing) if c.name == "dependencies"] == []
