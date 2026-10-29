@@ -17,6 +17,7 @@ from ..templates import TemplateManager
 from .app import create_app
 from .executor import Executor, startup_cleanup
 from .fetcher import Fetcher
+from .fetchjob import FetchJobs
 from .scheduler import Scheduler
 
 
@@ -24,6 +25,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = load_config()
     store = Store(cfg.data_dir / "odoo-ci.sqlite")
+    jobs = FetchJobs(cfg, store)  # marks a stale running job before anything reads it
     pg = PgAdmin(cfg.postgres, cfg.data_dir / "odoo")
     logging.getLogger("odoo_ci").info("startup cleanup: %s", startup_cleanup(store, pg))
     sources = SourceManager(cfg)
@@ -35,11 +37,11 @@ def main() -> None:
                                                                        store.last_interactive_activity()))
     scheduler.wake = executor.wake
     executor.start()
-    Fetcher(cfg, store, sources, scheduler=scheduler).start()
+    Fetcher(cfg, store, sources, jobs, scheduler=scheduler).start()
     state = cfg.data_dir / "daemon.json"
     state.write_text(json.dumps({"pid": os.getpid(), "port": cfg.daemon_port}))
     try:
-        uvicorn.run(create_app(cfg, store, executor, sources), host="127.0.0.1",
+        uvicorn.run(create_app(cfg, store, executor, sources, jobs), host="127.0.0.1",
                     port=cfg.daemon_port, log_level="warning")
     finally:
         executor.stop()

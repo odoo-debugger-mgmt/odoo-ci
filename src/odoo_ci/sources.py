@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .config import Config
 from .errors import GitError, SourceError
-from .gitutil import export_tree, fetch, rev_parse
+from .gitutil import export_tree, rev_parse
 from .project import Project
 
 MARKER = ".odoo-ci-export.json"
@@ -97,17 +97,6 @@ class SourceManager:
             shutil.rmtree(dest, ignore_errors=True)
             partial.rename(dest)
             return dest, warnings
-
-    def fetch_all(self) -> dict[str, str]:
-        results: dict[str, str] = {}
-        for version, vc in self.cfg.versions.items():
-            for name, src in vc.sources.items():
-                try:
-                    fetch(src.path, src.branch)
-                    results[f"{version}/{name}"] = "ok"
-                except GitError as e:
-                    results[f"{version}/{name}"] = str(e)
-        return results
 
     def status(self) -> dict[str, dict[str, dict]]:
         return {

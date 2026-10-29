@@ -11,6 +11,7 @@ from odoo_ci.config import SourceRepo, VersionConfig
 from odoo_ci.daemon.app import create_app
 from odoo_ci.daemon.executor import Executor, startup_cleanup
 from odoo_ci.daemon.fetcher import Fetcher
+from odoo_ci.daemon.fetchjob import FetchJobs
 from odoo_ci.store import Store
 from tests.helpers import add_origin, make_config, make_repo, manifest
 
@@ -40,9 +41,6 @@ class FakeSources:
     def status(self):
         return {"18.0": {"odoo": {"path": "/o", "branch": "origin/18.0", "sha": "abc"}}}
 
-    def fetch_all(self):
-        return {"18.0/odoo": "ok"}
-
     exports = 0
 
     def current(self, version):
@@ -63,9 +61,11 @@ def api(tmp_path):
     runner = FakeRunner(store)
     executor = Executor(store, runner)
     executor.start()
-    http = TestClient(create_app(cfg, store, executor, FakeSources()))
-    yield SimpleNamespace(http=http, store=store, runner=runner, repo=repo, executor=executor,
-                          client=DaemonClient(cfg, http=http))
+    fetched = []
+    jobs = FetchJobs(cfg, store, fetch=lambda path, ref, timeout=None: fetched.append((path, ref)))
+    http = TestClient(create_app(cfg, store, executor, FakeSources(), jobs))
+    yield SimpleNamespace(http=http, store=store, runner=runner, repo=repo, executor=executor, jobs=jobs,
+                          fetched=fetched, client=DaemonClient(cfg, http=http))
     executor.stop()
 
 
@@ -146,11 +146,29 @@ def test_cancel_running_and_queued_runs(api):
     assert api.runner.saw_cancel is True
 
 
-def test_sources_endpoints(api):
+def wait_for_fetch(api, job_id, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = api.http.get("/sources/fetch").json()["fetch"]
+        if job["id"] == job_id and job["state"] != "running":
+            return job
+        time.sleep(0.02)
+    raise AssertionError("the fetch job did not finish")
+
+
+def test_sources_fetch_starts_a_job_and_returns_at_once(api):
     data = api.http.get("/sources").json()
-    assert data["versions"]["18.0"]["odoo"]["sha"] == "abc" and data["last_fetch"] is None
-    assert api.http.post("/sources/fetch").json() == {"results": {"18.0/odoo": "ok"}}
-    assert api.http.get("/sources").json()["last_fetch"] is not None
+    assert data["versions"]["18.0"]["odoo"]["sha"] == "abc" and data["last_fetch"] is None and data["fetch"] is None
+    assert api.http.get("/sources/fetch").json() == {"fetch": None}
+    body = api.http.post("/sources/fetch").json()
+    job = body["fetch"]
+    assert body["started"] is True and job["id"] == 1 and job["state"] in ("running", "finished")
+    assert "18.0/odoo" in job["sources"]
+    done = wait_for_fetch(api, job["id"])
+    assert done["results"] == {"18.0/odoo": "ok"}
+    status = api.http.get("/sources").json()
+    assert status["fetch"]["id"] == 1 and status["last_fetch"] is not None
+    assert status["last_fetch_results"] == {"18.0/odoo": "ok"}
 
 
 def test_client_surfaces_errors_and_waits(api):
@@ -197,7 +215,7 @@ def test_startup_cleanup_aborts_running_runs_and_drops_leftover_databases(tmp_pa
 def test_fetcher_runs_once_per_interval(tmp_path):
     cfg = make_config(tmp_path / "data", fetch_interval_hours=24)
     store = Store(tmp_path / "s.sqlite")
-    fetcher = Fetcher(cfg, store, FakeSources())
+    fetcher = Fetcher(cfg, store, FakeSources(), FetchJobs(cfg, store, fetch=lambda *a, **k: None))
     now = 1_000_000.0
     assert fetcher.tick(now) is True
     assert fetcher.tick(now + 60) is False
@@ -260,7 +278,7 @@ def test_fetcher_ensures_a_baseline_for_each_active_project(tmp_path):
     calls = []
     scheduler = SimpleNamespace(ensure_baseline=lambda *a: calls.append(a))
 
-    Fetcher(cfg, store, FakeSources(), scheduler=scheduler).tick(1_000_000.0)
+    Fetcher(cfg, store, FakeSources(), FetchJobs(cfg, store, fetch=lambda *a, **k: None), scheduler=scheduler).tick(1_000_000.0)
 
     [(project_id, root, snapshot, base, version)] = calls
     assert (project_id, root, snapshot, version) == (pid, str(repo), {"odoo": "abc"}, "18.0") and len(base) == 40
@@ -441,12 +459,44 @@ def test_a_baseline_error_does_not_hide_the_fetch_result_or_stop_the_tick(tmp_pa
     def broken(*args):
         raise RuntimeError("store locked")
 
-    Fetcher(cfg, store, FakeSources(), scheduler=SimpleNamespace(ensure_baseline=broken)).tick(1_000_000.0)
+    Fetcher(cfg, store, FakeSources(), FetchJobs(cfg, store, fetch=lambda *a, **k: None),
+            scheduler=SimpleNamespace(ensure_baseline=broken)).tick(1_000_000.0)
 
     results = json.loads(store.get_meta("last_fetch_results"))
     assert results["project/psae-acme"] == "ok"
     assert "store locked" in results["baseline/psae-acme"]
     assert store.get_meta("last_fetch") == str(1_000_000.0)
+
+
+def test_the_daily_tick_skips_the_sources_while_a_job_runs(tmp_path):
+    repo = make_repo(tmp_path / "psae-acme", {"a/__manifest__.py": manifest()}, branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    odoo_path = tmp_path / "odoo"
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", odoo_path, "origin/18.0")})})
+    store = Store(tmp_path / "s.sqlite")
+    store.upsert_project(repo, "psae-acme", "18.0")
+    release, entered, fetched_paths = threading.Event(), threading.Event(), []
+
+    def blocking_fetch(path, ref, timeout=None):
+        fetched_paths.append(path)
+        entered.set()
+        release.wait(10)
+
+    jobs = FetchJobs(cfg, store, fetch=blocking_fetch)
+    jobs.start()
+    assert entered.wait(10)
+
+    assert Fetcher(cfg, store, FakeSources(), jobs).tick(1_000_000.0) is True
+
+    assert fetched_paths == [odoo_path]  # the tick fetched no source itself
+    assert json.loads(store.get_meta("last_fetch_results"))["project/psae-acme"] == "ok"
+    assert store.get_meta("last_fetch") == str(1_000_000.0)
+    release.set()  # the job then records its sources; the project's entry is kept
+    deadline = time.monotonic() + 10
+    while jobs.current()["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert set(json.loads(store.get_meta("last_fetch_results"))) == {"18.0/odoo", "project/psae-acme"}
 
 
 def test_a_users_cancel_during_a_preemption_is_not_undone(tmp_path):

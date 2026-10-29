@@ -34,7 +34,7 @@ class RunCreate(BaseModel):
     reuse: bool = True  # False: run even when an earlier run had the same inputs
 
 
-def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
+def create_app(cfg: Config, store: Store, executor, sources, jobs) -> FastAPI:
     app = FastAPI(title="odoo-ci", version=__version__)
     started_at = time.time()
 
@@ -145,14 +145,16 @@ def create_app(cfg: Config, store: Store, executor, sources) -> FastAPI:
     def sources_status():
         raw = store.get_meta("last_fetch_results")
         return {"versions": sources.status(), "last_fetch": store.get_meta("last_fetch"),
-                "last_fetch_results": json.loads(raw) if raw else None}
+                "last_fetch_results": json.loads(raw) if raw else None, "fetch": jobs.current()}
 
     @app.post("/sources/fetch")
     def sources_fetch():
-        results = sources.fetch_all()
-        store.set_meta("last_fetch", str(time.time()))
-        store.set_meta("last_fetch_results", json.dumps(results))
-        return {"results": results}
+        job, started = jobs.start()
+        return {"fetch": job, "started": started}
+
+    @app.get("/sources/fetch")
+    def sources_fetch_status():
+        return {"fetch": jobs.current()}
 
     @app.post("/shutdown")
     def shutdown():

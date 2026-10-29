@@ -1,7 +1,6 @@
 """Daily `git fetch` of the configured sources and of active projects' base branches."""
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
@@ -12,15 +11,17 @@ from ..errors import OdooCiError
 from ..gitutil import fetch, merge_base
 from ..project import resolve_project
 from ..store import Store
+from .fetchjob import FetchJobs, fetch_error_text
 
 _logger = logging.getLogger(__name__)
 
 
 class Fetcher:
-    def __init__(self, cfg: Config, store: Store, sources, check_every: float = 900, scheduler=None):
+    def __init__(self, cfg: Config, store: Store, sources, jobs: FetchJobs, check_every: float = 900, scheduler=None):
         self.cfg = cfg
         self.store = store
         self.sources = sources
+        self.jobs = jobs
         self.check_every = check_every
         self.scheduler = scheduler
 
@@ -39,15 +40,16 @@ class Fetcher:
         last = float(self.store.get_meta("last_fetch") or 0)
         if now - last < self.cfg.fetch_interval_hours * 3600:
             return False
-        results = self.sources.fetch_all()
+        self.jobs.run_if_idle()  # None while a job runs: it records its own sources when it ends
+        results: dict[str, str] = {}
         for project in self.store.active_projects():
             key = f"project/{project['name']}"
             try:
                 resolved = resolve_project(Path(project["root"]), self.cfg)
-                fetch(resolved.root, resolved.base_ref)
+                fetch(resolved.root, resolved.base_ref, timeout=self.cfg.fetch_timeout_minutes * 60)
                 results[key] = "ok"
             except OdooCiError as e:
-                results[key] = str(e)
+                results[key] = fetch_error_text(e)
                 continue
             if self.scheduler is None:
                 continue
@@ -59,6 +61,5 @@ class Fetcher:
             except Exception as e:
                 _logger.exception("could not queue a baseline for %s", project["name"])
                 results[f"baseline/{project['name']}"] = str(e) or repr(e)
-        self.store.set_meta("last_fetch", str(now))
-        self.store.set_meta("last_fetch_results", json.dumps(results))
+        self.jobs.record(results, now)
         return True

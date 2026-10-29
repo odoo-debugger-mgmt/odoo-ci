@@ -2,6 +2,7 @@ import pytest
 
 from odoo_ci.config import SourceRepo, VersionConfig
 from odoo_ci.errors import SourceError
+from odoo_ci.gitutil import fetch
 from odoo_ci.project import Project, RepoSettings
 from odoo_ci.sources import SourceManager
 from tests.helpers import add_origin, commit_all, git, make_config, make_repo, manifest, write_files
@@ -63,7 +64,7 @@ def test_new_upstream_commit_after_fetch_gives_a_new_snapshot(setup, tmp_path):
     commit_all(upstream, "upstream change")
     git(upstream, "push", "-q", "origin", "HEAD:18.0")
 
-    assert sm.fetch_all() == {"18.0/odoo": "ok", "18.0/enterprise": "ok"}
+    fetch(tmp_path / "odoo", "origin/18.0")
     second = sm.current("18.0")
 
     assert second.odoo_src != first.odoo_src and first.odoo_src.exists()
