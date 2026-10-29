@@ -14,8 +14,10 @@ from .config import Config, PostgresConfig, VersionConfig, load_config
 from .errors import OdooCiError
 from .gitutil import rev_parse, show_file, submodules
 from .manifest import scan_addons
-from .project import resolve_project
-from .scope import client_modules
+from .odoo_cmd import build_odoo_env
+from .project import Project, resolve_project
+from .scope import MissingDependency, client_modules, explain_missing, missing_dependencies
+from .sources import Snapshot, SourceRev
 from .uncommitted import find_uncommitted
 from .venvcheck import (image_packages, Gap, VenvProbeError, compare, compare_all, describe,
                         extra_requirements, parse_requirements)
@@ -195,17 +197,40 @@ def _repo_checks(path: Path, cfg: Config) -> list[Check]:
     if rev_parse(project.root, project.base_ref) is None:
         checks.append(Check("base branch", FAIL, f"{project.base_ref} not found in {project.root}",
                             f"git -C {project.root} fetch origin"))
+    dependency_checks, missing = _dependency_checks(project, roots, cfg)
     empty = [sub for sub, _ in submodules(project.root, "HEAD")
              if not (project.root / sub).is_dir() or not any((project.root / sub).iterdir())]
     if empty:
         if settings.submodules:
             checks.append(Check("submodules", FAIL, f"not initialized: {', '.join(empty)}",
                                 f"git -C {project.root} submodule update --init"))
-        else:
+        elif not any(m.uninitialized for m in missing):  # else the dependencies check names them
             checks.append(Check("submodules", OK, f"not initialized: {', '.join(empty)} (not needed: "
                                                   "runbot does not mount client submodules)"))
+    checks += dependency_checks
     checks.append(_uncommitted_check(project.root, roots))
     return [*checks, *_requirements_check(project.root / "requirements.txt", cfg.versions.get(project.version))]
+
+
+def _dependency_checks(project: Project, roots: list[str],
+                       cfg: Config) -> tuple[list[Check], list[MissingDependency]]:
+    """The client modules' dependencies against the run's addons path, built from the configured
+    checkouts (not exports: only module presence matters). Skipped when the version or its odoo
+    checkout is missing: the version checks report that, and without `base` everything looks missing."""
+    vc = cfg.versions.get(project.version)
+    odoo = vc.sources.get("odoo") if vc else None
+    if odoo is None or not (odoo.path / "odoo" / "addons" / "base" / "__manifest__.py").is_file():
+        return [], []
+    snapshot = Snapshot(project.version, {name: SourceRev(name, "", src.path) for name, src in vc.sources.items()})
+    env = build_odoo_env(cfg, project, snapshot, project.root)
+    missing = missing_dependencies(roots, project.root, scan_addons(env.scan_dirs()), project.root, "HEAD")
+    if not missing:
+        return [Check("dependencies", OK, "every dependency of the client modules is on the addons path")], []
+    checks = [Check("dependencies", FAIL, *explain_missing(m, repo_root=project.root,
+                                                           submodules_on=project.settings.submodules,
+                                                           addons_path=env.addons_path))
+              for m in missing]
+    return checks, missing
 
 
 def _plural(n: int, word: str) -> str:

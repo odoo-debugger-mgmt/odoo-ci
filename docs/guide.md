@@ -232,7 +232,11 @@ Run `odoo-ci doctor` first: each line below is one of its checks.
 - **base branch**: the base branch is not in your clone: `git fetch origin`, or set `base_branch`
   in `.odoo-ci.toml`.
 - **submodules**: only needed with `submodules = true` in `.odoo-ci.toml`:
-  `git submodule update --init`.
+  `git submodule update --init`. An uninitialized submodule a client module needs shows under
+  **dependencies** instead.
+- **dependencies**: a module the client modules depend on is not on the addons path. The message names the
+  submodule that provides it, or may provide it, with the command to run. psxrunbot fails the same way, since
+  it does not mount submodules: copy the module into the repo, or ask for a psxrunbot trigger dependency.
 
 ## For AI agents
 Every command takes `--json` and prints one JSON object (contract: `docs/cli-json.md`); exit codes

@@ -10,7 +10,7 @@ from odoo_ci import doctor
 from odoo_ci.config import SourceRepo, VersionConfig
 from odoo_ci.venvcheck import RUNBOT_IMAGE_PACKAGES
 from odoo_ci.worker import install_command
-from tests.helpers import add_origin, commit_all, make_config, make_repo, manifest, write_files
+from tests.helpers import add_origin, commit_all, git, make_config, make_repo, manifest, uninit_clone, write_files
 
 # runbot's test packages without websocket-client: the venv check warns about that one
 SOME_EXTRAS = {"phonenumbers": "8", "pdfminer.six": "1"}
@@ -280,3 +280,61 @@ def test_missing_system_tools_warn():
     assert check.status == doctor.WARN and "ocrmypdf" in check.detail and "faketime" not in check.detail
     assert "apt install ocrmypdf" in check.fix
     assert doctor.check_system_tools(which=lambda tool: f"/usr/bin/{tool}").status == doctor.OK
+
+
+def odoo_checkout(tmp_path: Path) -> Path:
+    """Enough of an odoo checkout for the dependency check: base and product."""
+    odoo = tmp_path / "odoo"
+    write_files(odoo, {"odoo/addons/base/__manifest__.py": manifest(depends=[]),
+                       "addons/product/__manifest__.py": manifest()})
+    return odoo
+
+
+def odoo_config(tmp_path: Path, odoo: Path):
+    return make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", odoo, "origin/18.0")})})
+
+
+def client_with_uninit_submodule(tmp_path: Path, depends: list[str]) -> Path:
+    clone = uninit_clone(tmp_path, {"psae_x/__init__.py": "", "psae_x/__manifest__.py": manifest(depends=depends)},
+                         {"inner/__manifest__.py": manifest()}, branch="18.0-x")
+    git(tmp_path / "parent", "branch", "staging")  # the clone's origin is the parent: its base branch
+    git(clone, "fetch", "-q", "origin")
+    return clone
+
+
+def test_a_missing_dependency_fails_the_repo_check_with_the_run_text(tmp_path):
+    repo = make_repo(tmp_path / "psae-acme", {"psae_x/__init__.py": "",
+                                              "psae_x/__manifest__.py": manifest(depends=["product", "ghost"])},
+                     branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    cfg = odoo_config(tmp_path, odoo_checkout(tmp_path))
+    deps = [c for c in doctor.check_repo(repo, cfg) if c.name == "dependencies"]
+    assert [c.status for c in deps] == [doctor.FAIL]
+    assert deps[0].detail.startswith("`ghost` (needed by psae_x) is not on the addons path: ")
+    assert deps[0].fix == "check the depends of psae_x in its __manifest__.py, or add `ghost` to the repo"
+
+
+def test_a_module_an_uninitialized_submodule_may_provide_fails_instead_of_not_needed(tmp_path):
+    clone = client_with_uninit_submodule(tmp_path, ["inner"])
+    checks = doctor.check_repo(clone, odoo_config(tmp_path, odoo_checkout(tmp_path)))
+    deps = [c for c in checks if c.name == "dependencies"]
+    assert deps[0].status == doctor.FAIL and "`psae-internal` is not initialized and may provide it" in deps[0].detail
+    assert deps[0].fix.startswith(f"git -C {clone} submodule update --init psae-internal")
+    assert not any("not needed" in c.detail for c in checks)
+
+
+def test_an_unneeded_uninitialized_submodule_keeps_the_ok_line(tmp_path):
+    clone = client_with_uninit_submodule(tmp_path, ["product"])
+    checks = {c.name: c for c in doctor.check_repo(clone, odoo_config(tmp_path, odoo_checkout(tmp_path)))}
+    assert checks["submodules"].status == doctor.OK and "not needed" in checks["submodules"].detail
+    assert checks["dependencies"].status == doctor.OK
+
+
+def test_dependency_check_is_skipped_without_an_odoo_checkout(tmp_path):
+    repo = make_repo(tmp_path / "psae-acme", {"psae_x/__init__.py": "",
+                                              "psae_x/__manifest__.py": manifest(depends=["product"])},
+                     branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    cfg = odoo_config(tmp_path, tmp_path / "no-odoo")
+    assert [c for c in doctor.check_repo(repo, cfg) if c.name == "dependencies"] == []

@@ -78,7 +78,7 @@ def test_guide_has_its_sections_and_the_readme_points_to_it():
 def test_guide_troubleshooting_covers_every_doctor_check():
     troubleshooting = (ROOT / "docs" / "guide.md").read_text().split("## Troubleshooting")[1].split("\n## ")[0]
     for name in ("config", "postgres", "venv", "image packages", "chrome", "data", "daemon", "repo", "base branch",
-                 "submodules", "requirements"):
+                 "submodules", "dependencies", "requirements"):
         assert f"**{name}**" in troubleshooting, name
 
 
