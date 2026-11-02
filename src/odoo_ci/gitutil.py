@@ -202,13 +202,19 @@ def remote_env(repo: Path, environ: Mapping[str, str]) -> dict[str, str]:
             "GIT_SSH_COMMAND": f"{base} -o BatchMode=yes -o ConnectTimeout=20"}
 
 
-def auth_hint(stderr: str, environ: Mapping[str, str]) -> str | None:
-    """What to do about an authentication failure in git's `stderr`, None for any other failure."""
+def auth_hint(stderr: str, environ: Mapping[str, str], daemon: bool = True) -> str | None:
+    """What to do about an authentication failure in git's `stderr`, None for any other failure.
+    `daemon` says whose environment failed: the daemon's, or the shell this process runs in."""
     if "Permission denied (publickey" in stderr and "SSH_AUTH_SOCK" not in environ:
+        if not daemon:
+            return "this shell has no SSH agent: start one and `ssh-add` your key, then check `ssh -T git@github.com`"
         return ("the daemon has no SSH agent; restart it from a shell where `ssh -T git@github.com` works "
                 "(`odoo-ci daemon stop`)")
     if any(s in stderr for s in ("Permission denied (publickey", "terminal prompts disabled",
                                  "could not read Username", "Authentication failed")):
+        if not daemon:
+            return ("git could not authenticate without a prompt: check `ssh -T git@github.com` (or your HTTPS "
+                    "credentials) in this shell")
         return ("git could not authenticate without a prompt: check `ssh -T git@github.com` (or your HTTPS "
                 "credentials) in the shell that starts the daemon, then `odoo-ci daemon stop`")
     if "Host key verification failed" in stderr:
@@ -237,6 +243,27 @@ def _stop_group(proc: subprocess.Popen) -> None:
     proc.communicate()
 
 
+def _remote_git(repo: Path, args: list[str], timeout: float | None, environ: Mapping[str, str]) -> tuple[int, str]:
+    """(returncode, stderr) of `git -C repo *args`, which talks to a remote and so must never prompt.
+    After `timeout` seconds git and its children (ssh) are killed and subprocess.TimeoutExpired is raised."""
+    proc = subprocess.Popen(["git", "-C", str(repo), *args],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8", errors="replace", env=remote_env(repo, environ),
+                            start_new_session=True)  # own process group: a timeout kills ssh too
+    try:
+        _, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _stop_group(proc)
+        raise
+    return proc.returncode, stderr
+
+
+def _git_reason(stderr: str, fallback: str) -> str:
+    """The cause in a failed remote read: the last line of `stderr` that is not git's boilerplate."""
+    lines = [line for line in stderr.splitlines() if line.strip() and line.strip() not in _FETCH_BOILERPLATE]
+    return lines[-1].strip() if lines else fallback
+
+
 def fetch(repo: Path, ref: str, timeout: float | None = None,
           environ: Mapping[str, str] | None = None) -> None:
     """`fetch(repo, "origin/18.0")` runs `git fetch origin 18.0`: remote-tracking refs only.
@@ -246,23 +273,41 @@ def fetch(repo: Path, ref: str, timeout: float | None = None,
     if not branch:
         raise GitError(f"{ref!r} is not a remote branch like origin/18.0")
     environ = os.environ if environ is None else environ
-    proc = subprocess.Popen(["git", "-C", str(repo), "fetch", "--quiet", remote, branch],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, encoding="utf-8", errors="replace", env=remote_env(repo, environ),
-                            start_new_session=True)  # own process group: a timeout kills ssh too
     try:
-        _, stderr = proc.communicate(timeout=timeout)
+        code, stderr = _remote_git(repo, ["fetch", "--quiet", remote, branch], timeout, environ)
     except subprocess.TimeoutExpired:
-        _stop_group(proc)
         raise GitTimeout(f"timed out after {timeout / 60:g} min",
                          hint="raise fetch_timeout_minutes in [general] of the odoo-ci config, or run "
                               f"`git -C {repo} fetch {remote} {branch}` once yourself") from None
-    if proc.returncode != 0:
-        # the last lines of a failed remote read are git's boilerplate; the cause is above them
-        lines = [line for line in stderr.splitlines()
-                 if line.strip() and line.strip() not in _FETCH_BOILERPLATE]
-        raise GitError(lines[-1].strip() if lines else f"git fetch failed (exit {proc.returncode})",
-                       hint=auth_hint(stderr, environ))
+    if code != 0:
+        raise GitError(_git_reason(stderr, f"git fetch failed (exit {code})"), hint=auth_hint(stderr, environ))
+
+
+def ls_remote(repo: Path, ref: str, timeout: float = 20, environ: Mapping[str, str] | None = None) -> bool:
+    """Whether the remote of `ref` ("origin/18.0") has that branch. Asks, writes nothing (no ref, no FETCH_HEAD).
+
+    Never prompts. GitError when the remote cannot be read, GitTimeout when it does not answer in `timeout` s."""
+    remote, _, branch = ref.partition("/")
+    if not branch:
+        raise GitError(f"{ref!r} is not a remote branch like origin/18.0")
+    environ = os.environ if environ is None else environ
+    try:  # a full ref pattern: `--heads <branch>` would also match dev/<branch>
+        code, stderr = _remote_git(repo, ["ls-remote", "--exit-code", remote, f"refs/heads/{branch}"],
+                                   timeout, environ)
+    except subprocess.TimeoutExpired:
+        raise GitTimeout(f"no answer in {timeout:g} s",
+                         hint=f"check the network and the remote's URL (`git -C {repo} remote -v`), "
+                              f"then `git -C {repo} ls-remote {remote}` in this shell") from None
+    if code == 0:
+        return True
+    if code == 2:  # the remote answered, without that branch
+        return False
+    raise GitError(_git_reason(stderr, f"git ls-remote failed (exit {code})"),
+                   hint=auth_hint(stderr, environ, daemon=False))
+
+
+def remotes(repo: Path) -> list[str]:
+    return git(repo, "remote").splitlines()
 
 
 def content_key(repo: Path, sha: str) -> str:

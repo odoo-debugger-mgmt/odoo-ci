@@ -10,8 +10,10 @@ from odoo_ci.gitutil import (
     content_key,
     export_tree,
     fetch,
+    ls_remote,
     merge_base,
     remote_env,
+    remotes,
     rev_parse,
     show_file,
     tracked_dirs,
@@ -253,14 +255,48 @@ def test_a_timeout_sends_sigterm_first_so_ssh_can_clean_up(tmp_path):
     assert marker.exists()
 
 
-@pytest.mark.parametrize("stderr, environ, expected", [
-    ("Permission denied (publickey).", {}, "the daemon has no SSH agent"),
-    ("Permission denied (publickey).", {"SSH_AUTH_SOCK": "/s"}, "could not authenticate without a prompt"),
+@pytest.mark.parametrize("stderr, environ, daemon, expected", [
+    ("Permission denied (publickey).", {}, True, "the daemon has no SSH agent"),
+    ("Permission denied (publickey).", {"SSH_AUTH_SOCK": "/s"}, True, "could not authenticate without a prompt"),
     ("fatal: could not read Username for 'https://github.com': terminal prompts disabled", {"SSH_AUTH_SOCK": "/s"},
-     "could not authenticate without a prompt"),
-    ("Host key verification failed.", {}, "host key"),
-    ("fatal: couldn't find remote ref 18.0", {}, None),
+     True, "could not authenticate without a prompt"),
+    ("Host key verification failed.", {}, True, "host key"),
+    ("fatal: couldn't find remote ref 18.0", {}, True, None),
+    ("Permission denied (publickey).", {}, False, "this shell has no SSH agent"),
+    ("Permission denied (publickey).", {"SSH_AUTH_SOCK": "/s"}, False, "in this shell"),
 ])
-def test_auth_hint(stderr, environ, expected):
-    hint = auth_hint(stderr, environ)
+def test_auth_hint(stderr, environ, daemon, expected):
+    hint = auth_hint(stderr, environ, daemon)
     assert hint is None if expected is None else expected in hint
+
+
+def test_ls_remote_finds_only_the_exact_branch_and_writes_nothing(tmp_path):
+    repo = make_repo(tmp_path / "r", {"f": "1"})
+    add_origin(repo, tmp_path / "o.git", ["18.0", "dev/17.0"])
+    (repo / ".git" / "FETCH_HEAD").unlink(missing_ok=True)  # add_origin's own fetch wrote it
+    refs = git(repo, "for-each-ref")
+    assert ls_remote(repo, "origin/18.0") is True
+    assert ls_remote(repo, "origin/17.0") is False          # dev/17.0 only tail-matches
+    assert git(repo, "for-each-ref") == refs and not (repo / ".git" / "FETCH_HEAD").exists()
+    assert remotes(repo) == ["origin"]
+
+
+def test_ls_remote_never_prompts_and_its_hint_is_about_this_shell(tmp_path):
+    clone = ssh_clone(tmp_path)
+    ssh = fake_ssh(tmp_path, 'read -r answer </dev/tty 2>/dev/null || '
+                             '{ echo "git@github.com: Permission denied (publickey)." >&2; exit 255; }')
+    start = time.monotonic()
+    with pytest.raises(GitError) as info:
+        ls_remote(clone, "origin/main", environ=with_ssh(ssh))
+    assert time.monotonic() - start < 10
+    assert str(info.value) == "git@github.com: Permission denied (publickey)."
+    assert "this shell has no SSH agent" in info.value.hint and "daemon" not in info.value.hint
+    assert "-o BatchMode=yes -o ConnectTimeout=20" in (tmp_path / "ssh.log").read_text()
+
+
+def test_a_silent_remote_times_out_in_ls_remote(tmp_path):
+    clone = ssh_clone(tmp_path)
+    start = time.monotonic()
+    with pytest.raises(GitTimeout, match="no answer in 1.5 s"):
+        ls_remote(clone, "origin/main", timeout=1.5, environ=with_ssh(fake_ssh(tmp_path, "sleep 60")))
+    assert time.monotonic() - start < 8
