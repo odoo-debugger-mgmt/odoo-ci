@@ -210,6 +210,8 @@ Run `odoo-ci doctor` first: each line below is one of its checks.
   `[postgres]` host/port/user, or `ALTER ROLE <you> CREATEDB` as the postgres user.
 - **<version> odoo / enterprise / design-themes**: the path is not a git checkout, or lacks its
   tracked branch. Fix the path, or `git -C <path> fetch origin`.
+  No enterprise source is a FAIL (runbot always has enterprise): clone it, the fix has the command.
+  A configured design-themes warns (runbot does not mount it): remove it unless your runbot has it.
 - **`sources fetch` fails with "Permission denied (publickey)"** (or a hint about the SSH agent): the
   daemon fetches over SSH without prompts, so it needs a key from an agent. Start your agent and
   `ssh-add`, then `odoo-ci daemon stop` (the next command starts a daemon that sees the agent) and

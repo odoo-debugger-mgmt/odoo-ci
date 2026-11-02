@@ -97,6 +97,45 @@ def test_version_check_finds_sources_venv_and_runbot_packages(tmp_path):
     assert {c.name: c for c in doctor.check_version(absent)}["17.0 venv"].status == doctor.FAIL
 
 
+def test_a_version_without_enterprise_fails_with_the_clone_command_and_config_lines(tmp_path):
+    odoo = make_repo(tmp_path / "odoo-18.0", {"README": "x"})
+    add_origin(odoo, tmp_path / "odoo.git", ["18.0"])
+    fake_python(tmp_path / "venv", ALL_EXTRAS)
+    vc = VersionConfig("18.0", tmp_path / "venv", {"odoo": SourceRepo("odoo", odoo, "origin/18.0")})
+    check = {c.name: c for c in doctor.check_version(vc)}["18.0 enterprise"]
+    assert check.status == doctor.FAIL
+    assert check.detail == ("no enterprise source: psxrunbot always has enterprise on the addons path; modules "
+                            "that depend on enterprise fail here, and the results differ from runbot's")
+    target = tmp_path / "enterprise-18.0"
+    assert f"git clone git@github.com:odoo/enterprise.git --branch 18.0 {target}" in check.fix
+    assert f'[versions."18.0".sources.enterprise] path = "{target}"' in check.fix
+
+
+def test_enterprise_path_follows_the_odoo_checkouts_layout(tmp_path):
+    def vc(odoo):
+        return VersionConfig("18.0", tmp_path / "venv", {"odoo": SourceRepo("odoo", odoo, "origin/18.0")})
+    assert doctor.enterprise_path(vc(tmp_path / "18.0" / "odoo")) == tmp_path / "18.0" / "enterprise"
+    assert doctor.enterprise_path(vc(tmp_path / "src")) == tmp_path / "enterprise-18.0"
+
+
+def test_a_configured_design_themes_warns(tmp_path):
+    sources = {}
+    for name, folder in (("odoo", "odoo-18.0"), ("enterprise", "enterprise-18.0"),
+                         ("design-themes", "design-themes-18.0")):
+        repo = make_repo(tmp_path / folder, {"README": "x"})
+        add_origin(repo, tmp_path / f"{name}.git", ["18.0"])
+        sources[name] = SourceRepo(name, repo, "origin/18.0")
+    fake_python(tmp_path / "venv", ALL_EXTRAS)
+    checks = {c.name: c for c in doctor.check_version(VersionConfig("18.0", tmp_path / "venv", sources))}
+    check = checks["18.0 design-themes"]
+    assert check.status == doctor.WARN
+    assert ("psxrunbot does not mount design-themes: a module depending on a theme installs here but fails on "
+            "runbot") in check.detail
+    assert check.fix == ('remove [versions."18.0".sources.design-themes] from the odoo-ci config, unless your '
+                         "runbot has it")
+    assert checks["18.0 enterprise"].status == doctor.OK
+
+
 def test_chrome_data_dir_and_daemon_checks(tmp_path):
     assert doctor.check_chrome(which=lambda binary: None).status == doctor.WARN
     assert doctor.check_chrome(which=lambda binary: f"/usr/bin/{binary}").status == doctor.OK

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .client import DaemonClient
-from .config import Config, PostgresConfig, VersionConfig, load_config
+from .config import Config, PostgresConfig, VersionConfig, _toml_str, load_config
 from .errors import OdooCiError
 from .gitutil import rev_parse, show_file, submodules
 from .manifest import scan_addons
@@ -67,6 +67,20 @@ def check_postgres(pg: PostgresConfig, connect=None) -> Check:
     return Check("postgres", OK, f"connected as {user}, can create databases")
 
 
+NO_ENTERPRISE = ("no enterprise source: psxrunbot always has enterprise on the addons path; modules that "
+                 "depend on enterprise fail here, and the results differ from runbot's")
+DESIGN_THEMES = ("psxrunbot does not mount design-themes: a module depending on a theme installs here but "
+                 "fails on runbot")
+
+
+def enterprise_path(vc: VersionConfig) -> Path:
+    """Where to clone enterprise: next to the odoo checkout, `odoo` in its name replaced by `enterprise`."""
+    odoo = vc.sources["odoo"].path
+    if "odoo" in odoo.name:
+        return odoo.with_name(odoo.name.replace("odoo", "enterprise", 1))
+    return odoo.parent / f"enterprise-{vc.version}"
+
+
 def check_version(vc: VersionConfig) -> list[Check]:
     checks = []
     for name, src in vc.sources.items():
@@ -77,7 +91,19 @@ def check_version(vc: VersionConfig) -> list[Check]:
         elif rev_parse(src.path, src.branch) is None:
             checks.append(Check(label, FAIL, f"{src.path} has no {src.branch}", f"git -C {src.path} fetch origin"))
         else:
-            checks.append(Check(label, OK, f"{src.path} ({src.branch})"))
+            detail = f"{src.path} ({src.branch})"
+            if name == "design-themes":
+                checks.append(Check(label, WARN, f"{detail}: {DESIGN_THEMES}",
+                                    f'remove [versions."{vc.version}".sources.design-themes] from the odoo-ci '
+                                    "config, unless your runbot has it"))
+            else:
+                checks.append(Check(label, OK, detail))
+    if "enterprise" not in vc.sources and "odoo" in vc.sources:
+        target = enterprise_path(vc)
+        checks.append(Check(f"{vc.version} enterprise", FAIL, NO_ENTERPRISE,
+                            f"git clone git@github.com:odoo/enterprise.git --branch {vc.version} "
+                            f"{shlex.quote(str(target))}, then in the odoo-ci config: "
+                            f'[versions."{vc.version}".sources.enterprise] path = {_toml_str(target)}'))
     label, python = f"{vc.version} venv", vc.python
     if not python.exists():
         return [*checks, Check(label, FAIL, f"{python} does not exist",

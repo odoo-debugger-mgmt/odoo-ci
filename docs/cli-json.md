@@ -238,6 +238,8 @@ Checks: `config`, `postgres`, `<version> <source>` and `<version> venv` per conf
 (`<version> image packages` too when its venv runs), `chrome`, `data`, `daemon`, and with a repo
 `repo`, `base branch`, `submodules`, `dependencies` (when the version's odoo checkout is configured),
 and `requirements` when the repo has a `requirements.txt`.
+A version without an enterprise source has a failing `<version> enterprise` check; `<version> design-themes`
+is a `warn` (runbot does not mount it).
 
 ## Pre-push hook (`odoo-ci hook run --json`)
 
