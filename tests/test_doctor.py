@@ -496,3 +496,16 @@ def test_remote_checks_run_four_at_a_time(tmp_path):
     checks = doctor.check_remotes(remote_config(tmp_path, sources), ls_remote=slow_ls_remote)
     assert peak[0] == 4 and [c.status for c in checks] == [doctor.OK] * 6
     assert [c.name for c in checks] == [f"18.0 src{i} remote" for i in range(6)]
+
+
+def test_a_corrupt_checkout_fails_on_its_own_line_only(tmp_path):
+    good = make_repo(tmp_path / "good", {"f": "1"})
+    add_origin(good, tmp_path / "good.git", ["main"])
+    bad = tmp_path / "bad"
+    (bad / ".git").mkdir(parents=True)  # exists, but is not a repository
+    cfg = remote_config(tmp_path, {"odoo": (good, "origin/main"), "enterprise": (bad, "origin/main")})
+    checks = {c.name: c for c in doctor.check_remotes(cfg)}
+    assert checks["18.0 odoo remote"].status == doctor.OK
+    assert checks["18.0 enterprise remote"].status == doctor.FAIL
+    assert checks["18.0 enterprise remote"].detail.startswith("origin: ")
+    assert checks["18.0 enterprise remote"].fix == f"git -C {bad} status"

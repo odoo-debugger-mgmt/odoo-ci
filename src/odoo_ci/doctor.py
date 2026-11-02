@@ -151,7 +151,10 @@ def check_remotes(cfg: Config, environ: Mapping[str, str] | None = None, ls_remo
         version, name, src = job
         label, path = f"{version} {name} remote", src.path
         remote, _, branch = src.branch.partition("/")
-        names = gitutil.remotes(path)
+        try:
+            names = gitutil.remotes(path)
+        except GitError as e:
+            return Check(label, FAIL, f"{remote}: {e}", f"git -C {path} status")
         if remote not in names:
             known = names[0] if names else "origin"
             return Check(label, FAIL, f"no remote `{remote}` in {path}",
