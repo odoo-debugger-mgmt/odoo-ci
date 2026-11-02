@@ -53,7 +53,8 @@ def create_app(cfg: Config, store: Store, executor, sources, jobs) -> FastAPI:
 
     @app.get("/health")
     def health():
-        return {"ok": True, "version": __version__, "pid": os.getpid(), "started_at": started_at}
+        return {"ok": True, "version": __version__, "pid": os.getpid(), "started_at": started_at,
+                "ssh_agent": "SSH_AUTH_SOCK" in os.environ}
 
     @app.post("/runs")
     def create_run(body: RunCreate):

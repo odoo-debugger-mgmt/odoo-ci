@@ -226,6 +226,13 @@ daemon restarts: one that was running at a restart shows `"interrupted"` (the jo
 - Exit code: `0` all sources ok, `1` a source failed or the job was interrupted, `130` you stopped
   waiting with Ctrl-C (the fetch goes on).
 
+## Daemon (`odoo-ci daemon status --json`)
+
+`GET /health`, printed as is: `{"ok": true, "version": "…", "pid": 123, "started_at": 1767312000.0,
+"ssh_agent": true}`. `ssh_agent` (since 2026-11-02) is whether the daemon's environment has an SSH agent
+(`SSH_AUTH_SOCK` is set); it is `false` when the shell that started the daemon had none. A daemon started
+before this field existed omits it.
+
 ## Doctor (`odoo-ci doctor --json`)
 
 ```json

@@ -147,10 +147,24 @@ def test_chrome_data_dir_and_daemon_checks(tmp_path):
     blocker.write_text("")
     assert doctor.check_data_dir(blocker / "data").status == doctor.FAIL
     cfg = make_config(tmp_path)
-    down = SimpleNamespace(healthy=lambda: False, stale_daemon=lambda: False)
+    down = SimpleNamespace(healthy=lambda: False, stale_daemon=lambda: False, health=lambda: None)
     assert doctor.check_daemon(cfg, down).detail == "not running (the next command starts it)"
-    stale = SimpleNamespace(healthy=lambda: True, stale_daemon=lambda: True)
+    stale = SimpleNamespace(healthy=lambda: True, stale_daemon=lambda: True, health=lambda: {})
     assert doctor.check_daemon(cfg, stale).status == doctor.WARN
+
+
+def daemon(health: dict | None):
+    return SimpleNamespace(healthy=lambda: True, stale_daemon=lambda: False, health=lambda: health)
+
+
+def test_daemon_without_the_shells_ssh_agent_warns(tmp_path):
+    cfg, shell = make_config(tmp_path), {"SSH_AUTH_SOCK": "/s"}
+    check = doctor.check_daemon(cfg, daemon({"ssh_agent": False}), environ=shell)
+    assert check.status == doctor.WARN and "SSH agent" in check.detail
+    assert check.fix == "restart the daemon from this shell: `odoo-ci daemon stop`"
+    assert doctor.check_daemon(cfg, daemon({"ssh_agent": True}), environ=shell).status == doctor.OK
+    assert doctor.check_daemon(cfg, daemon({"ssh_agent": False}), environ={}).status == doctor.OK
+    assert doctor.check_daemon(cfg, daemon({}), environ=shell).status == doctor.OK  # a daemon from before the field
 
 
 def test_repo_check_resolves_the_project(tmp_path):

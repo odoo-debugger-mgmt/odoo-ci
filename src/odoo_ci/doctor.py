@@ -228,13 +228,18 @@ def check_data_dir(path: Path) -> Check:
     return Check("data", OK, f"{path} ({free:.0f} GB free)")
 
 
-def check_daemon(cfg: Config, client=None) -> Check:
+def check_daemon(cfg: Config, client=None, environ: Mapping[str, str] | None = None) -> Check:
     client = client or DaemonClient(cfg)
+    environ = os.environ if environ is None else environ
     if not client.healthy():
         return Check("daemon", OK, "not running (the next command starts it)")
     if client.stale_daemon():
         return Check("daemon", WARN, "running older odoo-ci code than this command",
                      "odoo-ci daemon stop (the next command starts the new one)")
+    if "SSH_AUTH_SOCK" in environ and (client.health() or {}).get("ssh_agent") is False:
+        return Check("daemon", WARN, "running without an SSH agent, unlike this shell: its `sources fetch` "
+                                     "over SSH fails",
+                     "restart the daemon from this shell: `odoo-ci daemon stop`")
     return Check("daemon", OK, "running")
 
 

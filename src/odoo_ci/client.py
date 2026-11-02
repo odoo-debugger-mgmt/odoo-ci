@@ -58,6 +58,15 @@ class DaemonClient:
         except httpx.HTTPError:
             return False
 
+    def health(self) -> dict | None:
+        """The daemon's `/health` JSON, or None when it is unreachable, answers non-200 or not JSON."""
+        try:
+            response = self.http.get("/health")
+            body = response.json() if response.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return None
+        return body if isinstance(body, dict) else None
+
     def ensure_running(self) -> None:
         if self._external or self.healthy():
             return

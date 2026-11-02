@@ -231,7 +231,9 @@ Run `odoo-ci doctor` first: each line below is one of its checks.
 - **data**: the data directory (`~/.local/share/odoo-ci`, or `data_dir` in `[general]`) must be
   writable, with room for templates and run databases.
 - **daemon**: "running older odoo-ci code" after an upgrade: `odoo-ci daemon stop`. If it does not
-  start, its log is `daemon.log` in the data directory.
+  start, its log is `daemon.log` in the data directory. "running without an SSH agent, unlike this
+  shell": the daemon was started from a shell with no agent, so its `sources fetch` over SSH fails;
+  `odoo-ci daemon stop` from this shell, and the next command starts a daemon that sees your agent.
 - **repo**: the Odoo version of the repo (from the branch name, `.gitmodules` or the manifests)
   must be in the config; run odoo-ci inside the client repo or pass `--repo`.
 - **base branch**: the base branch is not in your clone: `git fetch origin`, or set `base_branch`

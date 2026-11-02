@@ -659,3 +659,10 @@ def test_wait_fetch_stops_when_the_daemon_has_no_job(tmp_path):
     handler = lambda request: httpx.Response(200, json={"fetch": None})
     done = mock_client(make_config(tmp_path / "data", {}), handler).wait_fetch(7, interval=0.01)
     assert done == {"id": 7, "state": "interrupted", "sources": {}, "results": {}}
+
+
+def test_health_says_whether_the_daemon_has_an_ssh_agent(api, monkeypatch):
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent")
+    assert api.http.get("/health").json()["ssh_agent"] is True
+    monkeypatch.delenv("SSH_AUTH_SOCK")
+    assert api.http.get("/health").json()["ssh_agent"] is False
