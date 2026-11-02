@@ -1,5 +1,7 @@
 import json
+import shlex
 import threading
+import tomllib
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -110,8 +112,34 @@ def test_a_version_without_enterprise_fails_with_the_clone_command_and_config_li
     assert check.detail == ("no enterprise source: psxrunbot always has enterprise on the addons path; modules "
                             "that depend on enterprise fail here, and the results differ from runbot's")
     target = tmp_path / "enterprise-18.0"
-    assert f"git clone git@github.com:odoo/enterprise.git --branch 18.0 {target}" in check.fix
-    assert f'[versions."18.0".sources.enterprise] path = "{target}"' in check.fix
+    assert check.fix == (f"git clone git@github.com:odoo/enterprise.git --branch 18.0 {target}, then add "
+                         f'path = "{target}" under [versions."18.0".sources.enterprise] in the odoo-ci config')
+
+
+def test_the_enterprise_fix_is_valid_toml_and_a_shell_command_when_the_path_has_a_space(tmp_path):
+    odoo = make_repo(tmp_path / "my odoo-18.0", {"README": "x"})
+    fake_python(tmp_path / "venv", ALL_EXTRAS)
+    vc = VersionConfig("18.0", tmp_path / "venv", {"odoo": SourceRepo("odoo", odoo, "origin/18.0")})
+    fix = {c.name: c for c in doctor.check_version(vc)}["18.0 enterprise"].fix
+    target = tmp_path / "my enterprise-18.0"
+    clone, _, rest = fix.partition(", then add ")
+    assert shlex.split(clone)[-1] == str(target)
+    assignment, _, tail = rest.partition(" under ")
+    assert tail == '[versions."18.0".sources.enterprise] in the odoo-ci config'
+    parsed = tomllib.loads('[versions."18.0".sources.enterprise]\n' + assignment)
+    assert Path(parsed["versions"]["18.0"]["sources"]["enterprise"]["path"]) == target
+
+
+def test_an_enterprise_checkout_on_disk_but_not_configured_only_needs_the_config_line(tmp_path):
+    odoo = make_repo(tmp_path / "18.0" / "odoo", {"README": "x"})
+    (tmp_path / "18.0" / "enterprise" / ".git").mkdir(parents=True)
+    fake_python(tmp_path / "venv", ALL_EXTRAS)
+    vc = VersionConfig("18.0", tmp_path / "venv", {"odoo": SourceRepo("odoo", odoo, "origin/18.0")})
+    check = {c.name: c for c in doctor.check_version(vc)}["18.0 enterprise"]
+    target = tmp_path / "18.0" / "enterprise"
+    assert check.status == doctor.FAIL and check.detail == doctor.NO_ENTERPRISE
+    assert check.fix == (f'found a checkout at {target}: add path = "{target}" under '
+                         '[versions."18.0".sources.enterprise] in the odoo-ci config')
 
 
 def test_enterprise_path_follows_the_odoo_checkouts_layout(tmp_path):
@@ -422,7 +450,7 @@ def test_without_enterprise_the_repo_check_names_what_enterprise_would_provide(t
         assert deps[0].detail == ("without enterprise, 1 module the client modules need is on no addons path: "
                                   "`account_accountant` (needed by psae_x): psxrunbot has enterprise, which "
                                   "provides it if it is an enterprise module")
-        assert deps[0].fix == "configure enterprise: the `18.0 enterprise` check has the commands"
+        assert deps[0].fix == "configure enterprise: see the `18.0 enterprise` check"
 
 
 def test_without_enterprise_several_missing_modules_are_listed_five_then_an_ellipsis(tmp_path):
@@ -452,6 +480,28 @@ def test_without_enterprise_an_uninitialized_submodule_is_named_not_called_unnee
     assert not any("not needed" in c.detail for c in checks)
 
 
+def test_without_enterprise_a_module_an_initialized_submodule_provides_gets_its_own_fail(tmp_path):
+    clone = client_with_uninit_submodule(tmp_path, ["inner", "account_accountant"])
+    git(clone, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q")
+    deps = [c for c in doctor.check_repo(clone, odoo_only_config(tmp_path)) if c.name == "dependencies"]
+    assert [c.status for c in deps] == [doctor.FAIL, doctor.FAIL]
+    own = next(c for c in deps if "`inner`" in c.detail)
+    assert not own.detail.startswith("without enterprise") and "`account_accountant`" not in own.detail
+    assert "submodules = true" in own.fix
+    summary = next(c for c in deps if c is not own)
+    assert summary.detail.startswith("without enterprise, 1 module")
+    assert "`account_accountant`" in summary.detail and "`inner`" not in summary.detail
+    assert summary.fix == "configure enterprise: see the `18.0 enterprise` check"
+
+
+def test_without_enterprise_only_a_submodule_module_missing_has_no_enterprise_line(tmp_path):
+    clone = client_with_uninit_submodule(tmp_path, ["inner"])
+    git(clone, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q")
+    deps = [c for c in doctor.check_repo(clone, odoo_only_config(tmp_path)) if c.name == "dependencies"]
+    assert [c.status for c in deps] == [doctor.FAIL]
+    assert "`inner`" in deps[0].detail and not deps[0].detail.startswith("without enterprise")
+
+
 def remote_config(tmp_path, sources: dict[str, tuple[Path, str]]):
     return make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
         name: SourceRepo(name, path, branch) for name, (path, branch) in sources.items()})})
@@ -473,6 +523,20 @@ def test_remote_check_reports_reachable_missing_branch_and_missing_remote(tmp_pa
     assert checks["18.0 design-themes remote"].detail == f"no remote `upstream` in {odoo}"
     assert f"git -C {odoo} remote -v" in checks["18.0 design-themes remote"].fix
     assert "origin/18.0" in checks["18.0 design-themes remote"].fix
+    assert checks["18.0 design-themes remote"].fix.endswith(
+        "; or remove the source: psxrunbot does not mount design-themes")
+    assert "remove the source" not in checks["18.0 enterprise remote"].fix
+
+
+def test_a_branch_without_a_remote_part_fails_with_a_fix_that_names_one(tmp_path):
+    odoo = make_repo(tmp_path / "odoo", {"f": "1"})
+    add_origin(odoo, tmp_path / "odoo.git", ["18.0"])
+    calls = []
+    cfg = remote_config(tmp_path, {"odoo": (odoo, "18.0")})
+    (check,) = doctor.check_remotes(cfg, ls_remote=lambda *a, **k: calls.append(a))
+    assert check.status == doctor.FAIL and calls == []
+    assert check.detail == "`18.0` is not a remote branch like origin/18.0"
+    assert check.fix == 'set versions."18.0".sources.odoo.branch to `origin/18.0`'
 
 
 def test_remote_check_fails_with_gits_reason_and_the_shell_hint(tmp_path):

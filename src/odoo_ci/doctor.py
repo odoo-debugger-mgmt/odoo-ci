@@ -105,10 +105,14 @@ def check_version(vc: VersionConfig) -> list[Check]:
                 checks.append(Check(label, OK, detail))
     if "enterprise" not in vc.sources and "odoo" in vc.sources:
         target = enterprise_path(vc)
-        checks.append(Check(f"{vc.version} enterprise", FAIL, NO_ENTERPRISE,
-                            f"git clone git@github.com:odoo/enterprise.git --branch {vc.version} "
-                            f"{shlex.quote(str(target))}, then in the odoo-ci config: "
-                            f'[versions."{vc.version}".sources.enterprise] path = {_toml_str(target)}'))
+        config_line = (f"add path = {_toml_str(target)} under "
+                       f'[versions."{vc.version}".sources.enterprise] in the odoo-ci config')
+        if (target / ".git").exists():
+            fix = f"found a checkout at {target}: {config_line}"
+        else:
+            fix = (f"git clone git@github.com:odoo/enterprise.git --branch {vc.version} "
+                   f"{shlex.quote(str(target))}, then {config_line}")
+        checks.append(Check(f"{vc.version} enterprise", FAIL, NO_ENTERPRISE, fix))
     label, python = f"{vc.version} venv", vc.python
     if not python.exists():
         return [*checks, Check(label, FAIL, f"{python} does not exist",
@@ -151,6 +155,16 @@ def check_remotes(cfg: Config, environ: Mapping[str, str] | None = None, ls_remo
         version, name, src = job
         label, path = f"{version} {name} remote", src.path
         remote, _, branch = src.branch.partition("/")
+        if not branch:
+            try:
+                known = gitutil.remotes(path)[0]
+            except (GitError, IndexError):
+                known = "origin"
+            return _removable(name, Check(label, FAIL, f"`{src.branch}` is not a remote branch like origin/{version}",
+                                          f'set versions."{version}".sources.{name}.branch to `{known}/{version}`'))
+        return _removable(name, remote_check(version, name, src, label, path, remote, branch))
+
+    def remote_check(version, name, src, label, path, remote, branch) -> Check:
         try:
             names = gitutil.remotes(path)
         except GitError as e:
@@ -175,6 +189,13 @@ def check_remotes(cfg: Config, environ: Mapping[str, str] | None = None, ls_remo
 
     with ThreadPoolExecutor(max_workers=REMOTE_PARALLEL) as pool:
         return list(pool.map(one, jobs))
+
+
+def _removable(name: str, check: Check) -> Check:
+    if name != "design-themes" or check.status == OK:
+        return check
+    return Check(check.name, check.status, check.detail,
+                 f"{check.fix}; or remove the source: psxrunbot does not mount design-themes")
 
 
 def _venv_check(label: str, where: str, version: str, python: Path, gaps: list[Gap]) -> Check:
@@ -303,21 +324,38 @@ def _dependency_checks(project: Project, roots: list[str],
     env = build_odoo_env(cfg, project, snapshot, project.root)
     missing = missing_dependencies(roots, project.root, scan_addons(env.scan_dirs()), project.root, "HEAD")
     if no_enterprise:
-        return [_without_enterprise_check(project, missing)], missing
+        return _without_enterprise_checks(project, missing, env.addons_path), missing
     if not missing:
         return [Check("dependencies", OK, "every dependency of the client modules is on the addons path")], []
-    checks = [Check("dependencies", FAIL, *explain_missing(m, repo_root=project.root,
-                                                           submodules_on=project.settings.submodules,
-                                                           addons_path=env.addons_path))
-              for m in missing]
-    return checks, missing
+    return _explained(project, missing, env.addons_path), missing
+
+
+def _explained(project: Project, missing: list[MissingDependency], addons_path) -> list[Check]:
+    return [Check("dependencies", FAIL, *explain_missing(m, repo_root=project.root,
+                                                         submodules_on=project.settings.submodules,
+                                                         addons_path=addons_path))
+            for m in missing]
+
+
+def _without_enterprise_checks(project: Project, missing: list[MissingDependency],
+                               addons_path) -> list[Check]:
+    """A version without enterprise: a module an initialized submodule provides is explained as usual;
+    one line says what else the repo needs that is on no addons path."""
+    provided = [m for m in missing if m.submodule]
+    checks = _explained(project, provided, addons_path)
+    if not missing:
+        return [_without_enterprise_ok(project)]
+    rest = [m for m in missing if not m.submodule]
+    return [*checks, *([_without_enterprise_check(project, rest)] if rest else [])]
+
+
+def _without_enterprise_ok(project: Project) -> Check:
+    return Check("dependencies", OK, f"the client modules need no module beyond odoo and the repo "
+                                     f"(enterprise is still missing: see `{project.version} enterprise`)")
 
 
 def _without_enterprise_check(project: Project, missing: list[MissingDependency]) -> Check:
-    """One line for a version without enterprise: what the repo needs that is on no addons path."""
-    if not missing:
-        return Check("dependencies", OK, f"the client modules need no module beyond odoo and the repo "
-                                         f"(enterprise is still missing: see `{project.version} enterprise`)")
+    """The summary line: what the repo needs that is on no addons path."""
     items = [f"`{m.module}` (needed by {' -> '.join(m.needed_by)})" for m in missing]
     listed = ", ".join(items[:5]) + (", …" if len(items) > 5 else "")
     n = len(missing)
@@ -332,7 +370,7 @@ def _without_enterprise_check(project: Project, missing: list[MissingDependency]
         detail += (f"; or the repo's uninitialized submodule{'' if len(uninitialized) == 1 else 's'} "
                    f"{names} may: {command}")
     return Check("dependencies", FAIL, detail,
-                 f"configure enterprise: the `{project.version} enterprise` check has the commands")
+                 f"configure enterprise: see the `{project.version} enterprise` check")
 
 
 def _plural(n: int, word: str) -> str:
