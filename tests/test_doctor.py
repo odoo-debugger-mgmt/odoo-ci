@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,7 +12,8 @@ from odoo_ci import doctor
 from odoo_ci.config import SourceRepo, VersionConfig
 from odoo_ci.venvcheck import RUNBOT_IMAGE_PACKAGES
 from odoo_ci.worker import install_command
-from tests.helpers import add_origin, commit_all, git, make_config, make_repo, manifest, uninit_clone, write_files
+from tests.helpers import (add_origin, commit_all, fake_ssh, git, make_config, make_repo, manifest, ssh_clone,
+                           uninit_clone, with_ssh, write_files)
 
 # runbot's test packages without websocket-client: the venv check warns about that one
 SOME_EXTRAS = {"phonenumbers": "8", "pdfminer.six": "1"}
@@ -433,3 +436,63 @@ def test_without_enterprise_an_uninitialized_submodule_is_named_not_called_unnee
     assert deps[0].status == doctor.FAIL and "`psae-internal`" in deps[0].detail
     assert f"git -C {clone} submodule update --init psae-internal" in deps[0].detail
     assert not any("not needed" in c.detail for c in checks)
+
+
+def remote_config(tmp_path, sources: dict[str, tuple[Path, str]]):
+    return make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        name: SourceRepo(name, path, branch) for name, (path, branch) in sources.items()})})
+
+
+def test_remote_check_reports_reachable_missing_branch_and_missing_remote(tmp_path):
+    odoo = make_repo(tmp_path / "odoo", {"f": "1"})
+    add_origin(odoo, tmp_path / "odoo.git", ["18.0"])
+    cfg = remote_config(tmp_path, {"odoo": (odoo, "origin/18.0"), "enterprise": (odoo, "origin/17.0"),
+                                   "design-themes": (odoo, "upstream/18.0"),
+                                   "other": (tmp_path / "nowhere", "origin/18.0")})
+    checks = {c.name: c for c in doctor.check_remotes(cfg)}
+    assert set(checks) == {"18.0 odoo remote", "18.0 enterprise remote", "18.0 design-themes remote"}
+    assert checks["18.0 odoo remote"].status == doctor.OK
+    assert checks["18.0 odoo remote"].detail == "origin/18.0 answers without a prompt"
+    assert checks["18.0 enterprise remote"].status == doctor.FAIL
+    assert checks["18.0 enterprise remote"].detail == "origin has no branch 17.0"
+    assert f"git -C {odoo} ls-remote --heads origin" in checks["18.0 enterprise remote"].fix
+    assert checks["18.0 design-themes remote"].detail == f"no remote `upstream` in {odoo}"
+    assert f"git -C {odoo} remote -v" in checks["18.0 design-themes remote"].fix
+    assert "origin/18.0" in checks["18.0 design-themes remote"].fix
+
+
+def test_remote_check_fails_with_gits_reason_and_the_shell_hint(tmp_path):
+    clone = ssh_clone(tmp_path)
+    ssh = fake_ssh(tmp_path, 'echo "git@github.com: Permission denied (publickey)." >&2; exit 255')
+    [check] = doctor.check_remotes(remote_config(tmp_path, {"odoo": (clone, "origin/main")}), environ=with_ssh(ssh))
+    assert check.status == doctor.FAIL and "Permission denied (publickey)" in check.detail
+    assert "this shell has no SSH agent" in check.fix
+
+
+def test_a_silent_remote_fails_after_the_timeout(tmp_path):
+    clone = ssh_clone(tmp_path)
+    cfg = remote_config(tmp_path, {"odoo": (clone, "origin/main")})
+    [check] = doctor.check_remotes(cfg, environ=with_ssh(fake_ssh(tmp_path, "sleep 60")), timeout=1)
+    assert check.status == doctor.FAIL and check.detail == "origin did not answer in 1 s"
+
+
+def test_remote_checks_run_four_at_a_time(tmp_path):
+    sources = {}
+    for i in range(6):
+        repo = make_repo(tmp_path / f"repo{i}", {"f": "1"})
+        add_origin(repo, tmp_path / f"repo{i}.git", ["main"])
+        sources[f"src{i}"] = (repo, "origin/main")
+    lock, running, peak = threading.Lock(), [0], [0]
+
+    def slow_ls_remote(repo, ref, timeout=20, environ=None):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.2)
+        with lock:
+            running[0] -= 1
+        return True
+
+    checks = doctor.check_remotes(remote_config(tmp_path, sources), ls_remote=slow_ls_remote)
+    assert peak[0] == 4 and [c.status for c in checks] == [doctor.OK] * 6
+    assert [c.name for c in checks] == [f"18.0 src{i} remote" for i in range(6)]

@@ -3,15 +3,19 @@ nothing here prints. Works without the daemon: reads the config, asks PostgreSQL
 venvs directly."""
 from __future__ import annotations
 
+import os
 import shlex
 import shutil
 import subprocess
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import gitutil
 from .client import DaemonClient
-from .config import Config, PostgresConfig, VersionConfig, _toml_str, load_config
-from .errors import OdooCiError
+from .config import Config, PostgresConfig, SourceRepo, VersionConfig, _toml_str, load_config
+from .errors import GitError, GitTimeout, OdooCiError
 from .gitutil import rev_parse, show_file, submodules
 from .manifest import scan_addons
 from .odoo_cmd import build_odoo_env
@@ -26,6 +30,7 @@ from .worker import install_command
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 FREE_GB_WARNING = 10  # templates and run databases need room
+REMOTE_PARALLEL = 4  # ls-remote calls at once
 
 
 @dataclass(frozen=True)
@@ -133,6 +138,40 @@ def check_version(vc: VersionConfig) -> list[Check]:
     else:
         checks.append(Check(f"{vc.version} image packages", OK, "runbot's image packages installed"))
     return checks
+
+
+def check_remotes(cfg: Config, environ: Mapping[str, str] | None = None, ls_remote=gitutil.ls_remote,
+                  timeout: float = 20) -> list[Check]:
+    """One line per source checkout: its remote answers `git ls-remote` from this shell without a prompt."""
+    environ = os.environ if environ is None else environ
+    jobs = [(vc.version, name, src) for vc in cfg.versions.values() for name, src in vc.sources.items()
+            if (src.path / ".git").exists()]  # a non-checkout already fails in check_version
+
+    def one(job: tuple[str, str, SourceRepo]) -> Check:
+        version, name, src = job
+        label, path = f"{version} {name} remote", src.path
+        remote, _, branch = src.branch.partition("/")
+        names = gitutil.remotes(path)
+        if remote not in names:
+            known = names[0] if names else "origin"
+            return Check(label, FAIL, f"no remote `{remote}` in {path}",
+                         f"`git -C {path} remote -v` lists its remotes: set "
+                         f'versions."{version}".sources.{name}.branch to `{known}/{branch}`')
+        try:
+            found = ls_remote(path, src.branch, timeout=timeout, environ=environ)
+        except GitTimeout as e:
+            return Check(label, FAIL, f"{remote} did not answer in {timeout:g} s", e.hint)
+        except GitError as e:
+            return Check(label, FAIL, f"{remote}: {e}",
+                         e.hint or f"run `git -C {path} ls-remote --heads {remote} {branch}` in this shell to see why")
+        if not found:
+            return Check(label, FAIL, f"{remote} has no branch {branch}",
+                         f"`git -C {path} ls-remote --heads {remote}` lists its branches: fix "
+                         f'versions."{version}".sources.{name}.branch')
+        return Check(label, OK, f"{remote}/{branch} answers without a prompt")
+
+    with ThreadPoolExecutor(max_workers=REMOTE_PARALLEL) as pool:
+        return list(pool.map(one, jobs))
 
 
 def _venv_check(label: str, where: str, version: str, python: Path, gaps: list[Gap]) -> Check:
@@ -358,6 +397,7 @@ def run_checks(config_path: Path, repo: Path | None, explicit: bool = True) -> l
     checks = [config_check, *_guarded("postgres", check_postgres, cfg.postgres)]
     for vc in cfg.versions.values():
         checks += _guarded(f"{vc.version} venv", check_version, vc)
+    checks += _guarded("remotes", check_remotes, cfg)
     checks += _guarded("chrome", check_chrome)
     checks += _guarded("system tools", check_system_tools)
     checks += _guarded("data", check_data_dir, cfg.data_dir)

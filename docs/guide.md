@@ -224,6 +224,9 @@ Run `odoo-ci doctor` first: each line below is one of its checks.
   the tests that need them are skipped here. Runs do not warn about them.
 - **requirements**: your repo's `requirements.txt` is not installed in its version's venv; runbot
   installs it for every build.
+- **remote** (`<version> <source> remote`): doctor runs `git ls-remote` from your shell, without prompts, for
+  each source checkout. Fix the agent (`ssh-add`) or the remote/branch the line names. A remote that passes here
+  but fails in `sources fetch` points at the daemon's environment (see **daemon**).
 - **chrome**: without Chrome or Chromium, tours are skipped here but run on runbot.
 - **data**: the data directory (`~/.local/share/odoo-ci`, or `data_dir` in `[general]`) must be
   writable, with room for templates and run databases.

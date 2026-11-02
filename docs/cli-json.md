@@ -235,7 +235,7 @@ daemon restarts: one that was running at a restart shows `"interrupted"` (the jo
 
 `status`: `ok` | `warn` | `fail`; `fix` is `null` for `ok`. Exit code 1 when a check fails, else 0.
 Checks: `config`, `postgres`, `<version> <source>` and `<version> venv` per configured version
-(`<version> image packages` too when its venv runs), `chrome`, `data`, `daemon`, and with a repo
+(`<version> image packages` too when its venv runs), `<version> <source> remote` per source checkout, `chrome`, `data`, `daemon`, and with a repo
 `repo`, `base branch`, `submodules`, `dependencies` (when the version's odoo checkout is configured),
 and `requirements` when the repo has a `requirements.txt`.
 A version without an enterprise source has a failing `<version> enterprise` check; `<version> design-themes`
