@@ -241,18 +241,22 @@ def _repo_checks(path: Path, cfg: Config) -> list[Check]:
 def _dependency_checks(project: Project, roots: list[str],
                        cfg: Config) -> tuple[list[Check], list[MissingDependency]]:
     """The client modules' dependencies against the run's addons path, built from the configured
-    checkouts (not exports: only module presence matters). Skipped when the version, its odoo checkout
-    or its enterprise checkout is missing: without `base` everything looks missing, and without
-    enterprise every enterprise module does, with a wrong fix (runbot always has enterprise)."""
+    checkouts (not exports: only module presence matters). Skipped when the version or its odoo checkout
+    is missing: without `base` everything looks missing. Without enterprise (not configured, or its path
+    is no directory) every enterprise module looks missing, and the wrong fix would explain each one
+    (runbot always has enterprise): one line says what the repo needs beyond odoo and itself instead."""
     vc = cfg.versions.get(project.version)
     odoo = vc.sources.get("odoo") if vc else None
-    enterprise = vc.sources.get("enterprise") if vc else None
-    if (odoo is None or not (odoo.path / "odoo" / "addons" / "base" / "__manifest__.py").is_file()
-            or enterprise is None or not enterprise.path.is_dir()):
+    if odoo is None or not (odoo.path / "odoo" / "addons" / "base" / "__manifest__.py").is_file():
         return [], []
-    snapshot = Snapshot(project.version, {name: SourceRev(name, "", src.path) for name, src in vc.sources.items()})
+    enterprise = vc.sources.get("enterprise")
+    no_enterprise = enterprise is None or not enterprise.path.is_dir()
+    sources = {name: src for name, src in vc.sources.items() if not (name == "enterprise" and no_enterprise)}
+    snapshot = Snapshot(project.version, {name: SourceRev(name, "", src.path) for name, src in sources.items()})
     env = build_odoo_env(cfg, project, snapshot, project.root)
     missing = missing_dependencies(roots, project.root, scan_addons(env.scan_dirs()), project.root, "HEAD")
+    if no_enterprise:
+        return [_without_enterprise_check(project, missing)], missing
     if not missing:
         return [Check("dependencies", OK, "every dependency of the client modules is on the addons path")], []
     checks = [Check("dependencies", FAIL, *explain_missing(m, repo_root=project.root,
@@ -260,6 +264,28 @@ def _dependency_checks(project: Project, roots: list[str],
                                                            addons_path=env.addons_path))
               for m in missing]
     return checks, missing
+
+
+def _without_enterprise_check(project: Project, missing: list[MissingDependency]) -> Check:
+    """One line for a version without enterprise: what the repo needs that is on no addons path."""
+    if not missing:
+        return Check("dependencies", OK, f"the client modules need no module beyond odoo and the repo "
+                                         f"(enterprise is still missing: see `{project.version} enterprise`)")
+    items = [f"`{m.module}` (needed by {' -> '.join(m.needed_by)})" for m in missing]
+    listed = ", ".join(items[:5]) + (", …" if len(items) > 5 else "")
+    n = len(missing)
+    detail = (f"without enterprise, {_plural(n, 'module')} the client modules need {'is' if n == 1 else 'are'} "
+              f"on no addons path: {listed}: psxrunbot has enterprise, which provides "
+              f"{'it if it is an enterprise module' if n == 1 else 'them if they are enterprise modules'}")
+    uninitialized = sorted({p for m in missing for p in m.uninitialized})
+    if uninitialized:
+        names = ", ".join(f"`{p}`" for p in uninitialized)
+        command = (f"git -C {shlex.quote(str(project.root))} submodule update --init "
+                   + " ".join(shlex.quote(p) for p in uninitialized))
+        detail += (f"; or the repo's uninitialized submodule{'' if len(uninitialized) == 1 else 's'} "
+                   f"{names} may: {command}")
+    return Check("dependencies", FAIL, detail,
+                 f"configure enterprise: the `{project.version} enterprise` check has the commands")
 
 
 def _plural(n: int, word: str) -> str:

@@ -239,6 +239,8 @@ Run `odoo-ci doctor` first: each line below is one of its checks.
 - **dependencies**: a module the client modules depend on is not on the addons path. The message names the
   submodule that provides it, or may provide it, with the command to run. psxrunbot fails the same way, since
   it does not mount submodules: copy the module into the repo, or ask for a psxrunbot trigger dependency.
+  Without enterprise, doctor lists what the repo needs beyond odoo and the repo (one line, with the
+  `<version> enterprise` check's commands as the fix) instead of explaining each module.
 
 ## For AI agents
 Every command takes `--json` and prints one JSON object (contract: `docs/cli-json.md`); exit codes

@@ -76,4 +76,5 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
   entries).
 - The `base branch` and `submodules` doctor fixes do not `shlex.quote` the repo path.
 - A run without enterprise configured explains enterprise modules as missing (unknown, or possibly from an
-  uninitialized submodule); part C makes missing enterprise a doctor FAIL.
+  uninitialized submodule); its text is unchanged, per part D's ruling. Doctor now fails (the `<v> enterprise`
+  check), and `doctor --repo` lists what the repo needs beyond odoo and the repo.

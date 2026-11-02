@@ -383,16 +383,53 @@ def test_dependency_check_is_skipped_without_an_odoo_checkout(tmp_path):
     assert [c for c in doctor.check_repo(repo, cfg) if c.name == "dependencies"] == []
 
 
-def test_dependency_check_is_skipped_without_enterprise(tmp_path):
-    """Without enterprise every enterprise module would read as missing, with a wrong fix: runbot has
-    enterprise, so doctor checks nothing until it is configured."""
+def odoo_only_config(tmp_path: Path):
+    return make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", odoo_checkout(tmp_path), "origin/18.0")})})
+
+
+def repo_depending_on(tmp_path: Path, *depends: str) -> Path:
     repo = make_repo(tmp_path / "psae-acme", {"psae_x/__init__.py": "",
-                                              "psae_x/__manifest__.py": manifest(depends=["account_accountant"])},
+                                              "psae_x/__manifest__.py": manifest(depends=list(depends))},
                      branch="18.0-x")
     add_origin(repo, tmp_path / "o.git", ["staging"])
-    odoo = odoo_checkout(tmp_path)
-    unconfigured = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
-        "odoo": SourceRepo("odoo", odoo, "origin/18.0")})})
-    assert [c for c in doctor.check_repo(repo, unconfigured) if c.name == "dependencies"] == []
-    missing = odoo_config(tmp_path, odoo, enterprise=tmp_path / "no-enterprise")
-    assert [c for c in doctor.check_repo(repo, missing) if c.name == "dependencies"] == []
+    return repo
+
+
+def test_without_enterprise_the_repo_check_names_what_enterprise_would_provide(tmp_path):
+    repo = repo_depending_on(tmp_path, "account_accountant")
+    gone = odoo_config(tmp_path, tmp_path / "odoo", enterprise=tmp_path / "no-enterprise")
+    for cfg in (odoo_only_config(tmp_path), gone):
+        deps = [c for c in doctor.check_repo(repo, cfg) if c.name == "dependencies"]
+        assert [c.status for c in deps] == [doctor.FAIL]
+        assert deps[0].detail == ("without enterprise, 1 module the client modules need is on no addons path: "
+                                  "`account_accountant` (needed by psae_x): psxrunbot has enterprise, which "
+                                  "provides it if it is an enterprise module")
+        assert deps[0].fix == "configure enterprise: the `18.0 enterprise` check has the commands"
+
+
+def test_without_enterprise_several_missing_modules_are_listed_five_then_an_ellipsis(tmp_path):
+    repo = repo_depending_on(tmp_path, *(f"ent{i}" for i in range(7)))
+    deps = [c for c in doctor.check_repo(repo, odoo_only_config(tmp_path)) if c.name == "dependencies"]
+    assert [c.status for c in deps] == [doctor.FAIL]
+    assert deps[0].detail.startswith("without enterprise, 7 modules the client modules need are on no addons "
+                                     "path: `ent0` (needed by psae_x), ")
+    assert deps[0].detail.endswith(", …: psxrunbot has enterprise, which provides them if they are "
+                                   "enterprise modules")
+    assert "`ent4`" in deps[0].detail and "`ent5`" not in deps[0].detail
+
+
+def test_without_enterprise_a_repo_needing_only_odoo_is_ok(tmp_path):
+    repo = repo_depending_on(tmp_path, "product")
+    deps = [c for c in doctor.check_repo(repo, odoo_only_config(tmp_path)) if c.name == "dependencies"]
+    assert deps == [doctor.Check("dependencies", doctor.OK, "the client modules need no module beyond odoo and "
+                                 "the repo (enterprise is still missing: see `18.0 enterprise`)")]
+
+
+def test_without_enterprise_an_uninitialized_submodule_is_named_not_called_unneeded(tmp_path):
+    clone = client_with_uninit_submodule(tmp_path, ["inner"])
+    checks = doctor.check_repo(clone, odoo_only_config(tmp_path))
+    deps = [c for c in checks if c.name == "dependencies"]
+    assert deps[0].status == doctor.FAIL and "`psae-internal`" in deps[0].detail
+    assert f"git -C {clone} submodule update --init psae-internal" in deps[0].detail
+    assert not any("not needed" in c.detail for c in checks)
