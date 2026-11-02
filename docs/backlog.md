@@ -78,3 +78,21 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 - A run without enterprise configured explains enterprise modules as missing (unknown, or possibly from an
   uninitialized submodule); its text is unchanged, per part D's ruling. Doctor now fails (the `<v> enterprise`
   check), and `doctor --repo` lists what the repo needs beyond odoo and the repo.
+
+## Doctor checks (2026-11-02 review)
+- `gitutil.auth_hint`: the shell and daemon generic texts repeat a long common prefix.
+- `gitutil.remotes` has no docstring.
+- `ls_remote`'s 20 s timeout equals ssh `ConnectTimeout=20`: a connect stall can surface as either error kind
+  (both are handled).
+- `doctor` imports the private `config._toml_str`.
+- A doctor test builds the `gone` config from `tmp_path/"odoo"` before `odoo_checkout` creates the path (works by
+  coincidence).
+- The submodule fix command's quoting is untested with a path that needs quotes.
+- No test for the remote check's `GitError` fallback fix text (no hint).
+- `docs/cli-json.md`: the edited line is much longer than its neighbours.
+- A missing git binary (`OSError` from `gitutil.git`) escapes the remote pool into one "remotes" FAIL.
+- `check_daemon` makes up to three GETs to `/health` (healthy, stale_daemon, health).
+- `DaemonClient.health()` is untested for non-200 and non-JSON answers (returns None).
+- `test_remote_checks_run_four_at_a_time` is timing-based (`peak == 4`, 0.2 s sleeps): flaky on a very loaded machine.
+- Doctor can take ~40 s with no output when the network drops packets (two rounds of 20 s timeouts; 4 at a time
+  and 20 s are spec values).
