@@ -74,7 +74,7 @@ import main; main()" config init` (config deleted first), then the same with `--
 "done" criteria in `2026-10-29-setup-flow-next.md`.
 
 ## Deferred minors
-`docs/backlog.md` "Config discovery (2026-11-03 review)" (26 items, from the task and final reviews).
+`docs/backlog.md` "Config discovery (2026-11-03 review)" (25 items, from the task and final reviews).
 
 ## Prompt for the next agent
 ```text
