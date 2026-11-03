@@ -190,7 +190,7 @@ def _plan(version: str, choices: dict[str, Choice], roots: Sequence[Path], fallb
     v = version
     odoo, enterprise, themes = (choices.get(k) for k in ("odoo", "enterprise", "design-themes"))
     notes: list[tuple[str, bool]] = []
-    for choice in (odoo, enterprise, themes):
+    for choice in (odoo, enterprise):  # design-themes is never written: its picks are not worth a note
         if choice is not None:
             notes += choice.notes()
     for choice in (odoo, enterprise):

@@ -317,3 +317,17 @@ def test_the_venv_the_printed_command_creates_is_found_by_the_next_run(tmp_path,
     assert shlex.quote(str(created)) in next(t for t, _ in plan.notes if t.startswith("no venv for 18.0"))
     fake_python(created)
     assert discovery.discover([root]).versions["18.0"].venv == created
+
+
+def test_design_themes_only_gets_its_not_added_line(tmp_path):
+    root = tmp_path / "w"
+    odoo_repo(root / "odoo-18.0")
+    enterprise_repo(root / "enterprise-18.0")
+    fake_python(root / "venv-18.0")
+    first = themes_repo(root / "a" / "design-themes-18.0")
+    themes_repo(root / "b" / "design-themes-18.0")
+    make_repo(root / "c" / "design-themes-18.0", {"theme_common/__manifest__.py": "{}"})  # no remote
+    notes = discovery.discover([root]).versions["18.0"].notes
+    assert [t for t, _ in notes if "design-themes" in t] == [
+        f"design-themes 18.0 found at {first}: not added (psxrunbot does not mount it)"]
+    assert not any(y for _, y in notes)
