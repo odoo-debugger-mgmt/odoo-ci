@@ -114,6 +114,8 @@ def test_the_walk_prunes_client_repos_venvs_hidden_and_deep_folders(tmp_path):
     fake_checkout(tmp_path / ".cache/odoo", "odoo")
     fake_checkout(tmp_path / "node_modules/odoo", "odoo")
     fake_checkout(tmp_path / "a/b/c/d/odoo", "odoo")
+    fake_checkout(tmp_path / "a/b/odoo", "odoo")  # depth 3: found
+    fake_checkout(tmp_path / "a/b/c/odoo", "odoo")  # depth 4: too deep
     ent = tmp_path / "x/enterprise-18.0"
     fake_checkout(ent, "enterprise")
     fake_checkout(ent / "web_enterprise/nested/odoo-17.0", "odoo")
@@ -121,7 +123,7 @@ def test_the_walk_prunes_client_repos_venvs_hidden_and_deep_folders(tmp_path):
     (tmp_path / "mod/__manifest__.py").write_text("{}")
     fake_checkout(tmp_path / "mod/odoo", "odoo")
     found, skipped = layout.find_checkouts([tmp_path])
-    assert [c.path for c in found] == [ent]
+    assert [c.path for c in found] == [tmp_path / "a/b/odoo", ent]
     assert skipped == []
 
 
@@ -139,3 +141,20 @@ def test_unreadable_folders_symlink_loops_and_duplicate_roots_are_harmless(tmp_p
     assert len(found) == 1
     assert found[0].path.resolve() == (tmp_path / "odoo-18.0").resolve()
     assert skipped == []
+
+
+def test_enterprise_15_is_unsupported_from_its_path_or_its_branch(tmp_path):
+    fake_checkout(tmp_path / "enterprise-15.0", "enterprise", branch="15.0")
+    fake_checkout(tmp_path / "x/enterprise", "enterprise", branch="15.0")
+    fake_checkout(tmp_path / "y/enterprise-15.0", "enterprise")
+    found, skipped = layout.find_checkouts([tmp_path])
+    assert found == []
+    assert len(skipped) == 3
+    for s in skipped:
+        assert (s.unsupported, s.reason) == (True, "Odoo 15.0 is not supported (16.0 and later)")
+
+
+def test_path_and_branch_versions_ignore_lookalikes(tmp_path):
+    for name in ("odoo-dev", "psae-2023", "port8069", "18.1", "enterprise-18.1"):
+        assert layout.path_version(tmp_path / name, tmp_path) is None
+    assert layout.path_version(tmp_path / "enterprise-15.0", tmp_path) == "15.0"

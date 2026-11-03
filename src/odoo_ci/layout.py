@@ -18,8 +18,8 @@ KINDS = ("odoo", "enterprise", "design-themes")
 MARKERS = {"odoo": "odoo/release.py", "enterprise": "web_enterprise/__manifest__.py",
            "design-themes": "theme_common/__manifest__.py"}
 PRUNED_NAMES = ("node_modules", "__pycache__")
-PATH_VERSION = re.compile(r"(?<![\d.])(1[6-9]|[2-9]\d)(?:\.0)?(?![\d.])")
-BRANCH_VERSION = re.compile(r"^(1[6-9]|[2-9]\d)\.0($|[-_./])")
+PATH_VERSION = re.compile(r"(?<![\d.])([1-9]\d)(?:\.0)?(?![\d.])")
+BRANCH_VERSION = re.compile(r"^([1-9]\d)\.0($|[-_./])")
 VERSION_INFO = re.compile(r"""^version_info\s*=\s*\(\s*['"]?([\w~]+)['"]?\s*,\s*(\d+)""", re.M)
 SOURCE_DIRS = {"odoo": "odoo-{v}", "enterprise": "enterprise-{v}", "design-themes": "design-themes-{v}"}
 
@@ -167,6 +167,9 @@ def find_checkouts(roots: Iterable[Path]) -> tuple[list[Checkout], list[Skipped]
             skipped.append(Skipped(kind, path, f"on branch {from_branch} but in a folder named {from_path}"))
             continue
         version = from_path or from_branch
+        if version and not SUPPORTED_VERSION.match(version):
+            skipped.append(_unsupported(kind, path, version))
+            continue
         if version is None:
             siblings = {series[p] for k, p, _ in candidates if k == "odoo" and p.parent == path.parent}
             if len(siblings) == 1 and None not in siblings:
