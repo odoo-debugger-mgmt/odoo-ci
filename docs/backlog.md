@@ -96,3 +96,30 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 - `test_remote_checks_run_four_at_a_time` is timing-based (`peak == 4`, 0.2 s sleeps): flaky on a very loaded machine.
 - Doctor can take ~40 s with no output when the network drops packets (two rounds of 20 s timeouts; 4 at a time
   and 20 s are spec values).
+
+## Config discovery (2026-11-03 review)
+- Discovery: a symlink alias may win over the real path, and folder-name rules then read the alias name.
+- Discovery: a directory first reached via a deeper symlink spends its depth budget; its real location is then skipped.
+- Discovery: a hidden folder that is itself a checkout is yielded (its parents are pruned; harmless).
+- `tests/test_layout.py` redefines `MARKERS` instead of using `layout.MARKERS`; other layout tests use bare `tmp_path` roots (digit-free names today).
+- `choose` test recomputes the tie from the scores; no case with unequal non-zero scores.
+- Official-URL match is case-sensitive and accepts a local path ending in `odoo/odoo`.
+- A remote with several `url` entries resolves to the last.
+- `--from` profile checkouts skip the path/branch version-conflict check (the profile's version is trusted).
+- No direct test of `python_runs` timeout/OSError branches or of a design-themes-only version.
+- The venv command's `--python <venv>/bin/python` quoting relies on shell concatenation, unasserted.
+- An odd-shaped `odools.toml` (config not a list) can still raise TypeError/AttributeError with `--from`.
+- A broken `~/Dev/odools.toml` is silently ignored as a venv fallback.
+- CLI tests assert only substrings of the design-themes line.
+- The check-scope test cannot catch `check_remotes` receiving config versions not found this run (only one version).
+- `docs/cli-json.md` could say explicitly that a version with `venv` null is listed with `written` false.
+- Config versions not found this run get no closing check, silently (as designed).
+- The design-themes marker (`theme_common`) misses design-themes 20.0.
+- A re-run does not say when the config's path/branch differs from the pick (a check mark means writable, not "in config").
+- A configured version whose venv discovery misses exits 2 with no checks.
+- JSON has no conflict fields (`others`, `tie`) and no `in_config`.
+- A marker tree without `.git` is dropped without a word during the walk.
+- The enterprise clone target may already exist when that checkout was skipped.
+- The venv command omits runbot's test packages (websocket-client, phonenumbers, pdfminer.six).
+- The "next: ... --repo <a client repo>" placeholder is not pasteable (spec text).
+- An "also found" odoo checkout whose folder names another version gets no note.
