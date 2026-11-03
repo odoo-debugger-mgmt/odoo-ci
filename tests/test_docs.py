@@ -61,7 +61,7 @@ def test_contract_documents_doctor():
     assert "`<version> image packages`" in contract and "`requirements`" in contract
 
 
-GUIDE_SECTIONS = ("## What it does", "## Install and set up", "## The daily loop", "## Reading results",
+GUIDE_SECTIONS = ("## What it does", "## First run", "## Install and set up", "## The daily loop", "## Reading results",
                   "## Baselines", "## Per-repo settings", "## Troubleshooting", "## For AI agents",
                   "## Command reference")
 
@@ -127,3 +127,11 @@ def test_guide_describes_config_init_discovery():
     guide = (ROOT / "docs" / "guide.md").read_text()
     for text in ("by content", "design-themes", "--from", "--root", "doctor"):
         assert text in guide
+
+
+def test_guide_first_run_walks_the_three_commands_in_order():
+    guide = (ROOT / "docs" / "guide.md").read_text()
+    section = guide.split("## First run")[1].split("\n## ")[0]
+    positions = [section.index(c) for c in ("odoo-ci config init", "odoo-ci doctor --repo", "odoo-ci run")]
+    assert positions == sorted(positions) and "next:" in section
+    assert "First run" in (ROOT / "README.md").read_text()

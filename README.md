@@ -8,8 +8,11 @@ machine, from a cached database, in parallel, and tells you which failures are y
 ```bash
 uv tool install --managed-python --python 3.12 /path/to/odoo-ci
 odoo-ci config init     # finds your odoo/enterprise checkouts by content, ends with doctor's checks
-odoo-ci doctor          # checks the setup; every problem comes with its fix
+odoo-ci doctor --repo . # in a client repo: checks the setup; its last line says what to do next
+odoo-ci run             # once doctor's next line says so
 ```
+
+First run, step by step: `docs/guide.md`, section "First run".
 
 ## Use
 

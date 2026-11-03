@@ -121,5 +121,5 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 - A marker tree without `.git` is dropped without a word during the walk.
 - The enterprise clone target may already exist when that checkout was skipped.
 - The venv command omits runbot's test packages (websocket-client, phonenumbers, pdfminer.six).
-- The "next: ... --repo <a client repo>" placeholder is not pasteable (spec text).
+- The "next: ... --repo <a client repo>" placeholder is not pasteable (spec text): since part E, `config init` inside a client repo says `next: odoo-ci doctor`; elsewhere the placeholder stays.
 - An "also found" odoo checkout whose folder names another version gets no note.

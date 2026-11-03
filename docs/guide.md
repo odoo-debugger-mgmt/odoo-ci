@@ -29,6 +29,22 @@ Runbot colours its at_install and post_install builds separately; odoo-ci report
 that come from the machine (a missing wkhtmltopdf or Chrome) appear on the base branch too, so they
 are labelled `baseline`.
 
+## First run
+Three commands, in this order (install odoo-ci first: see "Install and set up"). Each ends with a `next:` line
+that says what to do now.
+
+1. `odoo-ci config init` finds your odoo and enterprise checkouts and their venvs (by content, under `~/odoo-dev`,
+   `~/odoo`, `~/Dev`, `~/src`, `~/work`), writes the config with each checkout's real remote and branch, and ends
+   with doctor's checks of what it wrote. Anything missing (enterprise, a venv) comes with the command that creates
+   it; run it, then `odoo-ci config init` again. It ends with `next: odoo-ci doctor` (inside a client repo) or
+   `next: odoo-ci doctor --repo <a client repo>`.
+2. `odoo-ci doctor --repo .` in a client repo checks the config, PostgreSQL, each version's sources (enterprise is
+   required; each remote must answer without a prompt), the venvs against runbot's packages, Chrome, the data
+   directory, the daemon (its SSH agent), and the repo (base branch, dependencies, uncommitted files). Its last
+   line is the fix of the first failing check, e.g. `next: start PostgreSQL, or set [postgres] …`; once nothing
+   fails it is `next: odoo-ci run`. Fix, run doctor again, until it says so. "Troubleshooting" explains each check.
+3. `odoo-ci run` runs the tests your change can affect and follows them live (see "The daily loop").
+
 ## Install and set up
 Needs: Python ≥3.12 installed by uv, a local PostgreSQL where your user can create databases, one
 checkout and one venv per Odoo version, Chrome or Chromium for tours.
