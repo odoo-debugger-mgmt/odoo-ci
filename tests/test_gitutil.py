@@ -13,6 +13,7 @@ from odoo_ci.gitutil import (
     ls_remote,
     merge_base,
     remote_env,
+    remote_urls,
     remotes,
     rev_parse,
     show_file,
@@ -300,3 +301,11 @@ def test_a_silent_remote_times_out_in_ls_remote(tmp_path):
     with pytest.raises(GitTimeout, match="no answer in 1.5 s"):
         ls_remote(clone, "origin/main", timeout=1.5, environ=with_ssh(fake_ssh(tmp_path, "sleep 60")))
     assert time.monotonic() - start < 8
+
+
+def test_remote_urls_maps_names_to_fetch_urls(tmp_path):
+    repo = make_repo(tmp_path / "r", {"f": "1"})
+    assert remote_urls(repo) == {}
+    git(repo, "remote", "add", "origin", "git@github.com:me/odoo.git")
+    git(repo, "remote", "add", "odoo", "https://github.com/odoo/odoo.git")
+    assert remote_urls(repo) == {"origin": "git@github.com:me/odoo.git", "odoo": "https://github.com/odoo/odoo.git"}

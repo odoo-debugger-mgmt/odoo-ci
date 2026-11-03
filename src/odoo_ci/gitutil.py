@@ -310,6 +310,15 @@ def remotes(repo: Path) -> list[str]:
     return git(repo, "remote").splitlines()
 
 
+def remote_urls(repo: Path) -> dict[str, str]:
+    """Remote name -> fetch URL; {} when there is none."""
+    urls: dict[str, str] = {}
+    for line in git(repo, "config", "--get-regexp", r"^remote\..*\.url$", check=False).splitlines():
+        key, _, url = line.partition(" ")
+        urls[key[len("remote."):-len(".url")]] = url.strip()
+    return urls
+
+
 def content_key(repo: Path, sha: str) -> str:
     """Hash of top-level directories and submodule pointers at `sha` (top-level files ignored)."""
     entries = [line for line in git(repo, "ls-tree", sha).splitlines()
