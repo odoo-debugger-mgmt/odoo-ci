@@ -154,7 +154,18 @@ def test_enterprise_15_is_unsupported_from_its_path_or_its_branch(tmp_path):
         assert (s.unsupported, s.reason) == (True, "Odoo 15.0 is not supported (16.0 and later)")
 
 
-def test_path_and_branch_versions_ignore_lookalikes(tmp_path):
-    for name in ("odoo-dev", "psae-2023", "port8069", "18.1", "enterprise-18.1"):
-        assert layout.path_version(tmp_path / name, tmp_path) is None
-    assert layout.path_version(tmp_path / "enterprise-15.0", tmp_path) == "15.0"
+def test_path_versions_ignore_lookalikes(tmp_path):
+    home = tmp_path / "home"
+    for name in ("odoo-dev", "psae-2023", "port8069", "18.1", "enterprise-18.1", "enterprise-12",
+                 "enterprise-2026-12-clone", "odoo-v11-fix"):
+        assert layout.path_version(home / name, home) is None
+    assert layout.path_version(home / "enterprise-15.0", home) == "15.0"
+    assert layout.path_version(home / "enterprise18", home) == "18.0"
+
+
+def test_a_dated_folder_does_not_hide_the_branch_version(tmp_path):
+    path = tmp_path / "home/enterprise-2026-12-clone"
+    fake_checkout(path, "enterprise", branch="18.0")
+    found, skipped = layout.find_checkouts([tmp_path / "home"])
+    assert [(c.kind, c.version, c.path) for c in found] == [("enterprise", "18.0", path)]
+    assert skipped == []

@@ -18,7 +18,7 @@ KINDS = ("odoo", "enterprise", "design-themes")
 MARKERS = {"odoo": "odoo/release.py", "enterprise": "web_enterprise/__manifest__.py",
            "design-themes": "theme_common/__manifest__.py"}
 PRUNED_NAMES = ("node_modules", "__pycache__")
-PATH_VERSION = re.compile(r"(?<![\d.])([1-9]\d)(?:\.0)?(?![\d.])")
+PATH_VERSION = re.compile(r"(?<![\d.])((?:1[6-9]|[2-9]\d)(?:\.0)?|1[0-5]\.0)(?![\d.])")
 BRANCH_VERSION = re.compile(r"^([1-9]\d)\.0($|[-_./])")
 VERSION_INFO = re.compile(r"""^version_info\s*=\s*\(\s*['"]?([\w~]+)['"]?\s*,\s*(\d+)""", re.M)
 SOURCE_DIRS = {"odoo": "odoo-{v}", "enterprise": "enterprise-{v}", "design-themes": "design-themes-{v}"}
@@ -89,7 +89,7 @@ def path_version(path: Path, root: Path) -> str | None:
     except ValueError:
         parts = [path.name]
     for part in reversed(parts):
-        found = {f"{m.group(1)}.0" for m in PATH_VERSION.finditer(part)}
+        found = {f"{m.group(1)[:2]}.0" for m in PATH_VERSION.finditer(part)}
         if len(found) == 1:
             return found.pop()
     return None
