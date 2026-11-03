@@ -8,7 +8,7 @@ import time
 import tomllib
 import webbrowser
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Optional
 
@@ -20,7 +20,7 @@ from . import discovery
 from . import layout
 from .client import DaemonClient, WaitTimeout
 from .config import load_config
-from .doctor import check_config, run_checks
+from .doctor import check_config, check_remotes, check_version, run_checks
 from .errors import OdooCiError
 from .gitutil import repo_root, rev_parse
 from . import ui
@@ -54,8 +54,11 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
     "daemon start": [("odoo-ci daemon start", "start it (other commands do it for you)")],
     "daemon stop": [("odoo-ci daemon stop", "stop it, e.g. after upgrading odoo-ci")],
     "daemon status": [("odoo-ci daemon status", "is it running?")],
-    "config init": [("odoo-ci config init", "from ~/Dev/odools.toml, or from the Odoo folders it finds"),
-                    ("odoo-ci config init --root ~/work", "look for odoo-<v>, enterprise-<v>, venv-<v> there")],
+    "config init": [("odoo-ci config init", "find odoo and enterprise checkouts by content under ~/odoo-dev, "
+                                            "~/odoo, ~/Dev, ~/src, ~/work; ends with doctor's checks"),
+                    ("odoo-ci config init --root ~/work", "look there instead of the default roots"),
+                    ("odoo-ci config init --from ~/Dev/odools.toml", "import the version profiles of an odools.toml"),
+                    ("odoo-ci config init --json", "what it found and wrote, for agents")],
     "config exclusions": [("odoo-ci config exclusions https://psrunbot12.odoo.com/runbot/static/build/"
                            "807576-18-0/logs/test_post_install.txt", "the build's excluded tests, for your config")],
     "hook install": [("odoo-ci hook install", "test each push of this repo (pre-push hook)")],
@@ -695,10 +698,13 @@ def config_init(
                                               "whatever the folders are called."),
     force: bool = typer.Option(False, "--force", help="Rewrite the config instead of adding the versions "
                                                       "it lacks."),
+    as_json: bool = _json_option(),
 ):
-    """Write the odoo-ci config from the Odoo checkouts and venvs it finds."""
+    """Write the odoo-ci config from the Odoo checkouts and venvs it finds, then run doctor's checks on it."""
     target = config_mod.CONFIG_PATH
     con = _console()
+    if from_ is not None and root:
+        _fail("pass --from or --root, not both", hint="--from imports odools profiles; --root walks folders")
     odools = (from_ or ODOOLS).expanduser()
     if from_ is not None and not odools.exists():
         _fail(f"{odools} not found", hint="pass the right --from PATH, or omit --from to look for your folders")
@@ -706,7 +712,8 @@ def config_init(
         found = discovery.discover(root or layout.DEFAULT_ROOTS, odools, from_odools=from_ is not None)
     except (OSError, tomllib.TOMLDecodeError, KeyError) as e:
         _fail(f"cannot read {odools}: {e}", hint="fix the file, or omit --from to look for your folders")
-    ui.render_discovery(con, found)
+    if not as_json:
+        ui.render_discovery(con, found)
     versions = {v: plan.config_entry() for v, plan in found.versions.items() if plan.written}
     origin = f"the version profiles of {odools}" if from_ is not None else "the Odoo checkouts it found"
     if not versions:
@@ -715,15 +722,46 @@ def config_init(
                    "the commands above create what is missing")
     if target.exists() and not force:
         try:
-            added = config_mod.append_versions(target, versions)
+            written = config_mod.append_versions(target, versions)
         except OdooCiError as e:
             _fail(str(e), hint=e.hint)
-        con.print(f"{target}: added {', '.join(added)}" if added
-                  else f"{target} already has every version found; --force rewrites it")
+        action = "added" if written else "unchanged"
+        if not as_json:
+            con.print(f"{target}: added {', '.join(written)}" if written
+                      else f"{target} already has every version found; --force rewrites it")
     else:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(config_mod.config_text(versions, origin))
-        con.print(f"wrote {target} from {origin}")
-    check, _ = check_config(target)
-    ui.render_checks(con, [asdict(check)])
-    con.print(Text("next: odoo-ci doctor", style="bold"))
+        written, action = list(versions), "wrote"
+        if not as_json:
+            con.print(f"wrote {target} from {origin}")
+    check, cfg = check_config(target)
+    checks = [check]
+    if cfg is not None:
+        mine = replace(cfg, versions={v: vc for v, vc in cfg.versions.items() if v in found.versions})
+        for vc in mine.versions.values():
+            checks += check_version(vc)
+        checks += check_remotes(mine)
+    rows = [asdict(c) for c in checks]
+    _emit(_init_json(target, action, written, found, rows), as_json, lambda _: (
+        ui.render_checks(con, rows),
+        con.print(Text("next: odoo-ci doctor --repo <a client repo>", style="bold"))))
+
+
+def _init_json(target: Path, action: str, written: list[str], found, checks: list[dict]) -> dict:
+    def source(choice) -> dict:
+        s = choice.source
+        return {"path": str(s.path), "branch": s.branch, "official": s.official, "fetched": s.fetched}
+
+    return {"config": str(target), "action": action, "written": written,
+            "versions": {v: {"written": v in written,
+                             "venv": str(p.venv) if p.venv else None,
+                             "sources": {k: source(c) for k, c in (("odoo", p.odoo), ("enterprise", p.enterprise))
+                                         if c is not None},
+                             "design_themes": ({"path": str(p.design_themes.source.path)}
+                                               if p.design_themes else None),
+                             "notes": [{"text": t, "warn": w} for t, w in p.notes]}
+                         for v, p in found.versions.items()},
+            "skipped": [{"kind": k.kind, "path": str(k.path), "reason": k.reason, "unsupported": k.unsupported}
+                        for k in found.skipped],
+            "checks": checks}

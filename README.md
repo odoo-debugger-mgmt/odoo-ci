@@ -7,7 +7,7 @@ machine, from a cached database, in parallel, and tells you which failures are y
 
 ```bash
 uv tool install --managed-python --python 3.12 /path/to/odoo-ci
-odoo-ci config init     # from ~/Dev/odools.toml or the Odoo folders it finds
+odoo-ci config init     # finds your odoo/enterprise checkouts by content, ends with doctor's checks
 odoo-ci doctor          # checks the setup; every problem comes with its fix
 ```
 

@@ -114,3 +114,16 @@ def test_contract_documents_the_fetch_job():
     contract = (ROOT / "docs" / "cli-json.md").read_text()
     for text in ('"fetch"', '"interrupted"', '"timed out"', "--no-wait", "`results`"):
         assert text in contract
+
+
+def test_contract_documents_config_init_json():
+    contract = (ROOT / "docs" / "cli-json.md").read_text()
+    section = contract.split("odoo-ci config init --json")[1]
+    for text in ('"written"', '"skipped"', '"action"', '"design_themes"'):
+        assert text in section
+
+
+def test_guide_describes_config_init_discovery():
+    guide = (ROOT / "docs" / "guide.md").read_text()
+    for text in ("by content", "design-themes", "--from", "--root", "doctor"):
+        assert text in guide

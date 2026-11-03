@@ -174,6 +174,8 @@ def target(monkeypatch, tmp_path):
     path = tmp_path / "cfg" / "config.toml"
     monkeypatch.setattr(config_mod, "CONFIG_PATH", path)
     monkeypatch.setattr(cli, "ODOOLS", tmp_path / "no-odools.toml")
+    monkeypatch.setattr(cli, "check_version", lambda vc: [])  # no real venv, no network in these tests
+    monkeypatch.setattr(cli, "check_remotes", lambda cfg, **kw: [])
     return path
 
 
@@ -262,6 +264,75 @@ def test_config_init_walks_the_folders_when_odools_has_no_version_profile(target
     result = runner.invoke(cli.app, ["config", "init"])
     assert result.exit_code == 0, result.output
     assert set(config_mod.load_config(target).versions) == {"18.0"}
+
+
+def test_config_init_ends_with_doctors_checks_of_the_versions_it_found(target, monkeypatch, tmp_path):
+    root = layout_home(tmp_path)
+    seen, remotes = [], []
+    monkeypatch.setattr(cli, "check_version", lambda vc: seen.append(vc.version) or [Check("18.0 odoo", "ok", "x")])
+    monkeypatch.setattr(cli, "check_remotes",
+                        lambda cfg, **kw: remotes.append(set(cfg.versions)) or [Check("18.0 odoo remote", "fail", "y", "z")])
+    result = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    assert result.exit_code == 0, result.output  # a failing check is the to-do list, not an error
+    assert seen == ["18.0"] and remotes == [{"18.0"}] and "18.0 odoo remote" in result.output
+    assert result.output.rstrip().endswith("next: odoo-ci doctor --repo <a client repo>")
+
+
+def test_config_init_checks_the_versions_the_config_already_had(target, monkeypatch, tmp_path):
+    root = layout_home(tmp_path)
+    runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    seen = []
+    monkeypatch.setattr(cli, "check_version", lambda vc: seen.append(vc.version) or [])
+    again = runner.invoke(cli.app, ["config", "init", "--root", str(root), "--json"])
+    assert again.exit_code == 0 and seen == ["18.0"]
+    data = json.loads(again.stdout)
+    assert data["action"] == "unchanged" and data["written"] == []
+
+
+def test_config_init_json_says_what_was_found_and_written(target, monkeypatch, tmp_path):
+    root = layout_home(tmp_path)
+    monkeypatch.setattr(cli, "check_remotes", lambda cfg, **kw: [Check("18.0 odoo remote", "ok", "y")])
+    result = runner.invoke(cli.app, ["config", "init", "--root", str(root), "--json"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data["config"] == str(target) and data["action"] == "wrote" and data["written"] == ["18.0"]
+    v = data["versions"]["18.0"]
+    assert v["written"] is True and v["venv"] == str(root / "18.0" / "venv")
+    assert v["sources"]["odoo"] == {"path": str(root / "18.0" / "odoo"), "branch": "odoo/18.0",
+                                    "official": True, "fetched": True}
+    assert v["sources"]["enterprise"]["branch"] == "origin/18.0"
+    assert v["design_themes"]["path"] == str(root / "18.0" / "design-themes")
+    assert all(set(n) == {"text", "warn"} for n in v["notes"])
+    assert data["skipped"] == []
+    assert {c["name"] for c in data["checks"]} >= {"config", "18.0 odoo remote"}
+    assert set(data["checks"][0]) == {"name", "status", "detail", "fix"}
+
+
+def test_config_init_json_prints_only_json_and_reports_added(target, tmp_path):
+    root = layout_home(tmp_path)
+    runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    odoo_repo(root / "17.0" / "odoo", "17.0")
+    enterprise_repo(root / "17.0" / "enterprise", "17.0")
+    fake_python(root / "17.0" / "venv")
+    result = runner.invoke(cli.app, ["config", "init", "--root", str(root), "--json"])
+    data = json.loads(result.stdout)  # nothing else on stdout
+    assert data["action"] == "added" and data["written"] == ["17.0"]
+    assert data["versions"]["18.0"]["written"] is False and data["versions"]["17.0"]["written"] is True
+
+
+def test_config_init_json_with_nothing_to_write_still_fails(target, tmp_path):
+    root = layout_home(tmp_path, venv=False)
+    result = runner.invoke(cli.app, ["config", "init", "--root", str(root), "--json"])
+    assert result.exit_code == 2 and not target.exists()
+
+
+def test_config_init_refuses_from_and_root_together(target, tmp_path):
+    root = layout_home(tmp_path)
+    result = runner.invoke(cli.app, ["config", "init", "--from", str(odools_for(tmp_path, root)),
+                                     "--root", str(root)])
+    assert result.exit_code == 2 and not target.exists()
+    assert "odoo-ci: pass --from or --root, not both" in result.output
+    assert "--from imports odools profiles; --root walks folders" in result.output
 
 
 SELECTION = {"specs": ["/psae_a", "/sale:TestSale"],

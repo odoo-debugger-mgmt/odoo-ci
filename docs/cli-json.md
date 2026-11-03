@@ -248,6 +248,31 @@ and `requirements` when the repo has a `requirements.txt`.
 A version without an enterprise source has a failing `<version> enterprise` check; `<version> design-themes`
 is a `warn` (runbot does not mount it).
 
+## Config init (`odoo-ci config init --json`)
+
+Added in 2026-11. Prints only this JSON; the human output is not shown.
+
+```json
+{"config": "/…/config.toml", "action": "wrote", "written": ["18.0"],
+ "versions": {"18.0": {"written": true, "venv": "/…/venv",
+                       "sources": {"odoo": {"path": "/…/odoo", "branch": "odoo/18.0", "official": true, "fetched": true},
+                                   "enterprise": {"path": "/…/enterprise", "branch": "origin/18.0",
+                                                  "official": true, "fetched": true}},
+                       "design_themes": {"path": "/…/design-themes"},
+                       "notes": [{"text": "…", "warn": true}]}},
+ "skipped": [{"kind": "enterprise", "path": "/…", "reason": "version unknown", "unsupported": false}],
+ "checks": [{"name": "config", "status": "ok", "detail": "…", "fix": null}]}
+```
+
+`action`: `wrote` (new config or `--force`) | `added` (appended at least one version) | `unchanged` (the config
+already had every version found). `written` lists the versions this run added or wrote. Per version, `written`
+is true when it is in that list; `venv` is null when none was found (such a version is not written); `sources`
+has `odoo` and, when found, `enterprise`; `design_themes` is only reported, never written; `notes` are the lines
+printed under the version, `warn` true for the yellow ones. `skipped` lists checkouts it did not use
+(`unsupported` is true for 15.0 and saas). `checks` have doctor's shape, for the config and every version found
+that is in the config afterwards; a failing check does not change the exit code. Exit code 2, with nothing
+written, when no version has an odoo checkout and a working venv, and when `--from` and `--root` are both given.
+
 ## Pre-push hook (`odoo-ci hook run --json`)
 
 ```json

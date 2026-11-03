@@ -35,7 +35,7 @@ checkout and one venv per Odoo version, Chrome or Chromium for tours.
 
 ```bash
 uv tool install --managed-python --python 3.12 /path/to/odoo-ci
-odoo-ci config init     # from ~/Dev/odools.toml, or from the odoo-<v>/enterprise-<v>/venv-<v> folders it finds
+odoo-ci config init     # finds your odoo and enterprise checkouts, writes the config, runs doctor's checks
 odoo-ci doctor          # checks everything; each problem comes with the command that fixes it
 odoo-ci sources fetch   # fetches the tracked branch (origin/<version>) of odoo, enterprise, design-themes
                         # runs in the daemon: one line per repo as it ends, exit 1 if any failed;
@@ -46,9 +46,32 @@ odoo-ci sources fetch   # fetches the tracked branch (origin/<version>) of odoo,
 directory go one after another) and kills a fetch that takes longer than `fetch_timeout_minutes` (`[general]`,
 default 15; the failure says so and names the key).
 
-- `config init` looks under `~/odoo-dev`, `~/Dev` and `~/src` (`--root PATH` to look elsewhere). It
-  never changes a config that exists: re-running it only adds the versions it lacks (`--force`
-  rewrites it). The config is `~/.config/odoo-ci/config.toml` (`ODOOCI_CONFIG` to use another).
+- `config init` looks under `~/odoo-dev`, `~/odoo`, `~/Dev`, `~/src` and `~/work` (down to three folders
+  deep; `--root PATH`, repeatable, looks there instead). It recognises odoo, enterprise and design-themes
+  checkouts by content, whatever the folders are called. An odoo checkout's version is the one in its
+  `release.py`; an enterprise or design-themes checkout's comes from its folder name and checked-out branch,
+  else from the odoo checkout next to it. It never contacts a remote; it only reads your checkouts.
+  - Every pick is printed. The remote written is the one whose URL is `odoo/odoo` or `odoo/enterprise`
+    (preferring `origin`), so `branch` is e.g. `odoo/18.0`. Several checkouts of one version: the one with an
+    official, fetched remote wins; a tie, or a pick without an official remote, is printed in yellow
+    (`several … checkouts, using …; edit the config to choose`, `no official remote: check branch`);
+    otherwise `also found: … (not used)`. An enterprise or design-themes checkout on branch 17.0 in a
+    folder named 18.0 is skipped (`on branch 17.0 but in a folder named 18.0`), as is one whose version is
+    unknown (`version unknown`); 15.0 and saas are
+    listed dim as unsupported.
+  - design-themes is found but not added: `design-themes <v> found at <path>: not added (psxrunbot does not
+    mount it)`. Without an enterprise checkout, the version is still written, with the line `no enterprise: …`
+    and the clone command.
+  - The venv is looked for in the odoo checkout, next to it, then in the roots; `odools.toml` supplies one
+    only when the folders have none. A version without a working venv is not written; the message gives the
+    `uv venv` and `uv pip install` commands to create it (Python 3.12, 3.10 for 16.0).
+  - `--from odools.toml` imports the version profiles of an odools file instead of walking folders (not with
+    `--root`); remotes, conflicts and notes are the same.
+  - It ends with doctor's checks of the versions it found (config, checkouts, venv, remotes) and `next: odoo-ci
+    doctor --repo <a client repo>`. A failing check is your to-do list, not an error. `--json` prints what it
+    found and wrote (`docs/cli-json.md`).
+  - It never changes a config that exists: re-running it only adds the versions it lacks (`--force`
+    rewrites it). The config is `~/.config/odoo-ci/config.toml` (`ODOOCI_CONFIG` to use another).
 - Each venv should hold what runbot installs: every `requirements.txt` of the build (Odoo's, and
   your repo's if it has one) at their pinned versions, plus the test packages of runbot's image:
   `websocket-client`, `phonenumbers`, `pdfminer.six` (16.0 also `setuptools<81`). Without
