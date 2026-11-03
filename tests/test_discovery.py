@@ -305,3 +305,15 @@ def test_one_venv_picked_for_two_versions_is_noted_on_both(tmp_path):
     found = discovery.discover([root]).versions
     note = (f"venv {venv} is picked for 17.0, 18.0: give each version its own venv", True)
     assert note in found["17.0"].notes and note in found["18.0"].notes
+
+
+@pytest.mark.parametrize("folder", ["odoo18", "odoo-18", "odoo_18.0", "odoo-18.0-fork"])
+def test_the_venv_the_printed_command_creates_is_found_by_the_next_run(tmp_path, folder):
+    root = tmp_path / "w"
+    odoo = odoo_repo(root / folder)
+    enterprise_repo(root / "enterprise-18.0")
+    plan = discovery.discover([root]).versions["18.0"]
+    created = discovery.sibling_path(odoo, "venv", "18.0")
+    assert shlex.quote(str(created)) in next(t for t, _ in plan.notes if t.startswith("no venv for 18.0"))
+    fake_python(created)
+    assert discovery.discover([root]).versions["18.0"].venv == created

@@ -119,6 +119,9 @@ def find_venv(version: str, odoo: Path, roots: Sequence[Path], fallback: Path | 
     """The first venv whose python runs: in the odoo checkout, next to it, in the roots, then `fallback`."""
     names = [n.format(v=version) for n in VENV_NAMES]
     candidates = [odoo / n for n in names] + [odoo.parent / n for n in names]
+    created = sibling_path(odoo, "venv", version)  # where venv_commands tells the user to create it
+    if created not in candidates:
+        candidates.append(created)
     for root in roots:
         root = Path(root).expanduser()
         candidates += [root / f"venv-{version}", root / version / "venv", root / version / ".venv"]
