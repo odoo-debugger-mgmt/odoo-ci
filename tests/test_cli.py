@@ -1024,3 +1024,12 @@ def test_config_init_json_with_nothing_to_write_names_the_next_step(target, tmp_
     root = layout_home(tmp_path, venv=False)
     data = json.loads(runner.invoke(cli.app, ["config", "init", "--root", str(root), "--json"]).stdout)
     assert data["next"] == "run the commands in versions.*.notes, then odoo-ci config init"
+
+
+def test_config_init_json_with_nothing_found_says_where_to_look(target, tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    result = runner.invoke(cli.app, ["config", "init", "--root", str(empty), "--json"])
+    data = json.loads(result.stdout)
+    assert result.exit_code == 2 and data["versions"] == {}
+    assert data["next"] == "pass --root PATH where your odoo checkouts live (or --from odools.toml), then odoo-ci config init"

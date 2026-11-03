@@ -278,7 +278,8 @@ printed under the version, `warn` true for the yellow ones. `skipped` lists chec
 (`unsupported` is true for 15.0 and saas). `checks` have doctor's shape, for the config and every version found
 that is in the config afterwards; a failing check does not change the exit code. `next` (since 2026-11-03) is the
 step to take now: `odoo-ci doctor` inside a client repo, else `odoo-ci doctor --repo <a client repo>`; with `action`
-`none`, `run the commands in versions.*.notes, then odoo-ci config init`. Exit code 2, with nothing
+`none`, `run the commands in versions.*.notes, then odoo-ci config init`, or, when nothing was found at all,
+`pass --root PATH where your odoo checkouts live (or --from odools.toml), then odoo-ci config init`. Exit code 2, with nothing
 written (the JSON is still printed, with `action` `none`), when no version has an odoo checkout and a working venv, and when `--from` and `--root` are both given.
 
 ## Pre-push hook (`odoo-ci hook run --json`)

@@ -697,6 +697,10 @@ def config_exclusions(
     print(config_mod.exclusions_toml(version, exclusions))
 
 
+NOTHING_WRITTEN_NEXT = "run the commands in versions.*.notes, then odoo-ci config init"
+NOTHING_FOUND_NEXT = "pass --root PATH where your odoo checkouts live (or --from odools.toml), then odoo-ci config init"
+
+
 @config_app.command("init", epilog=_examples("config init"))
 def config_init(
     from_: Optional[Path] = typer.Option(None, "--from", help="odools.toml whose version profiles are the "
@@ -729,7 +733,8 @@ def config_init(
     origin = f"the version profiles of {odools}" if from_ is not None else "the Odoo checkouts it found"
     if not versions:
         if as_json:  # the notes hold the commands; print them before failing
-            _emit(_init_json(target, "none", [], found, [], NOTHING_WRITTEN_NEXT), True, lambda _: None)
+            step = NOTHING_WRITTEN_NEXT if any(p.notes for p in found.versions.values()) else NOTHING_FOUND_NEXT
+            _emit(_init_json(target, "none", [], found, [], step), True, lambda _: None)
         _fail("found no odoo checkout with a working venv",
               hint="pass --root PATH where they live (repeatable), or --from odools.toml; "
                    "the commands above create what is missing")
@@ -761,9 +766,6 @@ def config_init(
     _emit(_init_json(target, action, written, found, rows, step), as_json, lambda _: (
         ui.render_checks(con, rows),
         con.print(Text(f"next: {step}", style="bold"))))
-
-
-NOTHING_WRITTEN_NEXT = "run the commands in versions.*.notes, then odoo-ci config init"
 
 
 def _init_json(target: Path, action: str, written: list[str], found, checks: list[dict], step: str) -> dict:

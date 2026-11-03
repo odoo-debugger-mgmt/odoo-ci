@@ -435,13 +435,17 @@ def next_step(checks: list[Check], repo: Path | None, cwd: Path) -> str:
         return failing.fix or f'fix "{failing.name}": {failing.detail}'
     if repo is None:
         return "check a client repo: odoo-ci doctor --repo PATH"
-    try:
-        here = gitutil.repo_root(cwd)
-    except OdooCiError:
-        here = None
-    if here is not None and here.resolve() == repo.resolve():
+    if _git_root(cwd) == _git_root(repo):
         return "odoo-ci run"
     return f"odoo-ci run --repo {shlex.quote(str(repo))}"
+
+
+def _git_root(path: Path) -> Path:
+    """The repository `path` is in (a module folder counts as its repo), else `path` itself."""
+    try:
+        return gitutil.repo_root(path.resolve()).resolve()
+    except OdooCiError:
+        return path.resolve()
 
 
 def _guarded(name: str, check, *args, **kwargs) -> list[Check]:

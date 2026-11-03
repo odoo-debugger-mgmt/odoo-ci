@@ -30,8 +30,8 @@ that come from the machine (a missing wkhtmltopdf or Chrome) appear on the base 
 are labelled `baseline`.
 
 ## First run
-Three commands, in this order (install odoo-ci first: see "Install and set up"). Each ends with a `next:` line
-that says what to do now.
+Three commands, in this order (install odoo-ci first: see "Install and set up"). `config init` and `doctor` each
+end with a `next:` line that says what to do now.
 
 1. `odoo-ci config init` finds your odoo and enterprise checkouts and their venvs (by content, under `~/odoo-dev`,
    `~/odoo`, `~/Dev`, `~/src`, `~/work`), writes the config with each checkout's real remote and branch, and ends

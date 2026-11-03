@@ -615,3 +615,10 @@ def test_doctor_with_no_config_points_to_config_init(tmp_path):
     [check] = doctor.run_checks(tmp_path / "missing.toml", None)
     assert check.detail.startswith("no config at ") and "odoo-ci config init" in check.fix
     assert doctor.next_step([check], None, tmp_path).startswith("create it with `odoo-ci config init`")
+
+
+def test_next_step_for_repo_dot_from_a_module_folder_is_plain_run(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path / "psae-acme", {"psae_x/__manifest__.py": manifest()})
+    monkeypatch.chdir(repo / "psae_x")
+    assert doctor.next_step([], Path("."), repo / "psae_x") == "odoo-ci run"
+    assert doctor.next_step([], repo / "psae_x", repo / "psae_x") == "odoo-ci run"

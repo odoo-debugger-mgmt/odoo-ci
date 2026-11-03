@@ -123,3 +123,10 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 - The venv command omits runbot's test packages (websocket-client, phonenumbers, pdfminer.six).
 - The "next: ... --repo <a client repo>" placeholder is not pasteable (spec text): since part E, `config init` inside a client repo says `next: odoo-ci doctor`; elsewhere the placeholder stays.
 - An "also found" odoo checkout whose folder names another version gets no note.
+
+## First run (2026-11-03 review)
+- Doctor's next line repeats a check's fix verbatim: the `base branch` and `submodules` fixes (`git -C <root> fetch
+  origin`, `… submodule update --init`) do not `shlex.quote` the repo path, so for a path with a space the next line
+  does not paste (predates part E; same item as "Missing dependencies (2026-10-29 review)").
+- `doctor --repo X` on a repo with no installable module at its root (a WARN) still ends with `next: odoo-ci run
+  --repo X`, a run that tests nothing: that WARN could block the run line.

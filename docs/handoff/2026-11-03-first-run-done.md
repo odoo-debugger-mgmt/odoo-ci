@@ -7,7 +7,7 @@ Previous: `2026-11-03-config-discovery-done.md` (part B), `2026-11-02-doctor-che
 ## State
 - Branch `first-run` (from `main` at `cedb7b6`) holds part E. **It is not merged into `main`, and nothing is
   pushed** (`main` is 42 commits ahead of `origin`). Push and merge only when the user asks.
-- Tests on the branch: 864 passed, 35 skipped (unit + PostgreSQL; `main` had 856). Real Odoo was not run: no run
+- Tests on the branch: 867 passed, 35 skipped (unit + PostgreSQL; `main` had 856). Real Odoo was not run: no run
   code changed.
 - Parts A–E of the setup flow are all built; A–D are on `main`.
 
@@ -32,7 +32,7 @@ Previous: `2026-11-03-config-discovery-done.md` (part B), `2026-11-02-doctor-che
 `ODOOCI_CONFIG=~/Dev/.other/odoo-ci-smoke/config-discovery.toml … doctor` (the scratch config part B wrote):
 2.2 s, exit 1, "11 problems to fix, 9 warnings". The ten remote lines fail (the sandbox blocks github.com:22) and
 `data` fails (the sandbox cannot write `~/.local/share/odoo-ci`). The last line is the first FAIL's fix:
-`next: run git -C /home/odoo/odoo-dev/odoo-16.0 ls-remote --heads origin 16.0 in this shell to see why`.
+``next: run `git -C /home/odoo/odoo-dev/odoo-16.0 ls-remote --heads origin 16.0` in this shell to see why``.
 
 ## Open for the user
 - **Manual checks outside the sandbox** (parts C, B, E; none confirmed done):
@@ -40,7 +40,8 @@ Previous: `2026-11-03-config-discovery-done.md` (part B), `2026-11-02-doctor-che
   2. `ODOOCI_CONFIG=/tmp/odoo-ci-try.toml odoo-ci config init`: your layout found, real remotes in `branch`,
      remote checks OK (the B handoff has the details).
   3. `cd ~/Dev/custom/psae-aimshee && odoo-ci doctor`: every remote line OK; the last line is `next: odoo-ci run`
-     once nothing fails (or the fix of the first FAIL).
+     once nothing fails (or the fix of the first FAIL). From elsewhere, `odoo-ci doctor --repo ~/Dev/custom/psae-aimshee`
+     ends with `next: odoo-ci run --repo /home/odoo/Dev/custom/psae-aimshee` once green.
   4. The C checks: `env -u SSH_AUTH_SOCK odoo-ci doctor` (ssh remotes FAIL with "this shell has no SSH agent"),
      and a daemon started without the agent gets doctor's WARN.
 - Merge `first-run`, and push `main` when you want it on origin.
@@ -49,6 +50,10 @@ Previous: `2026-11-03-config-discovery-done.md` (part B), `2026-11-02-doctor-che
 - No client repo checked → `check a client repo: odoo-ci doctor --repo PATH` rather than `odoo-ci run`.
 - Warnings count as green for the next line.
 - Only `config init` and `doctor` got a next line (the two setup commands the spec names).
+- Final review (one fresh reviewer): fixed `config init --json` with nothing found (its `next` now says where to
+  look), the run line from a module subfolder (`doctor --repo .` there now says `odoo-ci run`), the guide's
+  "each command ends with next:" claim, and this handoff's facts. Deferred: see `docs/backlog.md` "First run
+  (2026-11-03 review)".
 
 ## Next
 The setup flow is done. The other pending items, by value, are in `2026-10-29-setup-flow-next.md` "Other pending
