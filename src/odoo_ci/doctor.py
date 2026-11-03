@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import gitutil
+from . import discovery, gitutil
 from .client import DaemonClient
 from .config import Config, PostgresConfig, SourceRepo, VersionConfig, _toml_str, load_config
 from .errors import GitError, GitTimeout, OdooCiError
@@ -80,10 +80,7 @@ DESIGN_THEMES = ("psxrunbot does not mount design-themes: a module depending on 
 
 def enterprise_path(vc: VersionConfig) -> Path:
     """Where to clone enterprise: next to the odoo checkout, `odoo` in its name replaced by `enterprise`."""
-    odoo = vc.sources["odoo"].path
-    if "odoo" in odoo.name:
-        return odoo.with_name(odoo.name.replace("odoo", "enterprise", 1))
-    return odoo.parent / f"enterprise-{vc.version}"
+    return discovery.sibling_path(vc.sources["odoo"].path, "enterprise", vc.version)
 
 
 def check_version(vc: VersionConfig) -> list[Check]:
