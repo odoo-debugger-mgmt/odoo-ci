@@ -37,7 +37,7 @@ checkout and one venv per Odoo version, Chrome or Chromium for tours.
 uv tool install --managed-python --python 3.12 /path/to/odoo-ci
 odoo-ci config init     # finds your odoo and enterprise checkouts, writes the config, runs doctor's checks
 odoo-ci doctor          # checks everything; each problem comes with the command that fixes it
-odoo-ci sources fetch   # fetches the tracked branch (origin/<version>) of odoo, enterprise, design-themes
+odoo-ci sources fetch   # fetches the tracked branch (`<remote>/<version>`, as config init writes it) of odoo, enterprise, design-themes
                         # runs in the daemon: one line per repo as it ends, exit 1 if any failed;
                         # --no-wait starts it and returns (odoo-ci sources status follows it)
 ```

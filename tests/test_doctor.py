@@ -271,7 +271,7 @@ def test_a_config_without_versions_points_to_the_folder_detection(tmp_path):
     path = tmp_path / "c.toml"
     path.write_text("[general]\n")
     check, _ = doctor.check_config(path)
-    assert "--root" in check.fix
+    assert "--root" in check.fix and "by content" in check.fix and "venv-<v>" not in check.fix
 
 
 def test_version_check_compares_the_branchs_requirements(tmp_path):

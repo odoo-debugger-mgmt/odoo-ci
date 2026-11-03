@@ -49,8 +49,8 @@ def check_config(path: Path) -> tuple[Check, Config | None]:
     versions = ", ".join(sorted(cfg.versions)) or "none"
     if not cfg.versions:
         return Check("config", WARN, f"{path} (versions: {versions})",
-                     'add a [versions."18.0"] section, or let `odoo-ci config init --root PATH` find '
-                     'your odoo-<v>/venv-<v> folders'), cfg
+                     'add a [versions."18.0"] section, or run `odoo-ci config init`: it finds the checkouts by '
+                     'content, whatever the folders are called (`--root PATH` to look elsewhere)'), cfg
     return Check("config", OK, f"{path} (versions: {versions})"), cfg
 
 
