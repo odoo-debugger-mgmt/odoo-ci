@@ -5,6 +5,7 @@ import json
 import re
 import sys
 import time
+import tomllib
 import webbrowser
 from collections.abc import Callable
 from dataclasses import asdict
@@ -15,6 +16,7 @@ import typer
 from rich.text import Text
 
 from . import config as config_mod
+from . import discovery
 from . import layout
 from .client import DaemonClient, WaitTimeout
 from .config import load_config
@@ -685,41 +687,32 @@ def config_exclusions(
 
 @config_app.command("init", epilog=_examples("config init"))
 def config_init(
-    from_: Optional[Path] = typer.Option(None, "--from", help="odools.toml to import version profiles "
-                                                              "from (default: ~/Dev/odools.toml when it exists)."),
-    root: Optional[list[Path]] = typer.Option(None, "--root", help="Where to look for odoo-<v>, "
-                                              "enterprise-<v>, design-themes-<v>, venv-<v> (repeatable; "
-                                              "default: ~/odoo-dev, ~/Dev, ~/src)."),
+    from_: Optional[Path] = typer.Option(None, "--from", help="odools.toml whose version profiles are the "
+                                                              "checkouts to use, instead of looking for them."),
+    root: Optional[list[Path]] = typer.Option(None, "--root", help="Where to look for Odoo checkouts "
+                                              "(repeatable; default: ~/odoo-dev, ~/odoo, ~/Dev, ~/src, ~/work). "
+                                              "It finds odoo, enterprise and design-themes by their content, "
+                                              "whatever the folders are called."),
     force: bool = typer.Option(False, "--force", help="Rewrite the config instead of adding the versions "
                                                       "it lacks."),
 ):
-    """Write the odoo-ci config from your odools.toml, or from the Odoo folders it finds."""
+    """Write the odoo-ci config from the Odoo checkouts and venvs it finds."""
     target = config_mod.CONFIG_PATH
     con = _console()
     odools = (from_ or ODOOLS).expanduser()
     if from_ is not None and not odools.exists():
-        _fail(f"{odools} not found", hint="pass the right --from PATH, or omit --from to detect your folders")
-    versions: dict = {}
-    if from_ is not None or (not root and odools.exists()):
-        versions = config_mod.odools_versions(odools)
-        origin = f"the version profiles of {odools}"
-        if not versions and from_ is None:
-            con.print(Text.assemble((ui.WARN, "yellow"), f" {odools} has no Odoo version profile (named like "
-                                                         "18.0): looking for the Odoo folders instead"))
-    if not versions and from_ is None:
-        found = layout.detect(root or layout.DEFAULT_ROOTS)
-        for version, entry in found.items():
-            names = ", ".join(entry["sources"])
-            if entry["venv"]:
-                con.print(Text.assemble((ui.OK, "green"), f" {version}  {names}, venv"))
-            else:
-                con.print(Text.assemble((ui.WARN, "yellow"), f" {version}  {names} found, but no "
-                                                             f"venv-{version}: skipped"))
-        versions = {version: entry for version, entry in found.items() if entry["venv"]}
-        origin = "the Odoo folders it found"
-        if not versions:
-            _fail("found no odoo-<version> checkout with a venv-<version> next to it",
-                  hint="pass --root PATH where they live (repeatable), or --from odools.toml")
+        _fail(f"{odools} not found", hint="pass the right --from PATH, or omit --from to look for your folders")
+    try:
+        found = discovery.discover(root or layout.DEFAULT_ROOTS, odools, from_odools=from_ is not None)
+    except (OSError, tomllib.TOMLDecodeError, KeyError) as e:
+        _fail(f"cannot read {odools}: {e}", hint="fix the file, or omit --from to look for your folders")
+    ui.render_discovery(con, found)
+    versions = {v: plan.config_entry() for v, plan in found.versions.items() if plan.written}
+    origin = f"the version profiles of {odools}" if from_ is not None else "the Odoo checkouts it found"
+    if not versions:
+        _fail("found no odoo checkout with a working venv",
+              hint="pass --root PATH where they live (repeatable), or --from odools.toml; "
+                   "the commands above create what is missing")
     if target.exists() and not force:
         try:
             added = config_mod.append_versions(target, versions)

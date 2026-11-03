@@ -6,12 +6,13 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from odoo_ci import cli
+from odoo_ci import cli, ui
 from odoo_ci import config as config_mod
 from odoo_ci.client import DaemonError, WaitTimeout
 from odoo_ci.follow import Detached
 from odoo_ci.doctor import Check
-from tests.helpers import make_repo
+from tests.helpers import git, make_repo
+from tests.test_discovery import enterprise_repo, fake_python, odoo_repo, themes_repo
 
 runner = CliRunner()
 
@@ -144,57 +145,123 @@ def test_daemon_errors_are_reported_cleanly(fake):
     assert result.exit_code == 2 and "odoo-ci: Odoo 15.0 is not configured" in result.output
 
 
-ODOOLS_18 = ('[[config]]\nname = "18.0"\nodoo_path = "/o"\naddons_paths = []\n'
-             'python_path = "/v/bin/python"\n')
+def layout_home(tmp_path, version="18.0", venv=True, enterprise=True, themes=True):
+    """~/odoo/<v>/{odoo,enterprise,design-themes,venv}; odoo has a fork as origin and the official `odoo`."""
+    root = tmp_path / "home" / "odoo"
+    base = root / version
+    odoo = odoo_repo(base / "odoo", version, remote="git@github.com:fork/odoo.git")
+    git(odoo, "remote", "add", "odoo", "https://github.com/odoo/odoo.git")
+    git(odoo, "update-ref", f"refs/remotes/odoo/{version}", "HEAD")
+    if enterprise:
+        enterprise_repo(base / "enterprise", version)
+    if themes:
+        themes_repo(base / "design-themes", version)
+    if venv:
+        fake_python(base / "venv")
+    return root
 
 
-def test_config_init_imports_odools_once_then_only_adds(monkeypatch, tmp_path):
-    target = tmp_path / "cfg" / "config.toml"
-    monkeypatch.setattr(config_mod, "CONFIG_PATH", target)
+def odools_for(tmp_path, root, version="18.0"):
     odools = tmp_path / "odools.toml"
-    odools.write_text(ODOOLS_18)
+    odools.write_text(f'[[config]]\nname = "{version}"\nodoo_path = "{root / version / "odoo"}"\n'
+                      f'addons_paths = ["{root / version / "enterprise"}"]\n'
+                      f'python_path = "{root / version / "venv" / "bin" / "python"}"\n')
+    return odools
 
-    first = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
+
+@pytest.fixture
+def target(monkeypatch, tmp_path):
+    path = tmp_path / "cfg" / "config.toml"
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", path)
+    monkeypatch.setattr(cli, "ODOOLS", tmp_path / "no-odools.toml")
+    return path
+
+
+def test_config_init_finds_the_odoo_layout_and_writes_the_real_remote(target, tmp_path):
+    root = layout_home(tmp_path)
+    result = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    assert result.exit_code == 0, result.output
+    cfg = config_mod.load_config(target)
+    assert cfg.versions["18.0"].sources["odoo"].branch == "odoo/18.0"
+    assert cfg.versions["18.0"].sources["enterprise"].branch == "origin/18.0"
+    assert set(cfg.versions["18.0"].sources) == {"odoo", "enterprise"}
+    assert cfg.versions["18.0"].venv == root / "18.0" / "venv"
+    assert f"{ui.OK} 18.0  odoo {root / '18.0' / 'odoo'} (odoo/18.0)" in result.output
+    assert "design-themes 18.0 found at" in result.output and "not added" in result.output
+    assert "next: odoo-ci doctor" in result.output
+
+
+def test_config_init_without_a_venv_writes_nothing_for_it_and_prints_the_commands(target, tmp_path):
+    root = layout_home(tmp_path, venv=False)
+    result = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    assert result.exit_code == 2 and not target.exists()
+    assert "uv venv --python 3.12" in result.output
+    assert "found no odoo checkout with a working venv" in result.output and "--root" in result.output
+
+
+def test_config_init_appends_only_new_versions(target, tmp_path):
+    root = layout_home(tmp_path)
+    first = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
     assert first.exit_code == 0, first.output
-    assert '[versions."18.0"]' in target.read_text() and "next: odoo-ci doctor" in first.output
     written = target.read_text()
-
-    second = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
-    assert second.exit_code == 0 and "already has every version found" in second.output
+    again = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    assert again.exit_code == 0 and "already has every version found" in again.output
     assert target.read_text() == written
 
-    forced = runner.invoke(cli.app, ["config", "init", "--from", str(odools), "--force"])
+    odoo17 = odoo_repo(root / "17.0" / "odoo", "17.0")
+    enterprise_repo(root / "17.0" / "enterprise", "17.0")
+    fake_python(root / "17.0" / "venv")
+    more = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    assert f"{target}: added 17.0" in more.output, more.output
+    assert target.read_text().startswith(written)
+    assert set(config_mod.load_config(target).versions) == {"17.0", "18.0"}
+    assert config_mod.load_config(target).versions["17.0"].sources["odoo"].path == odoo17
+
+    forced = runner.invoke(cli.app, ["config", "init", "--root", str(root), "--force"])
     assert forced.exit_code == 0 and "wrote" in forced.output
+
+
+def test_config_init_from_odools_uses_its_profiles(target, tmp_path):
+    root = layout_home(tmp_path)
+    odools = odools_for(tmp_path, root)
+    result = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
+    assert result.exit_code == 0, result.output
+    assert '[versions."18.0"]' in target.read_text() and "next: odoo-ci doctor" in result.output
+    assert config_mod.load_config(target).versions["18.0"].venv == root / "18.0" / "venv"
 
     missing = runner.invoke(cli.app, ["config", "init", "--from", str(tmp_path / "nope.toml")])
     assert missing.exit_code == 2 and "not found" in missing.output
 
 
-def test_config_init_detects_the_folders_without_odools(monkeypatch, tmp_path):
-    target = tmp_path / "cfg" / "config.toml"
-    monkeypatch.setattr(config_mod, "CONFIG_PATH", target)
-    monkeypatch.setattr(cli, "ODOOLS", tmp_path / "no-odools.toml")
-    root = tmp_path / "odoo-dev"
-    for name in ("odoo-18.0", "enterprise-18.0", "odoo-17.0"):
-        (root / name / ".git").mkdir(parents=True)
+@pytest.mark.parametrize("content", ["[[config\n", None])
+def test_config_init_from_an_unreadable_or_malformed_odools_fails_cleanly(target, tmp_path, content):
+    odools = tmp_path / "odools.toml"
+    if content is None:
+        odools.mkdir()  # reading a directory raises OSError
+    else:
+        odools.write_text(content)
+    result = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
+    assert result.exit_code == 2 and "odoo-ci:" in result.output and "--from" in result.output
+    assert "Traceback" not in result.output and not target.exists()
 
-    def venv(version):
-        (root / f"venv-{version}" / "bin").mkdir(parents=True)
-        (root / f"venv-{version}" / "bin" / "python").write_text("")
 
-    venv("18.0")
+def test_config_init_over_a_broken_config_says_how_to_recover(target, tmp_path):
+    target.parent.mkdir()
+    target.write_text("[general\n")
+    root = layout_home(tmp_path)
     result = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    assert result.exit_code == 2 and "--force" in result.output and "Traceback" not in result.output
+
+
+def test_config_init_walks_the_folders_when_odools_has_no_version_profile(target, tmp_path, monkeypatch):
+    root = layout_home(tmp_path)
+    odools = tmp_path / "odools.toml"
+    odools.write_text('[[config]]\nname = "main"\nodoo_path = "/o"\npython_path = "/v/bin/python"\n')
+    monkeypatch.setattr(cli, "ODOOLS", odools)
+    monkeypatch.setattr(cli.layout, "DEFAULT_ROOTS", (root,))
+    result = runner.invoke(cli.app, ["config", "init"])
     assert result.exit_code == 0, result.output
-    assert "no venv-17.0: skipped" in result.output
     assert set(config_mod.load_config(target).versions) == {"18.0"}
-
-    venv("17.0")
-    again = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
-    assert f"{target}: added 17.0" in again.output
-    assert set(config_mod.load_config(target).versions) == {"17.0", "18.0"}
-
-    empty = runner.invoke(cli.app, ["config", "init", "--root", str(tmp_path / "empty")])
-    assert empty.exit_code == 2 and "--root" in empty.output
 
 
 SELECTION = {"specs": ["/psae_a", "/sale:TestSale"],
@@ -463,34 +530,6 @@ def test_doctor_in_a_git_repo_that_is_not_a_client_repo_passes(monkeypatch, tmp_
     assert runner.invoke(cli.app, ["doctor"]).exit_code == 0 and seen == [{"explicit": False}]
     runner.invoke(cli.app, ["doctor", "--repo", str(tmp_path)])
     assert seen[-1] == {"explicit": True}
-
-
-def test_config_init_over_a_broken_config_says_how_to_recover(monkeypatch, tmp_path):
-    target = tmp_path / "cfg" / "config.toml"
-    target.parent.mkdir()
-    target.write_text("[general\n")
-    monkeypatch.setattr(config_mod, "CONFIG_PATH", target)
-    odools = tmp_path / "odools.toml"
-    odools.write_text(ODOOLS_18)
-    result = runner.invoke(cli.app, ["config", "init", "--from", str(odools)])
-    assert result.exit_code == 2 and "--force" in result.output and "Traceback" not in result.output
-
-
-def test_config_init_falls_back_to_the_folders_when_odools_has_no_version_profile(monkeypatch, tmp_path):
-    target = tmp_path / "cfg" / "config.toml"
-    monkeypatch.setattr(config_mod, "CONFIG_PATH", target)
-    odools = tmp_path / "odools.toml"
-    odools.write_text('[[config]]\nname = "main"\nodoo_path = "/o"\npython_path = "/v/bin/python"\n')
-    monkeypatch.setattr(cli, "ODOOLS", odools)
-    root = tmp_path / "odoo-dev"
-    (root / "odoo-18.0" / ".git").mkdir(parents=True)
-    (root / "venv-18.0" / "bin").mkdir(parents=True)
-    (root / "venv-18.0" / "bin" / "python").write_text("")
-    monkeypatch.setattr(cli.layout, "DEFAULT_ROOTS", (root,))
-    result = runner.invoke(cli.app, ["config", "init"])
-    assert result.exit_code == 0, result.output
-    assert "no Odoo version profile" in result.output
-    assert set(config_mod.load_config(target).versions) == {"18.0"}
 
 
 def test_status_lists_the_new_warnings_runbot_would_turn_yellow_on(fake):

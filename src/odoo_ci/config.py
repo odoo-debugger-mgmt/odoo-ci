@@ -286,20 +286,15 @@ def versions_text(versions: dict[str, dict]) -> str:
     lines: list[str] = []
     for version, entry in versions.items():
         lines += [f'[versions."{version}"]', f"venv = {_toml_str(entry['venv'])}", ""]
-        for key, path in entry["sources"].items():
-            lines += [f'[versions."{version}".sources.{key}]', f"path = {_toml_str(path)}",
-                      f'branch = "origin/{version}"', ""]
+        for key, source in entry["sources"].items():
+            lines += [f'[versions."{version}".sources.{key}]', f"path = {_toml_str(source['path'])}",
+                      f"branch = {_toml_str(source['branch'])}", ""]
     return "\n".join(lines)
 
 
 def config_text(versions: dict[str, dict], origin: str) -> str:
     header = [f"# Written by `odoo-ci config init` from {origin}. Edit freely.", *CONFIG_HEADER]
     return "\n".join(header) + "\n" + versions_text(versions)
-
-
-def config_from_odools(odools_path: Path) -> str:
-    """Build config.toml text from the version profiles in an odools.toml."""
-    return config_text(odools_versions(odools_path), f"the version profiles of {odools_path}")
 
 
 def append_versions(path: Path, versions: dict[str, dict]) -> list[str]:

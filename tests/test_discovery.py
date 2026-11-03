@@ -294,3 +294,14 @@ def test_fetch_and_remote_add_commands_quote_a_path_with_a_space(tmp_path):
     assert shlex.split(fetch.split("`")[1]) == ["git", "-C", str(odoo), "fetch", "origin", "18.0"]
     add = next(t for t in texts if "has no remote" in t)
     assert shlex.split(add.split("`")[1])[:4] == ["git", "-C", str(ent), "remote"]
+
+
+def test_one_venv_picked_for_two_versions_is_noted_on_both(tmp_path):
+    root = tmp_path / "w"
+    for v in ("17.0", "18.0"):
+        odoo_repo(root / f"odoo-{v}", v)
+        enterprise_repo(root / f"enterprise-{v}", v)
+    venv = fake_python(root / "venv")
+    found = discovery.discover([root]).versions
+    note = (f"venv {venv} is picked for 17.0, 18.0: give each version its own venv", True)
+    assert note in found["17.0"].notes and note in found["18.0"].notes

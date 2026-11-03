@@ -1,5 +1,5 @@
 """Find Odoo checkouts by their content under a few roots (`find_checkouts`), whatever the folder
-names, and venvs laid out as <root>/venv-<v> (`detect`): what `odoo-ci config init` proposes."""
+names: what `odoo-ci config init` proposes."""
 from __future__ import annotations
 
 import os
@@ -11,7 +11,6 @@ from pathlib import Path
 from . import gitutil
 from .config import SUPPORTED_VERSION
 
-VERSIONS = ("16.0", "17.0", "18.0", "19.0")
 DEFAULT_ROOTS = (Path("~/odoo-dev"), Path("~/odoo"), Path("~/Dev"), Path("~/src"), Path("~/work"))
 WALK_DEPTH = 3
 KINDS = ("odoo", "enterprise", "design-themes")
@@ -21,28 +20,6 @@ PRUNED_NAMES = ("node_modules", "__pycache__")
 PATH_VERSION = re.compile(r"(?<![\d.])((?:1[6-9]|[2-9]\d)(?:\.0)?|1[0-5]\.0)(?![\d.])")
 BRANCH_VERSION = re.compile(r"^([1-9]\d)\.0($|[-_./])")
 VERSION_INFO = re.compile(r"""^version_info\s*=\s*\(\s*['"]?([\w~]+)['"]?\s*,\s*(\d+)""", re.M)
-SOURCE_DIRS = {"odoo": "odoo-{v}", "enterprise": "enterprise-{v}", "design-themes": "design-themes-{v}"}
-
-
-def detect(roots: Iterable[Path]) -> dict[str, dict]:
-    """{version: {"venv": Path | None, "sources": {name: Path}}} for every version whose odoo
-    checkout is found; for each folder, the first root that has it wins."""
-    roots = [Path(root).expanduser() for root in roots]
-    found: dict[str, dict] = {}
-    for version in VERSIONS:
-        sources: dict[str, Path] = {}
-        venv: Path | None = None
-        for root in roots:
-            for key, pattern in SOURCE_DIRS.items():
-                path = root / pattern.format(v=version)
-                if key not in sources and (path / ".git").exists():
-                    sources[key] = path
-            candidate = root / f"venv-{version}"
-            if venv is None and (candidate / "bin" / "python").exists():
-                venv = candidate
-        if "odoo" in sources:
-            found[version] = {"venv": venv, "sources": sources}
-    return found
 
 
 @dataclass(frozen=True)

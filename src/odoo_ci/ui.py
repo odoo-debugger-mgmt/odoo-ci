@@ -766,3 +766,28 @@ def render_checks(con: Console, checks: list[dict]) -> None:
         con.print(Text(f"{plural(failing, 'problem')} to fix, {plural(warnings, 'warning')}", style="bold"))
     else:
         con.print(Text(f"{OK} all good", style="green"))
+
+
+def _home(path) -> str:
+    """A path with the home folder shown as ~."""
+    text = str(path)
+    home = os.path.expanduser("~")
+    if home not in ("", "/") and (text == home or text.startswith(home + os.sep)):
+        return "~" + text[len(home):]
+    return text
+
+
+def render_discovery(con: Console, discovery) -> None:
+    """What `config init` found per version (green when it will be written), its notes, the skipped checkouts."""
+    for plan in discovery.versions.values():
+        parts = [f"{kind} {_home(choice.source.path)} ({choice.source.branch})"
+                 for kind, choice in (("odoo", plan.odoo), ("enterprise", plan.enterprise)) if choice is not None]
+        if plan.venv is not None:
+            parts.append(f"venv {_home(plan.venv)}")
+        mark, style = (OK, "green") if plan.written else (WARN, "yellow")
+        con.print(Text.assemble((mark, style), f" {plan.version}  ", " · ".join(parts)))
+        for text, yellow in plan.notes:
+            con.print(Text(f"    {text}", style="yellow" if yellow else ""))
+    for s in discovery.skipped:
+        con.print(Text(f"{WARN} {s.kind} at {_home(s.path)}: {s.reason}: skipped",
+                       style="dim" if s.unsupported else "yellow"))

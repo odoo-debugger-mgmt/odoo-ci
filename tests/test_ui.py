@@ -2,7 +2,10 @@ import io
 
 import pytest
 
-from odoo_ci import ui
+from pathlib import Path
+
+from odoo_ci import discovery, ui
+from odoo_ci.layout import Checkout, Skipped
 
 NOW = 1_790_000_400.0
 
@@ -728,3 +731,31 @@ def test_fetch_source_and_summary_lines():
     job = {"state": "interrupted", "sources": {"a": ok}}
     assert "the fetch was interrupted (the daemon restarted): odoo-ci sources fetch" in squash(
         render(ui.render_fetch_summary, job))[-1]
+
+
+def plan_for(version="18.0", venv=Path("/home/x/venv"), notes=(), enterprise=True):
+    def choice(kind, path, remote):
+        return discovery.Choice(discovery.Source(Checkout(kind, version, Path(path), Path("/home/x"), 0),
+                                                 remote, True, True), (), False)
+
+    return discovery.VersionPlan(version, choice("odoo", "/home/x/odoo", "odoo"),
+                                 choice("enterprise", "/home/x/enterprise", "origin") if enterprise else None,
+                                 None, venv, list(notes))
+
+
+def test_render_discovery_shows_each_pick_and_its_notes(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/x")
+    plans = {"18.0": plan_for(notes=[("several odoo 18.0 checkouts, using /a", True), ("also found: /b", False)]),
+             "17.0": plan_for("17.0", venv=None, enterprise=False, notes=[("no venv for 17.0: run it", True)])}
+    skipped = [Skipped("enterprise", Path("/home/x/e"), "version unknown"),
+               Skipped("odoo", Path("/home/x/o15"), "Odoo 15.0 is not supported", unsupported=True)]
+    out = render(ui.render_discovery, discovery.Discovery(plans, skipped))
+    assert out.splitlines() == [
+        "✓ 18.0  odoo ~/odoo (odoo/18.0) · enterprise ~/enterprise (origin/18.0) · venv ~/venv",
+        "    several odoo 18.0 checkouts, using /a",
+        "    also found: /b",
+        "! 17.0  odoo ~/odoo (odoo/17.0)",
+        "    no venv for 17.0: run it",
+        "! enterprise at ~/e: version unknown: skipped",
+        "! odoo at ~/o15: Odoo 15.0 is not supported: skipped",
+    ]

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from odoo_ci.config import DEFAULT_EXCLUDE_TESTS, append_versions, config_from_odools, config_text, load_config
+from odoo_ci.config import DEFAULT_EXCLUDE_TESTS, append_versions, config_text, load_config, odools_versions
 from odoo_ci.errors import ConfigError
 
 ODOOLS = """
@@ -28,23 +28,18 @@ python_path = "/venvs/venv-18.0/bin/python"
 MINIMAL = '[versions."17.0"]\nvenv = "/v"\n[versions."17.0".sources.odoo]\npath = "/o"\n'
 
 
-def test_config_from_odools_keeps_supported_version_profiles_only(tmp_path):
+def test_odools_versions_keeps_supported_version_profiles_only(tmp_path):
     odools = tmp_path / "odools.toml"
     odools.write_text(ODOOLS)
-    cfg_path = tmp_path / "config.toml"
-    cfg_path.write_text(config_from_odools(odools))
+    found = odools_versions(odools)
+    assert list(found) == ["18.0"]
+    assert found["18.0"]["venv"] == Path("/venvs/venv-18.0")
+    assert found["18.0"]["sources"] == {"odoo": Path("/src/odoo-18.0"), "enterprise": Path("/src/enterprise-18.0"),
+                                        "design-themes": Path("/src/design-themes-18.0")}
 
-    cfg = load_config(cfg_path)
 
-    assert list(cfg.versions) == ["18.0"]
-    v18 = cfg.versions["18.0"]
-    assert v18.venv == Path("/venvs/venv-18.0")
-    assert v18.python == Path("/venvs/venv-18.0/bin/python")
-    assert {n: (s.path, s.branch) for n, s in v18.sources.items()} == {
-        "odoo": (Path("/src/odoo-18.0"), "origin/18.0"),
-        "enterprise": (Path("/src/enterprise-18.0"), "origin/18.0"),
-        "design-themes": (Path("/src/design-themes-18.0"), "origin/18.0"),
-    }
+def entry(venv, **sources):
+    return {"venv": Path(venv), "sources": {k: {"path": Path(p), "branch": b} for k, (p, b) in sources.items()}}
 
 
 def test_load_config_defaults(tmp_path):
@@ -129,17 +124,18 @@ def test_background_baselines_default_on_and_can_be_turned_off(tmp_path):
 
 
 def test_versions_render_to_a_loadable_config_and_append_only_adds(tmp_path):
-    v18 = {"18.0": {"venv": tmp_path / "venv-18.0", "sources": {"odoo": tmp_path / "odoo-18.0"}}}
+    v18 = {"18.0": entry(tmp_path / "venv-18.0", odoo=(tmp_path / "odoo-18.0", "odoo/18.0"))}
     path = tmp_path / "config.toml"
     path.write_text(config_text(v18, "the test"))
     assert set(load_config(path).versions) == {"18.0"}
     before = path.read_text()
-    v17 = {"17.0": {"venv": tmp_path / "v17", "sources": {"odoo": tmp_path / "o17",
-                                                         "design-themes": tmp_path / "t17"}}}
+    v17 = {"17.0": entry(tmp_path / "v17", odoo=(tmp_path / "o17", "upstream/17.0"),
+                         enterprise=(tmp_path / "t17", "origin/17.0"))}
     assert append_versions(path, {**v18, **v17}) == ["17.0"]
     assert path.read_text().startswith(before)
     cfg = load_config(path)
-    assert set(cfg.versions) == {"17.0", "18.0"} and "design-themes" in cfg.versions["17.0"].sources
+    assert set(cfg.versions) == {"17.0", "18.0"} and cfg.versions["17.0"].sources["odoo"].branch == "upstream/17.0"
+    assert cfg.versions["18.0"].sources["odoo"].branch == "odoo/18.0"
     assert append_versions(path, v18) == []
 
 
@@ -158,7 +154,7 @@ def test_a_wrongly_shaped_config_is_a_config_error_with_a_hint(tmp_path, text):
 
 
 def test_paths_with_quotes_and_backslashes_round_trip(tmp_path):
-    odd = {"18.0": {"venv": Path('/home/x/venv "q"'), "sources": {"odoo": Path("/home/x\\odoo")}}}
+    odd = {"18.0": entry('/home/x/venv "q"', odoo=("/home/x\\odoo", "origin/18.0"))}
     path = tmp_path / "config.toml"
     path.write_text(config_text(odd, "the test"))
     cfg = load_config(path)
@@ -167,7 +163,7 @@ def test_paths_with_quotes_and_backslashes_round_trip(tmp_path):
 
 
 def test_append_never_breaks_an_existing_config(tmp_path):
-    v17 = {"17.0": {"venv": tmp_path / "v17", "sources": {"odoo": tmp_path / "o17"}}}
+    v17 = {"17.0": entry(tmp_path / "v17", odoo=(tmp_path / "o17", "origin/17.0"))}
     broken = tmp_path / "broken.toml"
     broken.write_text("[general\n")
     with pytest.raises(ConfigError) as caught:

@@ -238,4 +238,13 @@ def discover(roots: Sequence[Path], odools: Path | None = None, from_odools: boo
         grouped.setdefault(c.version, {}).setdefault(c.kind, []).append(source_for(c))
     versions = {v: _plan(v, {k: choose(ss) for k, ss in kinds.items()}, roots, venvs.get(v))
                 for v, kinds in sorted(grouped.items())}
+    by_venv: dict[Path, list[str]] = {}
+    for v, plan in versions.items():
+        if plan.venv is not None:
+            by_venv.setdefault(plan.venv, []).append(v)
+    for venv, shared in by_venv.items():
+        if len(shared) > 1:
+            for v in shared:
+                versions[v].notes.append((f"venv {venv} is picked for {', '.join(shared)}: "
+                                          "give each version its own venv", True))
     return Discovery(versions, skipped)
