@@ -265,13 +265,14 @@ Added in 2026-11. Prints only this JSON; the human output is not shown.
 ```
 
 `action`: `wrote` (new config or `--force`) | `added` (appended at least one version) | `unchanged` (the config
-already had every version found). `written` lists the versions this run added or wrote. Per version, `written`
+already had every version found) | `none` (nothing could be written: `written` and `checks` are empty, the notes say
+what to create, and the exit code is 2). `written` lists the versions this run added or wrote. Per version, `written`
 is true when it is in that list; `venv` is null when none was found (such a version is not written); `sources`
 has `odoo` and, when found, `enterprise`; `design_themes` is only reported, never written; `notes` are the lines
 printed under the version, `warn` true for the yellow ones. `skipped` lists checkouts it did not use
 (`unsupported` is true for 15.0 and saas). `checks` have doctor's shape, for the config and every version found
 that is in the config afterwards; a failing check does not change the exit code. Exit code 2, with nothing
-written, when no version has an odoo checkout and a working venv, and when `--from` and `--root` are both given.
+written (the JSON is still printed, with `action` `none`), when no version has an odoo checkout and a working venv, and when `--from` and `--root` are both given.
 
 ## Pre-push hook (`odoo-ci hook run --json`)
 

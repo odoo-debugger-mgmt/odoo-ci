@@ -234,7 +234,7 @@ def discover(roots: Sequence[Path], odools: Path | None = None, from_odools: boo
         if odools is not None and odools.is_file():
             try:
                 venvs = {v: e["venv"] for v, e in odools_versions(odools).items()}
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 venvs = {}
     grouped: dict[str, dict[str, list[Source]]] = {}
     for c in checkouts:

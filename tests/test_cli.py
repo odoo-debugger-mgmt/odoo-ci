@@ -324,6 +324,9 @@ def test_config_init_json_with_nothing_to_write_still_fails(target, tmp_path):
     root = layout_home(tmp_path, venv=False)
     result = runner.invoke(cli.app, ["config", "init", "--root", str(root), "--json"])
     assert result.exit_code == 2 and not target.exists()
+    data = json.loads(result.stdout)
+    assert data["action"] == "none" and data["written"] == [] and data["checks"] == []
+    assert any("uv venv" in n["text"] for n in data["versions"]["18.0"]["notes"])
 
 
 def test_config_init_refuses_from_and_root_together(target, tmp_path):
@@ -974,3 +977,11 @@ def test_ctrl_c_stops_waiting_not_the_fetch(fake):
     fake.wait_error = KeyboardInterrupt()
     result = runner.invoke(cli.app, ["sources", "fetch"])
     assert result.exit_code == 130 and "odoo-ci sources status" in result.stdout
+
+
+def test_config_init_does_not_blame_odools_for_other_errors(target, tmp_path, monkeypatch):
+    def boom(*a, **kw):
+        raise OSError("disk on fire")
+    monkeypatch.setattr(cli.discovery, "discover", boom)
+    result = runner.invoke(cli.app, ["config", "init", "--root", str(tmp_path)])
+    assert isinstance(result.exception, OSError) and "odools" not in result.output

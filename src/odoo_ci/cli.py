@@ -710,13 +710,17 @@ def config_init(
         _fail(f"{odools} not found", hint="pass the right --from PATH, or omit --from to look for your folders")
     try:
         found = discovery.discover(root or layout.DEFAULT_ROOTS, odools, from_odools=from_ is not None)
-    except (OSError, tomllib.TOMLDecodeError, KeyError) as e:
+    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError) as e:
+        if from_ is None:
+            raise  # only reading the --from file is blamed on odools.toml
         _fail(f"cannot read {odools}: {e}", hint="fix the file, or omit --from to look for your folders")
     if not as_json:
         ui.render_discovery(con, found)
     versions = {v: plan.config_entry() for v, plan in found.versions.items() if plan.written}
     origin = f"the version profiles of {odools}" if from_ is not None else "the Odoo checkouts it found"
     if not versions:
+        if as_json:  # the notes hold the commands; print them before failing
+            _emit(_init_json(target, "none", [], found, []), True, lambda _: None)
         _fail("found no odoo checkout with a working venv",
               hint="pass --root PATH where they live (repeatable), or --from odools.toml; "
                    "the commands above create what is missing")
