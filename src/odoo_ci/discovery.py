@@ -81,6 +81,8 @@ class Choice:
                             f"{self.source.path}; the others: {names}; edit the config to choose", True))
             else:
                 out.append((f"{self.source.kind} {self.source.version}: also found: {names} (not used)", False))
+        if self.source.checkout.note:
+            out.append((self.source.checkout.note, True))
         if not self.source.official:
             out.append((f"{self.source.kind} {self.source.version}: no official remote: check `branch`", True))
         return out

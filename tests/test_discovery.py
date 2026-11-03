@@ -331,3 +331,12 @@ def test_design_themes_only_gets_its_not_added_line(tmp_path):
     assert [t for t, _ in notes if "design-themes" in t] == [
         f"design-themes 18.0 found at {first}: not added (psxrunbot does not mount it)"]
     assert not any(y for _, y in notes)
+
+
+def test_an_odoo_folder_named_for_another_version_is_noted_on_the_release_version(tmp_path):
+    root = tmp_path / "w"
+    odoo = odoo_repo(root / "odoo-18.0", "19.0")  # release.py says 19.0
+    result = discovery.discover([root])
+    assert list(result.versions) == ["19.0"]
+    assert (f"odoo 19.0 at {odoo}: release.py says 19.0 but the folder is named 18.0", True) in \
+        result.versions["19.0"].notes

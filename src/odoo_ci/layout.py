@@ -29,6 +29,7 @@ class Checkout:
     path: Path
     root: Path
     order: int
+    note: str | None = None  # a yellow line to print when this checkout is the pick
 
 
 @dataclass(frozen=True)
@@ -137,7 +138,10 @@ def find_checkouts(roots: Iterable[Path]) -> tuple[list[Checkout], list[Skipped]
             elif not SUPPORTED_VERSION.match(version):
                 skipped.append(_unsupported(kind, path, version))
             else:
-                found.append(Checkout(kind, version, path, root, order))
+                named = path_version(path, root)
+                note = (f"odoo {version} at {path}: release.py says {version} but the folder is named {named}"
+                        if named and named != version and SUPPORTED_VERSION.match(named) else None)
+                found.append(Checkout(kind, version, path, root, order, note))
             continue
         from_path, from_branch = path_version(path, root), branch_version(path)
         if from_path and from_branch and from_path != from_branch:
