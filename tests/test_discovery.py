@@ -283,3 +283,14 @@ def test_sibling_path_replaces_the_first_odoo_or_falls_back(tmp_path):
     assert discovery.sibling_path(tmp_path / "odoo-18.0", "venv", "18.0") == tmp_path / "venv-18.0"
     assert discovery.sibling_path(tmp_path / "odoo", "venv", "18.0") == tmp_path / "venv"
     assert discovery.sibling_path(tmp_path / "src", "enterprise", "18.0") == tmp_path / "enterprise-18.0"
+
+
+def test_fetch_and_remote_add_commands_quote_a_path_with_a_space(tmp_path):
+    root = tmp_path / "my odoo"
+    odoo = odoo_repo(root / "odoo-18.0", fetch=False)
+    ent = make_repo(root / "enterprise-18.0", {"web_enterprise/__manifest__.py": "{}"})
+    texts = [t for t, _ in discovery.discover([root]).versions["18.0"].notes]
+    fetch = next(t for t in texts if "is not fetched yet" in t)
+    assert shlex.split(fetch.split("`")[1]) == ["git", "-C", str(odoo), "fetch", "origin", "18.0"]
+    add = next(t for t in texts if "has no remote" in t)
+    assert shlex.split(add.split("`")[1])[:4] == ["git", "-C", str(ent), "remote"]

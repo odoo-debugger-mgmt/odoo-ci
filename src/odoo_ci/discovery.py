@@ -196,10 +196,10 @@ def _plan(version: str, choices: dict[str, Choice], roots: Sequence[Path], fallb
         s = choice.source
         if s.remote is None:
             notes.append((f"{s.kind} {v} at {s.path} has no remote: "
-                          f"`git -C {s.path} remote add origin git@github.com:{OFFICIAL_REPO[s.kind]}.git`", True))
+                          f"`git -C {shlex.quote(str(s.path))} remote add origin git@github.com:{OFFICIAL_REPO[s.kind]}.git`", True))
         elif not s.fetched:
             notes.append((f"{s.kind} {v}: {s.branch} is not fetched yet: "
-                          f"`git -C {s.path} fetch {s.remote} {v}`", True))
+                          f"`git -C {shlex.quote(str(s.path))} fetch {s.remote} {v}`", True))
     if odoo is not None and enterprise is None:
         target = sibling_path(odoo.source.path, "enterprise", v)
         clone = ENTERPRISE_CLONE.format(v=v, path=shlex.quote(str(target)))
