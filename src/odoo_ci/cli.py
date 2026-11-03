@@ -20,7 +20,7 @@ from . import discovery
 from . import layout
 from .client import DaemonClient, WaitTimeout
 from .config import load_config
-from .doctor import check_config, check_remotes, check_version, run_checks
+from .doctor import check_config, check_remotes, check_version, is_client_repo, next_step, run_checks
 from .errors import OdooCiError
 from .gitutil import repo_root, rev_parse
 from . import ui
@@ -510,9 +510,18 @@ def doctor_command(
 ):
     """Check the setup and say how to fix each problem: config, PostgreSQL, sources, venvs, Chrome, daemon, repo."""
     target = repo if repo is not None else _git_repo_or_none(Path.cwd())
-    checks = [asdict(c) for c in run_checks(config_mod.CONFIG_PATH, target, explicit=repo is not None)]
+    results = run_checks(config_mod.CONFIG_PATH, target, explicit=repo is not None)
+    checks = [asdict(c) for c in results]
     ok = all(c["status"] != "fail" for c in checks)
-    _emit({"ok": ok, "checks": checks}, as_json, lambda d: ui.render_checks(_console(), d["checks"]))
+    checked = target if repo is not None or (target is not None and is_client_repo(target)) else None
+    step = next_step(results, checked, Path.cwd())
+
+    def human(d: dict) -> None:
+        con = _console()
+        ui.render_checks(con, d["checks"])
+        con.print(Text(f"next: {step}", style="bold"))
+
+    _emit({"ok": ok, "checks": checks, "next": step}, as_json, human)
     raise typer.Exit(0 if ok else 1)
 
 
@@ -720,7 +729,7 @@ def config_init(
     origin = f"the version profiles of {odools}" if from_ is not None else "the Odoo checkouts it found"
     if not versions:
         if as_json:  # the notes hold the commands; print them before failing
-            _emit(_init_json(target, "none", [], found, []), True, lambda _: None)
+            _emit(_init_json(target, "none", [], found, [], NOTHING_WRITTEN_NEXT), True, lambda _: None)
         _fail("found no odoo checkout with a working venv",
               hint="pass --root PATH where they live (repeatable), or --from odools.toml; "
                    "the commands above create what is missing")
@@ -747,12 +756,17 @@ def config_init(
             checks += check_version(vc)
         checks += check_remotes(mine)
     rows = [asdict(c) for c in checks]
-    _emit(_init_json(target, action, written, found, rows), as_json, lambda _: (
+    here = _git_repo_or_none(Path.cwd())
+    step = "odoo-ci doctor" if here is not None and is_client_repo(here) else "odoo-ci doctor --repo <a client repo>"
+    _emit(_init_json(target, action, written, found, rows, step), as_json, lambda _: (
         ui.render_checks(con, rows),
-        con.print(Text("next: odoo-ci doctor --repo <a client repo>", style="bold"))))
+        con.print(Text(f"next: {step}", style="bold"))))
 
 
-def _init_json(target: Path, action: str, written: list[str], found, checks: list[dict]) -> dict:
+NOTHING_WRITTEN_NEXT = "run the commands in versions.*.notes, then odoo-ci config init"
+
+
+def _init_json(target: Path, action: str, written: list[str], found, checks: list[dict], step: str) -> dict:
     def source(choice) -> dict:
         s = choice.source
         return {"path": str(s.path), "branch": s.branch, "official": s.official, "fetched": s.fetched}
@@ -768,4 +782,4 @@ def _init_json(target: Path, action: str, written: list[str], found, checks: lis
                          for v, p in found.versions.items()},
             "skipped": [{"kind": k.kind, "path": str(k.path), "reason": k.reason, "unsupported": k.unsupported}
                         for k in found.skipped],
-            "checks": checks}
+            "checks": checks, "next": step}

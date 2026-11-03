@@ -264,10 +264,15 @@ def check_daemon(cfg: Config, client=None, environ: Mapping[str, str] | None = N
 REPO_FIX = "run odoo-ci inside the client repo, or check another with `odoo-ci doctor --repo PATH`"
 
 
+def is_client_repo(path: Path) -> bool:
+    """Whether `path` holds an Odoo module at its root, as a client repo does."""
+    return any(path.glob("*/__manifest__.py"))
+
+
 def check_repo(path: Path, cfg: Config, explicit: bool = True) -> list[Check]:
     """The client repo at `path`. A directory that was only implied (the current one, not --repo) and
     has no module at its root is not a client repo: skipped, not failed."""
-    if not explicit and not any(path.glob("*/__manifest__.py")):
+    if not explicit and not is_client_repo(path):
         return [Check("repo", OK, f"{path} is not an Odoo client repo: skipped (check one with "
                                   "`odoo-ci doctor --repo PATH`)")]
     try:
@@ -420,6 +425,23 @@ def _requirements_check(path: Path, vc: VersionConfig | None) -> list[Check]:
         return [Check("requirements", OK, f"requirements.txt installed in {vc.venv}")]
     return [Check("requirements", WARN, f"requirements.txt: {describe(gaps)} in {vc.venv} (runbot installs it)",
                   install_command(vc.python, [g.spec for g in gaps]))]
+
+
+def next_step(checks: list[Check], repo: Path | None, cwd: Path) -> str:
+    """What to do after doctor: the fix of the first failing check, else run the checked client repo
+    (`repo`, None when none was checked)."""
+    failing = next((c for c in checks if c.status == FAIL), None)
+    if failing is not None:
+        return failing.fix or f'fix "{failing.name}": {failing.detail}'
+    if repo is None:
+        return "check a client repo: odoo-ci doctor --repo PATH"
+    try:
+        here = gitutil.repo_root(cwd)
+    except OdooCiError:
+        here = None
+    if here is not None and here.resolve() == repo.resolve():
+        return "odoo-ci run"
+    return f"odoo-ci run --repo {shlex.quote(str(repo))}"
 
 
 def _guarded(name: str, check, *args, **kwargs) -> list[Check]:

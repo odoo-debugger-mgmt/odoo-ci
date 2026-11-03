@@ -237,10 +237,14 @@ before this field existed omits it.
 
 ```json
 {"ok": false, "checks": [{"name": "postgres", "status": "fail", "detail": "cannot connect: …",
-                          "fix": "start PostgreSQL, or set [postgres] host/port/user in the odoo-ci config"}]}
+                          "fix": "start PostgreSQL, or set [postgres] host/port/user in the odoo-ci config"}],
+ "next": "start PostgreSQL, or set [postgres] host/port/user in the odoo-ci config"}
 ```
 
 `status`: `ok` | `warn` | `fail`; `fix` is `null` for `ok`. Exit code 1 when a check fails, else 0.
+`next` (since 2026-11-03) is the step to take now, as the text output's last line says it: the `fix` of the first
+failing check; with none failing, `odoo-ci run` (or `odoo-ci run --repo <path>` for a repo other than the current
+one), or `check a client repo: odoo-ci doctor --repo PATH` when no client repo was checked.
 Checks: `config`, `postgres`, `<version> <source>` and `<version> venv` per configured version
 (`<version> image packages` too when its venv runs), `<version> <source> remote` per source checkout, `chrome`, `data`, `daemon`, and with a repo
 `repo`, `base branch`, `submodules`, `dependencies` (when the version's odoo checkout is configured),
@@ -261,7 +265,8 @@ Added in 2026-11. Prints only this JSON; the human output is not shown.
                        "design_themes": {"path": "/…/design-themes"},
                        "notes": [{"text": "…", "warn": true}]}},
  "skipped": [{"kind": "enterprise", "path": "/…", "reason": "version unknown", "unsupported": false}],
- "checks": [{"name": "config", "status": "ok", "detail": "…", "fix": null}]}
+ "checks": [{"name": "config", "status": "ok", "detail": "…", "fix": null}],
+ "next": "odoo-ci doctor --repo <a client repo>"}
 ```
 
 `action`: `wrote` (new config or `--force`) | `added` (appended at least one version) | `unchanged` (the config
@@ -271,7 +276,9 @@ is true when it is in that list; `venv` is null when none was found (such a vers
 has `odoo` and, when found, `enterprise`; `design_themes` is only reported, never written; `notes` are the lines
 printed under the version, `warn` true for the yellow ones. `skipped` lists checkouts it did not use
 (`unsupported` is true for 15.0 and saas). `checks` have doctor's shape, for the config and every version found
-that is in the config afterwards; a failing check does not change the exit code. Exit code 2, with nothing
+that is in the config afterwards; a failing check does not change the exit code. `next` (since 2026-11-03) is the
+step to take now: `odoo-ci doctor` inside a client repo, else `odoo-ci doctor --repo <a client repo>`; with `action`
+`none`, `run the commands in versions.*.notes, then odoo-ci config init`. Exit code 2, with nothing
 written (the JSON is still printed, with `action` `none`), when no version has an odoo checkout and a working venv, and when `--from` and `--root` are both given.
 
 ## Pre-push hook (`odoo-ci hook run --json`)

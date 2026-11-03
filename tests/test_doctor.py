@@ -587,3 +587,31 @@ def test_a_corrupt_checkout_fails_on_its_own_line_only(tmp_path):
     assert checks["18.0 enterprise remote"].status == doctor.FAIL
     assert checks["18.0 enterprise remote"].detail.startswith("origin: ")
     assert checks["18.0 enterprise remote"].fix == f"git -C {bad} status"
+
+
+POSTGRES_DOWN = doctor.Check("postgres", doctor.FAIL, "down", "start PostgreSQL")
+
+
+def test_next_step_is_the_fix_of_the_first_fail(tmp_path):
+    ok, data = doctor.Check("config", doctor.OK, "c"), doctor.Check("data", doctor.FAIL, "x", "y")
+    assert doctor.next_step([ok, POSTGRES_DOWN, data], None, tmp_path) == "start PostgreSQL"
+    assert doctor.next_step([doctor.Check("repo", doctor.FAIL, "broken")], None, tmp_path) == 'fix "repo": broken'
+
+
+def test_next_step_when_green_runs_the_checked_repo(tmp_path):
+    repo = make_repo(tmp_path / "psae acme", {"psae_x/__manifest__.py": manifest()})
+    warn = doctor.Check("chrome", doctor.WARN, "no chrome", "install it")
+    assert doctor.next_step([warn], repo, repo / "psae_x") == "odoo-ci run"
+    assert doctor.next_step([warn], repo, tmp_path) == f"odoo-ci run --repo {shlex.quote(str(repo))}"
+    assert doctor.next_step([warn], None, tmp_path) == "check a client repo: odoo-ci doctor --repo PATH"
+
+
+def test_is_client_repo_needs_a_module_at_the_root(tmp_path):
+    assert doctor.is_client_repo(make_repo(tmp_path / "c", {"psae_x/__manifest__.py": manifest()}))
+    assert not doctor.is_client_repo(make_repo(tmp_path / "plain", {"README": "x"}))
+
+
+def test_doctor_with_no_config_points_to_config_init(tmp_path):
+    [check] = doctor.run_checks(tmp_path / "missing.toml", None)
+    assert check.detail.startswith("no config at ") and "odoo-ci config init" in check.fix
+    assert doctor.next_step([check], None, tmp_path).startswith("create it with `odoo-ci config init`")

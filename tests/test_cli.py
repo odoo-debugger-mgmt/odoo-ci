@@ -583,10 +583,12 @@ def test_doctor_prints_each_check_with_its_fix_and_exits_1_on_a_problem(monkeypa
     result = runner.invoke(cli.app, ["doctor", "--repo", str(tmp_path)])
     assert result.exit_code == 1 and seen == [tmp_path]
     assert "✗ postgres" in result.output and "fix: start PostgreSQL" in result.output
+    assert result.output.rstrip().endswith("next: start PostgreSQL")
     data = json.loads(runner.invoke(cli.app, ["doctor", "--json"]).stdout)
     assert data == {"ok": False, "checks": [
         {"name": "config", "status": "ok", "detail": "/c.toml (versions: 18.0)", "fix": None},
-        {"name": "postgres", "status": "fail", "detail": "cannot connect", "fix": "start PostgreSQL"}]}
+        {"name": "postgres", "status": "fail", "detail": "cannot connect", "fix": "start PostgreSQL"}],
+        "next": "start PostgreSQL"}
 
 
 def test_doctor_skips_the_repo_outside_a_git_repo(monkeypatch, tmp_path):
@@ -601,7 +603,9 @@ def test_doctor_in_a_git_repo_that_is_not_a_client_repo_passes(monkeypatch, tmp_
     seen = []
     monkeypatch.setattr(cli, "run_checks", lambda path, repo, **kw: seen.append(kw) or CHECKS[:1])
     monkeypatch.chdir(make_repo(tmp_path / "plain", {"README": "x"}))
-    assert runner.invoke(cli.app, ["doctor"]).exit_code == 0 and seen == [{"explicit": False}]
+    result = runner.invoke(cli.app, ["doctor"])
+    assert result.exit_code == 0 and seen == [{"explicit": False}]
+    assert result.output.rstrip().endswith("next: check a client repo: odoo-ci doctor --repo PATH")
     runner.invoke(cli.app, ["doctor", "--repo", str(tmp_path)])
     assert seen[-1] == {"explicit": True}
 
@@ -985,3 +989,38 @@ def test_config_init_does_not_blame_odools_for_other_errors(target, tmp_path, mo
     monkeypatch.setattr(cli.discovery, "discover", boom)
     result = runner.invoke(cli.app, ["config", "init", "--root", str(tmp_path)])
     assert isinstance(result.exception, OSError) and "odools" not in result.output
+
+
+def test_doctor_green_in_the_client_repo_says_run(monkeypatch, tmp_path):
+    repo = make_repo(tmp_path / "psae-acme", {"psae_x/__manifest__.py": "{}"})
+    monkeypatch.setattr(cli, "run_checks", lambda path, repo, **kw: CHECKS[:1])
+    monkeypatch.chdir(repo / "psae_x")
+    result = runner.invoke(cli.app, ["doctor"])
+    assert result.exit_code == 0 and result.output.rstrip().endswith("next: odoo-ci run")
+    data = json.loads(runner.invoke(cli.app, ["doctor", "--json"]).stdout)
+    assert data["next"] == "odoo-ci run"
+
+
+def test_doctor_with_repo_elsewhere_names_it_in_the_run_line(monkeypatch, tmp_path):
+    repo = make_repo(tmp_path / "psae acme", {"psae_x/__manifest__.py": "{}"})
+    monkeypatch.setattr(cli, "run_checks", lambda path, repo, **kw: CHECKS[:1])
+    monkeypatch.chdir(make_repo(tmp_path / "plain", {"README": "x"}))
+    result = runner.invoke(cli.app, ["doctor", "--repo", str(repo)])
+    assert result.output.rstrip().endswith(f"next: odoo-ci run --repo '{repo}'")
+
+
+def test_config_init_in_a_client_repo_says_odoo_ci_doctor(target, monkeypatch, tmp_path):
+    root = layout_home(tmp_path)
+    elsewhere = runner.invoke(cli.app, ["config", "init", "--root", str(root)])
+    assert elsewhere.output.rstrip().endswith("next: odoo-ci doctor --repo <a client repo>")
+    monkeypatch.chdir(make_repo(tmp_path / "psae-acme", {"psae_x/__manifest__.py": "{}"}))
+    inside = runner.invoke(cli.app, ["config", "init", "--root", str(root), "--force"])
+    assert inside.exit_code == 0 and inside.output.rstrip().endswith("next: odoo-ci doctor")
+    data = json.loads(runner.invoke(cli.app, ["config", "init", "--root", str(root), "--json"]).stdout)
+    assert data["next"] == "odoo-ci doctor"
+
+
+def test_config_init_json_with_nothing_to_write_names_the_next_step(target, tmp_path):
+    root = layout_home(tmp_path, venv=False)
+    data = json.loads(runner.invoke(cli.app, ["config", "init", "--root", str(root), "--json"]).stdout)
+    assert data["next"] == "run the commands in versions.*.notes, then odoo-ci config init"
