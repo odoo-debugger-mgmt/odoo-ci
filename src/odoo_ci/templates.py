@@ -15,7 +15,7 @@ from .fingerprint import last_line, result_fingerprint
 from .invalidation import affected
 from .manifest import ModuleInfo
 from .odoo_cmd import OdooEnv, odoo_args
-from .pgdb import PgAdmin
+from .pgdb import PgAdmin, namespace
 from .sources import Snapshot, SourceManager
 from .store import Store
 from .worker import run_odoo, stray_blocks
@@ -196,7 +196,7 @@ class TemplateManager:
             return HeadTemplate(key, row["dbname"], row["installed"], row["events"])
         if on_build is not None:
             on_build()
-        tmp, final = f"odooci_tmp_{key}", f"odooci_tpl_{key}"
+        tmp, final = self._names(key)
         started = time.monotonic()
         result, events, strays = self._install(tmp, final, env, roots, logdir, cancel)
         stored = {"events": events, "strays": strays, "log": str(logdir / "template.log")}
@@ -213,6 +213,11 @@ class TemplateManager:
                                 events=stored)
         self.gc()
         return HeadTemplate(key, final, installed, stored)
+
+    def _names(self, key: str) -> tuple[str, str]:
+        """(build database, template database) for `key`, tagged with this data dir."""
+        tag = namespace(self.cfg.data_dir)
+        return f"odooci_tmp_{tag}_{key}", f"odooci_tpl_{tag}_{key}"
 
     def _install(self, tmp: str, final: str, env: OdooEnv, roots: list[str], logdir: Path,
                  cancel: threading.Event) -> tuple:
@@ -232,7 +237,7 @@ class TemplateManager:
         return result, events, [block for block, _ in stray_blocks(logdir / "template.out")]
 
     def _build(self, key, project_id, env, snapshot, tree, roots, logdir, cancel, params=None) -> Template:
-        tmp, final = f"odooci_tmp_{key}", f"odooci_tpl_{key}"
+        tmp, final = self._names(key)
         log = logdir / "template.log"
         started = time.monotonic()
         result, events, strays = self._install(tmp, final, env, roots, logdir, cancel)

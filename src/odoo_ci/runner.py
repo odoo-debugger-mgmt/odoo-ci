@@ -28,7 +28,7 @@ from .gitutil import (changed_paths, content_key, export_tree, is_dirty, merge_b
 from .index import ModuleIndex, index_cache_dir, load_index, model_members, orm_members
 from .manifest import ModuleInfo, scan_addons
 from .odoo_cmd import OdooEnv, build_odoo_env, odoo_args
-from .pgdb import PgAdmin
+from .pgdb import PgAdmin, namespace
 from .project import Project, resolve_project
 from .scope import (client_modules, compute_scope, dependents, explain_missing, missing_dependencies,
                     modules_to_install, scope_added)
@@ -411,6 +411,10 @@ class Runner:
         self.templates = templates
         self.pg = pg
 
+    def run_db(self, run_id: int) -> str:
+        """The run's prepared database; its workers' databases take a suffix."""
+        return f"odooci_run_{namespace(self.cfg.data_dir)}_{run_id}"
+
     def execute(self, run_id: int, cancel: threading.Event) -> None:
         run = self.store.get_run(run_id)
         if run is None or run["status"] != "queued":
@@ -551,7 +555,7 @@ class Runner:
                 return self._reuse(run_id, source)
 
         self.store.update_run(run_id, phase="prepare")
-        prepared = f"odooci_run_{run_id}"
+        prepared = self.run_db(run_id)
         dbs.append(prepared)
         self.pg.clone(source_db, prepared)
         known = head_results(fresh.events, found) if fresh is not None else []
@@ -930,7 +934,7 @@ class Runner:
                          trace_roots: list[str] | None = None, notice=lambda event: None) -> None:
         """Mirror runbot's at_install build: install `plan.install` on a fresh DB, running the
         planned at_install tests in install order."""
-        db = f"odooci_run_{run_id}_ati"
+        db = f"{self.run_db(run_id)}_ati"
         dbs.append(db)
         self.pg.drop(db)
         log = rdir / "at_install.log"

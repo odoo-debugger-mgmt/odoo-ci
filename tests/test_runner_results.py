@@ -349,3 +349,14 @@ def test_result_events_keep_their_query_count_except_in_the_at_install_part(tmp_
              "method": "test_a", "status": "pass", "duration": 0.1, "queries": 42}
     assert result_from_event(event, 0, tmp_path / "w.log")["queries"] == 42
     assert result_from_event(event, 1, tmp_path / "w.log", queries=False)["queries"] is None
+
+
+def test_run_databases_carry_the_data_dir_tag(tmp_path):
+    """Run databases are named after the data dir, so that another odoo-ci on the same
+    PostgreSQL (whose run ids also start at 1) never shares or drops them."""
+    from odoo_ci.pgdb import namespace
+    from odoo_ci.runner import Runner
+    from tests.helpers import make_config
+
+    runner = Runner(make_config(tmp_path / "data"), None, None, None, None)
+    assert runner.run_db(7) == f"odooci_run_{namespace(tmp_path / 'data')}_7"

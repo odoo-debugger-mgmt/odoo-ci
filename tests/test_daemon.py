@@ -204,13 +204,29 @@ def test_startup_cleanup_aborts_running_runs_and_drops_leftover_databases(tmp_pa
     pid = store.upsert_project(tmp_path, "r", "18.0")
     running = store.create_run(pid, "full", {})
     store.update_run(running, status="running")
-    pg = FakePg(["odooci_run_5", "odooci_run_5_w1", "odooci_tmp_abc", "odooci_tpl_keep"])
+    pg = FakePg(["odooci_run_ab12cd34_5", "odooci_run_ab12cd34_5_w1", "odooci_tmp_ab12cd34_0123456789abcdef",
+                 "odooci_tpl_ab12cd34_keep"])
 
-    report = startup_cleanup(store, pg)
+    report = startup_cleanup(store, pg, "ab12cd34")
 
-    assert report == {"aborted": 1, "dropped": ["odooci_run_5", "odooci_run_5_w1", "odooci_tmp_abc"]}
+    assert report == {"aborted": 1, "dropped": ["odooci_run_ab12cd34_5", "odooci_run_ab12cd34_5_w1",
+                                                "odooci_tmp_ab12cd34_0123456789abcdef"]}
     assert pg.dropped == report["dropped"]
     assert store.get_run(running)["status"] == "aborted"
+
+
+def test_startup_cleanup_leaves_another_data_dirs_databases_alone(tmp_path):
+    """Another odoo-ci on the same PostgreSQL (a second config, or the test suite while the
+    developer's daemon restarts) keeps its running databases."""
+    others = ["odooci_run_99999999_1", "odooci_run_99999999_1_w0", "odooci_run_12345678_1_ati",
+              "odooci_tmp_99999999_0123456789abcdef", "odooci_tpl_0123456789abcdef"]
+    legacy = ["odooci_run_1", "odooci_run_1_w0", "odooci_run_1_ati", "odooci_run_1_retry",
+              "odooci_tmp_0123456789abcdef"]  # names of odoo-ci before 2026-11-03
+    pg = FakePg(others + legacy)
+
+    report = startup_cleanup(Store(tmp_path / "s.sqlite"), pg, "ab12cd34")
+
+    assert report["dropped"] == legacy
 
 
 def test_fetcher_runs_once_per_interval(tmp_path):

@@ -1,6 +1,7 @@
 """PostgreSQL and filestore operations, restricted to odoo-ci's own `odooci_*` databases."""
 from __future__ import annotations
 
+import hashlib
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,6 +12,12 @@ from psycopg import sql
 from .config import PostgresConfig
 
 PREFIX = "odooci_"
+
+
+def namespace(data_dir: Path) -> str:
+    """The tag in the names of one data dir's run and template databases: another odoo-ci on
+    the same PostgreSQL (a second config, the test suite) never shares or drops them."""
+    return hashlib.sha256(str(Path(data_dir).expanduser().resolve()).encode()).hexdigest()[:8]
 
 
 class PgAdmin:

@@ -9,7 +9,7 @@ from datetime import datetime
 import uvicorn
 
 from ..config import background_allowed, load_config
-from ..pgdb import PgAdmin
+from ..pgdb import PgAdmin, namespace
 from ..runner import Runner, code_key
 from ..sources import SourceManager
 from ..store import Store
@@ -27,7 +27,7 @@ def main() -> None:
     store = Store(cfg.data_dir / "odoo-ci.sqlite")
     jobs = FetchJobs(cfg, store)  # marks a stale running job before anything reads it
     pg = PgAdmin(cfg.postgres, cfg.data_dir / "odoo")
-    logging.getLogger("odoo_ci").info("startup cleanup: %s", startup_cleanup(store, pg))
+    logging.getLogger("odoo_ci").info("startup cleanup: %s", startup_cleanup(store, pg, namespace(cfg.data_dir)))
     sources = SourceManager(cfg)
     runner = Runner(cfg, store, sources, TemplateManager(cfg, store, pg, sources), pg)
     code_key()  # the code this daemon runs, hashed now: a reinstall while it runs must not relabel its results

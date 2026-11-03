@@ -10,7 +10,7 @@ from odoo_ci.errors import TemplateError
 from odoo_ci.gitutil import content_key, merge_base
 from odoo_ci.manifest import scan_addons
 from odoo_ci.odoo_cmd import build_odoo_env
-from odoo_ci.pgdb import PgAdmin
+from odoo_ci.pgdb import PgAdmin, namespace
 from odoo_ci.project import resolve_project
 from odoo_ci.scope import client_modules, compute_scope
 from odoo_ci.sources import SourceManager
@@ -335,7 +335,8 @@ def test_ensure_head_builds_once_and_keeps_its_events(tmp_path, monkeypatch):
     second = tm.ensure_head(**kwargs, on_build=lambda: announced.append(1))
 
     assert builds == [["-i", "m"]] and announced == [1]
-    assert first.dbname == second.dbname == f"odooci_tpl_{first.key}" and first.installed == ["base", "m"]
+    assert first.dbname == second.dbname == f"odooci_tpl_{namespace(tm.cfg.data_dir)}_{first.key}"
+    assert first.installed == ["base", "m"]
     assert first.events == second.events
     assert [e["logger"] for e in first.events["events"]] == ["odoo.fields"]
     assert first.events["strays"] == [STRAY] and first.events["log"] == str(tmp_path / "template.log")

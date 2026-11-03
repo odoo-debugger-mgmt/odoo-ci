@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -99,10 +100,15 @@ class Executor:
                     _logger.exception("after-run hook failed for run %s", run_id)
 
 
-def startup_cleanup(store: Store, pg) -> dict:
-    """After a crash/restart: mark interrupted runs aborted and drop their databases."""
+LEGACY_DB = re.compile(r"odooci_run_\d+(_w\d+|_ati|_retry)?|odooci_tmp_[0-9a-f]{16}")  # before 2026-11-03
+
+
+def startup_cleanup(store: Store, pg, tag: str) -> dict:
+    """After a crash/restart: mark interrupted runs aborted and drop the run and build databases
+    of this data dir (`tag`, see pgdb.namespace), and the untagged ones older odoo-ci left."""
     aborted = store.abort_unfinished()
-    dropped = [db for db in pg.list() if db.startswith(("odooci_run_", "odooci_tmp_"))]
+    dropped = [db for db in pg.list() if db.startswith((f"odooci_run_{tag}_", f"odooci_tmp_{tag}_"))
+               or LEGACY_DB.fullmatch(db)]
     for db in dropped:
         pg.drop(db)
     return {"aborted": aborted, "dropped": dropped}

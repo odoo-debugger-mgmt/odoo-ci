@@ -119,7 +119,7 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
    - Every selection stores an **explanation** (test ← reason) for humans and AI.
 6. **DB manager** — template DB per key (source snapshot, scope, base commit of
    repo+submodules): installs the scope at base revision without tests, saved as
-   `odooci_tpl_<hash>` + filestore. Run = clone template (`CREATE DATABASE … TEMPLATE`,
+   `odooci_tpl_<data-dir tag>_<hash>` + filestore. Run = clone template (`CREATE DATABASE … TEMPLATE`,
    filestore `cp --reflink=auto`) → *prepare* (`-u` changed modules, `-i` the client
    modules' dependencies the template lacks, leaving auto_install to Odoo as runbot does,
    running their at_install tests) → clone prepared DB once per

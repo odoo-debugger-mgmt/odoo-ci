@@ -51,9 +51,8 @@ def start(stack, mode, cancel_after=None, **args):
 
 
 def run_databases(stack, run_id):
-    """The run's own databases: a prefix would also match run 1x's, e.g. of another odoo-ci
-    (the developer's daemon) on the same PostgreSQL."""
-    name = f"odooci_run_{run_id}"
+    """The run's own databases: a prefix would also match run 1x's."""
+    name = stack.runner.run_db(run_id)
     return [db for db in stack.pg.list(name) if db == name or db.startswith(f"{name}_")]
 
 
@@ -144,7 +143,7 @@ def test_cancel_marks_the_run_cancelled_and_drops_its_databases(stack):
     assert run["status"] == "cancelled"
     assert time.monotonic() - started < 60  # did not wait for the 120 s test
     assert run_databases(stack, run["id"]) == []
-    leftovers = subprocess.run(["pgrep", "-f", f"odooci_run_{run['id']}"], capture_output=True)
+    leftovers = subprocess.run(["pgrep", "-f", stack.runner.run_db(run["id"])], capture_output=True)
     assert leftovers.returncode == 1  # no Odoo process left for this run
 
 

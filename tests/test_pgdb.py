@@ -1,10 +1,11 @@
 import contextlib
+from pathlib import Path
 
 import psycopg
 import pytest
 
 from odoo_ci.config import PostgresConfig
-from odoo_ci.pgdb import PgAdmin
+from odoo_ci.pgdb import PgAdmin, namespace
 
 pytestmark = pytest.mark.pg
 
@@ -15,6 +16,13 @@ def pg(tmp_path):
     yield admin
     for db in admin.list("odooci_pgtest_"):
         admin.drop(db)
+
+
+def test_namespace_tags_one_data_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    tag = namespace(tmp_path / "data")
+    assert len(tag) == 8 and tag == namespace(Path("data")) == namespace(tmp_path / "x" / ".." / "data")
+    assert namespace(tmp_path / "other") != tag
 
 
 def connect(db):
