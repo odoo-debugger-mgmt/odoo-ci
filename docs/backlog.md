@@ -137,3 +137,18 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
   failing on the base branch (`baseline` label) in two or more repos of one version, starting with one Odoo update
   ("red on the base branch since the Odoo update"). Not confirmed: read the run history in the store (read-only)
   to see whether past psxrunbot-wide failures appear that way, before building on it.
+
+## User feedback (2026-11-11, psae-algergawi-metals 18.0)
+- **Two lanes (foreground / background).** Designed separately: `docs/handoff/2026-11-11-two-lanes-brief.md`.
+- **`project:TestProjectSharingPortalAccess.test_wizard_confirm` fails on the base branch too.** The mail's
+  signup link is `http://localhost:8069/…`, and the test expects the worker's own port (`localhost:18070`):
+  `web.base.url` in odoo-ci's databases probably differs from runbot's. If so, every client gets this failure
+  for nothing. Check what runbot's database has, and whether the template or the workers should set it.
+- **A daemon stopped by a signal skips its cleanup.** uvicorn (0.54) catches SIGTERM, shuts down, then
+  re-raises it, so the code after `server.run()` in `daemon/__main__.py` (stopping the executor, removing
+  `daemon.json`) does not run on `kill`. `/shutdown` no longer uses a signal (2026-11-11). Left: the
+  `kill <pid>` the busy-daemon hint suggests.
+- **Hot reload of `[general]`.** Not done: `odoo-ci daemon restart --when-idle` covers it (2026-11-11).
+- **Untaggable modules with tests.** odoo-ci does not run the post_install tests of a module named
+  `psae-x`. They could be selected by class (`:TestClass`, from the static index), at the cost of the same
+  class name in other modules. No client module like this has tests today.
