@@ -256,7 +256,9 @@ def test_basecheck_needs_a_source_run(api):
 
 def test_interactive_run_preempts_a_background_baseline(api):
     api.runner.block = True
-    baseline = create(api, mode="baseline").json()["run_id"]
+    pid = api.store.upsert_project(api.repo, api.repo.name, "18.0")
+    baseline = api.store.create_run(pid, "baseline", {"background": True})  # the scheduler's
+    api.executor.wake()
     assert api.runner.started.wait(5)
     api.runner.block = False
 
@@ -386,7 +388,7 @@ def test_executor_leaves_a_baseline_queued_outside_its_hours(tmp_path):
     while not {fast, asked} <= set(seen) and time.monotonic() < deadline:
         time.sleep(0.05)
     executor.stop()
-    assert seen == [fast, asked]
+    assert seen == [asked, fast]  # the user's runs, in the order they were asked for
     assert store.get_run(baseline)["status"] == "queued"
 
 
@@ -415,7 +417,7 @@ def run_until(executor, seen, wanted, timeout=5):
 def test_an_interactive_run_queued_while_a_baseline_is_taken_runs_first(tmp_path):
     store = Store(tmp_path / "s.sqlite")
     pid = store.upsert_project(tmp_path, "p", "18.0")
-    baseline = store.create_run(pid, "baseline", {})
+    baseline = store.create_run(pid, "baseline", {"background": True})
     later = []
     original = store.next_queued
 
@@ -435,7 +437,7 @@ def test_an_interactive_run_queued_while_a_baseline_is_taken_runs_first(tmp_path
 def test_a_baseline_that_finished_as_it_was_preempted_is_not_requeued(tmp_path):
     store = Store(tmp_path / "s.sqlite")
     pid = store.upsert_project(tmp_path, "p", "18.0")
-    baseline = store.create_run(pid, "baseline", {})
+    baseline = store.create_run(pid, "baseline", {"background": True})
     holder = {}
 
     def interactive_arrives(run_id, cancel):
@@ -519,7 +521,7 @@ def test_the_daily_tick_skips_the_sources_while_a_job_runs(tmp_path):
 def test_a_users_cancel_during_a_preemption_is_not_undone(tmp_path):
     store = Store(tmp_path / "s.sqlite")
     pid = store.upsert_project(tmp_path, "p", "18.0")
-    baseline = store.create_run(pid, "baseline", {})
+    baseline = store.create_run(pid, "baseline", {"background": True})
     holder = {}
 
     def cancel_and_preempt(run_id, cancel):
@@ -682,3 +684,48 @@ def test_health_says_whether_the_daemon_has_an_ssh_agent(api, monkeypatch):
     assert api.http.get("/health").json()["ssh_agent"] is True
     monkeypatch.delenv("SSH_AUTH_SOCK")
     assert api.http.get("/health").json()["ssh_agent"] is False
+
+
+def test_a_baseline_the_user_asked_for_preempts_a_background_one_without_requeueing_it(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    background = store.create_run(pid, "baseline", {"background": True})
+    holder = {}
+
+    def meanwhile(run_id, cancel):
+        if run_id == background:
+            holder["manual"] = store.create_run(pid, "baseline", {})  # `odoo-ci baseline run`
+            holder["executor"].wake()
+        else:
+            runner.block = False
+
+    runner = OrderRunner(store, meanwhile)
+    runner.block = True
+    seen = []
+    executor = Executor(store, runner, on_finished=seen.append)
+    holder["executor"] = executor
+    executor.start()
+    executor.wake()
+    deadline = time.monotonic() + 5
+    while holder.get("manual") not in seen and time.monotonic() < deadline:
+        time.sleep(0.05)
+    executor.stop()
+    assert holder["manual"] in seen
+    assert store.get_run(background)["status"] == "cancelled"
+    assert "another baseline is already queued" in store.get_run(background)["warnings"][0]
+    assert sorted(r["id"] for r in store.list_runs() if r["mode"] == "baseline") == [background, holder["manual"]]
+
+
+def test_a_baseline_the_user_asks_for_replaces_a_queued_background_one(api):
+    api.runner.block = True
+    blocker = create(api, mode="full").json()["run_id"]
+    assert api.runner.started.wait(5)
+    pid = api.store.get_run(blocker)["project_id"]
+    background = api.store.create_run(pid, "baseline", {"background": True})  # the scheduler's
+
+    manual = create(api, mode="baseline").json()["run_id"]
+
+    run = api.store.get_run(background)
+    assert run["status"] == "cancelled"
+    assert run["warnings"] == [f"replaced by run {manual} (odoo-ci baseline run)"]
+    api.runner.block = False

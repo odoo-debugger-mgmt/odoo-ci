@@ -13,9 +13,9 @@ def store(tmp_path):
     return Store(tmp_path / "s.sqlite")
 
 
-def new_run(store, root, mode="full"):
+def new_run(store, root, mode="full", extra=None):
     pid = store.upsert_project(root, root.name, "18.0")
-    return pid, store.create_run(pid, mode, {"repo": str(root), "mode": mode})
+    return pid, store.create_run(pid, mode, {"repo": str(root), "mode": mode, **(extra or {})})
 
 
 def fail_result(test_id="odoo.addons.m.tests.t.C.test_b", **extra):
@@ -197,7 +197,7 @@ def test_old_databases_gain_the_fingerprint_column(tmp_path):
 
 
 def test_interactive_runs_are_taken_before_background_baselines(store, tmp_path):
-    pid, baseline = new_run(store, tmp_path / "repo", "baseline")
+    pid, baseline = new_run(store, tmp_path / "repo", "baseline", {"background": True})
     fast = store.create_run(pid, "fast", {})
 
     assert store.next_queued() == fast and store.has_queued_interactive()
@@ -255,7 +255,7 @@ def test_fast_runs_do_not_replace_the_duration_history(store, tmp_path):
 
 def test_queued_runs_know_how_many_start_before_them(store, tmp_path):
     root = tmp_path / "repo"
-    _, background = new_run(store, root, mode="baseline")
+    _, background = new_run(store, root, mode="baseline", extra={"background": True})
     _, running = new_run(store, root)
     store.update_run(running, status="running")
     _, first = new_run(store, root)
@@ -691,3 +691,12 @@ def test_base_counts_are_looked_up_by_index(store, tmp_path):
     plan = store._query("EXPLAIN QUERY PLAN SELECT b.queries FROM results b WHERE b.run_id = 1 "
                         "AND b.status = 'pass' AND b.test_id = 'x' AND b.queries IS NOT NULL LIMIT 1")
     assert any("results_by_test" in row["detail"] for row in plan), plan
+
+
+def test_a_baseline_the_user_asked_for_is_taken_before_background_baselines(store, tmp_path):
+    pid, background = new_run(store, tmp_path / "repo", "baseline", {"background": True})
+    manual = store.create_run(pid, "baseline", {})  # `odoo-ci baseline run`
+
+    assert store.has_queued_interactive()
+    assert store.next_queued() == manual
+    assert store.queue_info(background)["ahead"] == 1 and store.queue_info(manual)["ahead"] == 0

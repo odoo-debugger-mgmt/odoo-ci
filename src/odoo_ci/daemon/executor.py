@@ -7,7 +7,7 @@ import threading
 import time
 from collections.abc import Callable
 
-from ..store import BACKGROUND_MODES, Store
+from ..store import Store, is_background
 from .scheduler import USER_CANCELLED
 
 _logger = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ class Executor:
         self._wake = threading.Event()
         self._stopping = threading.Event()
         self._lock = threading.Lock()
-        self._current: tuple[int, threading.Event, str] | None = None  # run id, cancel, mode
+        self._current: tuple[int, threading.Event, bool] | None = None  # run id, cancel, background
         self._preempted: set[int] = set()
         self._thread = threading.Thread(target=self._loop, name="odoo-ci-executor", daemon=True)
 
@@ -34,8 +34,7 @@ class Executor:
         """New work is queued. An interactive run never waits behind a background run."""
         with self._lock:
             current = self._current
-            if (current is not None and current[2] in BACKGROUND_MODES
-                    and self.store.has_queued_interactive()):
+            if current is not None and current[2] and self.store.has_queued_interactive():
                 self._preempted.add(current[0])
                 current[1].set()
         self._wake.set()
@@ -72,9 +71,9 @@ class Executor:
             run = self.store.get_run(run_id)
             cancel = threading.Event()
             with self._lock:
-                if run["mode"] in BACKGROUND_MODES and self.store.has_queued_interactive():
+                if is_background(run) and self.store.has_queued_interactive():
                     continue  # an interactive run was queued since the pick: it goes first
-                self._current = (run_id, cancel, run["mode"])
+                self._current = (run_id, cancel, is_background(run))
             try:
                 self.runner.execute(run_id, cancel)
             except Exception:
@@ -87,7 +86,7 @@ class Executor:
             final = self.store.get_run(run_id)
             if preempted and (final["status"] != "cancelled" or final["error"] == USER_CANCELLED):
                 preempted = False  # it finished before the cancel took effect, or the user cancelled it
-            if preempted and run["mode"] in BACKGROUND_MODES and self.store.pending_baseline(run["project_id"]):
+            if preempted and self.store.pending_baseline(run["project_id"]):
                 self.store.add_warning(run_id, "preempted by an interactive run; another baseline is already queued")
                 preempted = False  # not requeued: two baselines would run
             elif preempted and not self._stopping.is_set():

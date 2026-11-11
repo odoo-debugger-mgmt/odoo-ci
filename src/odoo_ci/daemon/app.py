@@ -74,6 +74,8 @@ def create_app(cfg: Config, store: Store, executor, sources, jobs) -> FastAPI:
         args = body.model_dump()
         args["repo"] = str(project.root)
         run_id = store.create_run(project_id, body.mode, args)
+        if body.mode == "baseline":
+            store.replace_background_baselines(project_id, run_id)
         executor.wake()
         return {"run_id": run_id}
 

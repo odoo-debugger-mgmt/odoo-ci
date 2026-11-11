@@ -106,6 +106,14 @@ RESULTS_VERSION = 3
 
 TERMINAL = ("passed", "failed", "error", "cancelled", "aborted")
 BACKGROUND_MODES = ("baseline",)
+# a run the scheduler queued in the background; a baseline the user asked for (`odoo-ci baseline run`)
+# has no `background` flag and is the user's run: it goes first like the other interactive runs
+BACKGROUND_SQL = (f"(mode IN ({', '.join(repr(m) for m in BACKGROUND_MODES)}) "
+                  "AND COALESCE(json_extract(args_json, '$.background'), 0) = 1)")
+
+
+def is_background(run: dict) -> bool:
+    return run["mode"] in BACKGROUND_MODES and bool((run.get("args") or {}).get("background"))
 HISTORY_MODES = ("full", "changed", "module", "baseline")  # runs of whole modules: their durations feed sharding
 JSON_COLUMNS = {"args_json": "args", "snapshot_json": "snapshot", "warnings_json": "warnings",
                 "installed_json": "installed", "selection_json": "selection",
@@ -248,13 +256,12 @@ class Store:
         return [self._with_counts(r) for r in rows]
 
     def next_queued(self, background: bool = True) -> int | None:
-        """Interactive runs first; background runs (baselines) only when nothing else waits. With
-        `background=False` (outside the configured hours), not those the scheduler queued
-        (`args.background`): a baseline the user asked for (`odoo-ci baseline run`) still runs."""
-        only = "" if background else (f"AND NOT (mode IN ({_IN(BACKGROUND_MODES)}) "
-                                      "AND COALESCE(json_extract(args_json, '$.background'), 0) = 1) ")
+        """Interactive runs first, a baseline the user asked for (`odoo-ci baseline run`) among
+        them; background runs (the baselines the scheduler queued, `args.background`) only when
+        nothing else waits, and not at all with `background=False` (outside the configured hours)."""
+        only = "" if background else f"AND NOT {BACKGROUND_SQL} "
         rows = self._query(f"SELECT id FROM runs WHERE status = 'queued' {only}ORDER BY "
-                           f"CASE WHEN mode IN ({_IN(BACKGROUND_MODES)}) THEN 1 ELSE 0 END, id LIMIT 1")
+                           f"CASE WHEN {BACKGROUND_SQL} THEN 1 ELSE 0 END, id LIMIT 1")
         return rows[0]["id"] if rows else None
 
     def last_interactive_activity(self) -> float | None:
@@ -266,21 +273,35 @@ class Store:
     def queue_info(self, run_id: int) -> dict | None:
         """For a queued run: how many queued runs start before it (same order as next_queued),
         and the run in progress."""
-        rows = self._query("SELECT id, mode FROM runs WHERE status = 'queued'")
+        rows = self._query(f"SELECT id, {BACKGROUND_SQL} AS background FROM runs WHERE status = 'queued'")
         me = next((r for r in rows if r["id"] == run_id), None)
         if me is None:
             return None
 
         def order(r: dict) -> tuple[bool, int]:
-            return r["mode"] in BACKGROUND_MODES, r["id"]
+            return bool(r["background"]), r["id"]
 
         running = self._query("SELECT id FROM runs WHERE status = 'running' ORDER BY id LIMIT 1")
         return {"ahead": sum(1 for r in rows if order(r) < order(me)),
                 "running": running[0]["id"] if running else None}
 
     def has_queued_interactive(self) -> bool:
-        return bool(self._query("SELECT 1 FROM runs WHERE status = 'queued' "
-                                f"AND mode NOT IN ({_IN(BACKGROUND_MODES)}) LIMIT 1"))
+        return bool(self._query(f"SELECT 1 FROM runs WHERE status = 'queued' AND NOT {BACKGROUND_SQL} LIMIT 1"))
+
+    def replace_background_baselines(self, project_id: int, by_run: int) -> list[int]:
+        """Cancel the project's queued background baselines: `by_run`, a baseline the user asked
+        for, does the same work first. One the executor already started is not touched (the new
+        run preempts it, and it is not queued again while `by_run` is pending)."""
+        with self._lock:
+            ids = [r["id"] for r in self._db.execute(
+                f"SELECT id FROM runs WHERE project_id = ? AND status = 'queued' AND id != ? AND {BACKGROUND_SQL}",
+                (project_id, by_run)).fetchall()]
+            for run_id in ids:
+                self._db.execute("UPDATE runs SET status = 'cancelled', finished_at = ? "
+                                 "WHERE id = ? AND status = 'queued'", (time.time(), run_id))
+        for run_id in ids:
+            self.add_warning(run_id, f"replaced by run {by_run} (odoo-ci baseline run)")
+        return ids
 
     def abort_unfinished(self) -> int:
         with self._lock:
