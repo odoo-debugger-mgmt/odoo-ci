@@ -186,6 +186,6 @@ def create_app(cfg: Config, store: Store, executor, sources, jobs) -> FastAPI:
             threading.Timer(0.2, app.state.stop).start()
         fetching = (jobs.current() or {}).get("state") == "running"
         return {"ok": True, "when_idle": body.when_idle, "restart": body.restart, "running": running,
-                "fetching": fetching}
+                "fetching": fetching, "pid": os.getpid()}
 
     return app

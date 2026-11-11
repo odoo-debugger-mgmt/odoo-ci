@@ -46,6 +46,16 @@ def daemon_env(environ) -> dict[str, str]:
             if k not in LOCAL_GIT_VARS and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
 
 
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def spawn_daemon(data_dir: Path) -> None:
     """Start `python -m odoo_ci.daemon` in its own session, its output appended to daemon.log."""
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -74,6 +84,27 @@ class DaemonClient:
         except (httpx.HTTPError, ValueError):
             return None
         return body if isinstance(body, dict) else None
+
+    def wait_gone(self, pid: int | None, timeout: float = 60, interval: float = 0.2) -> bool:
+        """After /shutdown: wait until the port is closed and process `pid` exited (it stops its executor
+        and removes daemon.json after closing the port: a daemon started earlier would race it).
+        False at `timeout`."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not self.healthy() and (pid is None or not pid_alive(pid)):
+                return True
+            time.sleep(interval)
+        return False
+
+    def wait_started(self, old_pid: int | None, timeout: float = 30, interval: float = 0.3) -> int | None:
+        """After a restart: the pid of the daemon that answers instead of `old_pid`, None at `timeout`."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            pid = (self.health() or {}).get("pid")
+            if pid is not None and pid != old_pid:
+                return pid
+            time.sleep(interval)
+        return None
 
     def ensure_running(self) -> None:
         if self._external or self.healthy():

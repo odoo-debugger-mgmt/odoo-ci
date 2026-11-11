@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -772,6 +773,49 @@ def test_shutdown_when_idle_and_restart(api, monkeypatch):
 
     body = api.http.post("/shutdown", json={"when_idle": True, "restart": True}).json()
 
-    assert body == {"ok": True, "when_idle": True, "restart": True, "running": None, "fetching": False}
+    assert body == {"ok": True, "when_idle": True, "restart": True, "running": None, "fetching": False,
+                    "pid": os.getpid()}
     assert terminated.wait(5)
     assert api.http.app.state.restart is True
+
+
+def test_wait_gone_waits_until_the_port_is_closed_and_the_process_exited(tmp_path, monkeypatch):
+    from odoo_ci import client as client_module
+    answers = iter([True, True])  # the server still answers twice, then its port is closed
+
+    def handler(request):
+        if next(answers, False):
+            return httpx.Response(200, json={"ok": True, "pid": 42})
+        raise httpx.ConnectError("refused")
+
+    alive = iter([True, True, False])  # ... and the process runs its cleanup a little longer
+    monkeypatch.setattr(client_module, "pid_alive", lambda pid: pid == 42 and next(alive, False))
+    client = mock_client(make_config(tmp_path), handler)
+
+    assert client.wait_gone(42, timeout=5, interval=0.01)
+    assert next(alive, "done") == "done"
+
+
+def test_wait_gone_gives_up_after_its_timeout(tmp_path, monkeypatch):
+    from odoo_ci import client as client_module
+    monkeypatch.setattr(client_module, "pid_alive", lambda pid: True)
+    client = mock_client(make_config(tmp_path), lambda request: httpx.Response(200, json={"pid": 42}))
+    assert not client.wait_gone(42, timeout=0.1, interval=0.01)
+
+
+def test_wait_started_waits_for_another_daemon(tmp_path):
+    pids = iter([None, 42, 43])  # down, still the old one, the new one
+
+    def handler(request):
+        pid = next(pids)
+        if pid is None:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(200, json={"pid": pid})
+
+    assert mock_client(make_config(tmp_path), handler).wait_started(42, timeout=5, interval=0.01) == 43
+
+
+def test_shutdown_says_which_process_stops(api):
+    api.http.app.state.stop = lambda: None
+    import os
+    assert api.http.post("/shutdown").json()["pid"] == os.getpid()

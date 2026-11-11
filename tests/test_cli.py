@@ -40,6 +40,14 @@ class FakeClient:
     def stale_daemon(self):
         return False
 
+    def wait_gone(self, pid, timeout=60):
+        self.calls.append(("wait_gone", pid, {}))
+        return True
+
+    def wait_started(self, old_pid, timeout=30):
+        self.calls.append(("wait_started", old_pid, {}))
+        return 9
+
     def wait(self, run_id, timeout, on_change=None):
         if self.wait_error:
             raise self.wait_error
@@ -1042,3 +1050,26 @@ def test_daemon_restart_when_idle_asks_the_daemon_to_restart_after_its_run(fake)
     [kwargs] = [kw for method, path, kw in fake.calls if (method, path) == ("POST", "/shutdown")]
     assert kwargs["json"] == {"when_idle": True, "restart": True}
     assert "restarts when run 7 finishes" in result.output
+
+
+def test_daemon_stop_returns_once_the_old_daemon_is_gone(fake):
+    fake.responses[("POST", "/shutdown")] = {"ok": True, "when_idle": False, "running": None, "pid": 5}
+    result = runner.invoke(cli.app, ["daemon", "stop"])
+    assert result.exit_code == 0, result.output
+    assert ("wait_gone", 5, {}) in fake.calls and "daemon stopped" in result.output
+
+
+def test_daemon_restart_returns_once_the_new_daemon_answers(fake):
+    fake.responses[("POST", "/shutdown")] = {"ok": True, "when_idle": False, "restart": True, "running": None,
+                                             "pid": 5}
+    result = runner.invoke(cli.app, ["daemon", "restart"])
+    assert result.exit_code == 0, result.output
+    assert [c[:2] for c in fake.calls if c[0].startswith("wait")] == [("wait_gone", 5), ("wait_started", 5)]
+    assert "daemon restarted (pid 9)" in result.output
+
+
+def test_daemon_stop_fails_when_the_old_daemon_does_not_exit(fake, monkeypatch):
+    fake.responses[("POST", "/shutdown")] = {"ok": True, "when_idle": False, "running": 3, "pid": 5}
+    monkeypatch.setattr(fake, "wait_gone", lambda pid, timeout=60: False)
+    result = runner.invoke(cli.app, ["daemon", "stop"])
+    assert result.exit_code == 2 and "kill 5" in result.output

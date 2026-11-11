@@ -475,7 +475,12 @@ def daemon_stop(when_idle: bool = typer.Option(False, "--when-idle", help=WHEN_I
         typer.echo("daemon not running")
         return
     body = _call(client, "POST", "/shutdown", json={"when_idle": when_idle, "restart": False})
-    typer.echo(_shutdown_text("stops", body))
+    if when_idle:
+        typer.echo(_shutdown_text("stops", body))
+        return
+    _wait_gone(client, body)
+    cancelled = f"; run {body['running']} was cancelled" if body.get("running") is not None else ""
+    typer.echo(f"daemon stopped{cancelled}")
 
 
 @daemon_app.command("restart", epilog=_examples("daemon restart"))
@@ -486,17 +491,33 @@ def daemon_restart(when_idle: bool = typer.Option(False, "--when-idle", help=WHE
         daemon_start()
         return
     body = _call(client, "POST", "/shutdown", json={"when_idle": when_idle, "restart": True})
-    typer.echo(_shutdown_text("restarts", body))
+    if when_idle:
+        typer.echo(_shutdown_text("restarts", body))
+        return
+    _wait_gone(client, body)
+    pid = client.wait_started(body.get("pid"))
+    if pid is None:
+        _fail("the daemon stopped but no new one answers",
+              hint=f"`odoo-ci daemon start`; its log: {client.cfg.data_dir / 'daemon.log'}")
+    cancelled = f"; run {body['running']} was cancelled" if body.get("running") is not None else ""
+    typer.echo(f"daemon restarted (pid {pid}){cancelled}")
+
+
+def _wait_gone(client, body: dict) -> None:
+    """Return once the old daemon exited: a command started right after must not find it half gone."""
+    if not client.wait_gone(body.get("pid")):
+        pid = body.get("pid")
+        _fail(f"the daemon (pid {pid or '?'}) is still running a minute after the stop request",
+              hint=f"`kill {pid}`" if pid else "`pkill -f odoo_ci.daemon`")
 
 
 def _shutdown_text(verb: str, body: dict) -> str:
     running = body.get("running")
     if body.get("when_idle") and running is not None:
         return f"daemon {verb} when run {running} finishes (queued runs wait for the next daemon)"
-    if body.get("when_idle") and body.get("fetching"):
+    if body.get("fetching"):
         return f"daemon {verb} when the running fetch finishes"
-    cancelled = f"; run {running} is cancelled" if running is not None else ""
-    return f"daemon {verb} now{cancelled}"
+    return f"daemon {verb} now (nothing is running)"
 
 
 @daemon_app.command("status", epilog=_examples("daemon status"))
