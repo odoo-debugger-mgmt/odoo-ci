@@ -38,8 +38,8 @@ from .sources import Snapshot, SourceManager
 from .store import RESULTS_VERSION, Store
 from .templates import HeadTemplate, TemplateManager, tree_key
 from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_modules, specs_for_failures,
-                       specs_for_modules, specs_within, specs_without_modules, untaggable,
-                       worker_tags)
+                       specs_for_modules, specs_within, specs_without_modules, runbot_invalid_tags,
+                       untaggable, worker_tags)
 from .uncommitted import find_uncommitted, stored_json, uncommitted_warning
 from .venvcheck import probe, requirement_files, venv_warning
 from .worker import run_odoo, stray_blocks, tail_lines
@@ -289,6 +289,9 @@ def result_from_event(event: dict, worker: int | None, logfile: Path, *, queries
             "logfile": str(logfile), "queries": event.get("queries") if queries else None}
 
 
+TAG_SELECTOR = "log:odoo.tests.tag_selector"  # Odoo's `Invalid tag` error (testspec.runbot_invalid_tags)
+
+
 def log_error_result(event: dict, worker: int | None, logfile: Path) -> dict:
     """A log record runbot fails on (ERROR, or a traceback logged below WARNING) outside an
     assertion; klass/method name the test running at the time."""
@@ -536,6 +539,11 @@ class Runner:
         else:
             specs = self._specs(run_id, mode, args, available=available, roots=roots,
                                 changed=changed, index=index)
+        for message in runbot_invalid_tags(project.version, roots):  # red on runbot whatever the run tests
+            self.store.add_result(run_id, {
+                "test_id": TAG_SELECTOR, "module": None, "klass": None, "method": None, "status": "error",
+                "duration": None, "message": message, "traceback": None, "log_tail": None, "worker": None,
+                "logfile": None, "fingerprint": result_fingerprint(TAG_SELECTOR, message, None), "level": "ERROR"})
         self.store.update_run(run_id, tags_spec=",".join(specs))
         if not specs:
             return self._status_so_far(run_id)
@@ -649,7 +657,7 @@ class Runner:
     def _reuse(self, run_id: int, source: dict) -> str:
         """Same inputs as `source`: its results, unlabelled (the scheduler labels them as usual); not its
         pre-commit result, which this run checked itself."""
-        self.store.copy_results(source["id"], run_id, skip=("precommit",))
+        self.store.copy_results(source["id"], run_id, skip=("precommit", TAG_SELECTOR))  # added before the reuse
         # the run the results come from: a reuse of a reuse names the first (its basecheck labels them)
         self.store.update_run(run_id, reused_from=source.get("reused_from") or source["id"], workers=source["workers"])
         own = set(self.store.get_run(run_id)["warnings"] or [])
@@ -695,8 +703,8 @@ class Runner:
         def warn_untaggable(modules) -> None:
             for module in untaggable(modules, index)[1]:
                 self.store.add_warning(run_id, f"{module}: Odoo cannot name it in --test-tags (only letters, "
-                                               "digits and _ in a module name): its post_install tests "
-                                               "are not run (runbot runs them)")
+                                               "digits and _ in a module name): odoo-ci does not run its "
+                                               "post_install tests")
 
         if mode in ("full", "baseline"):
             warn_untaggable(available)

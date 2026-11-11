@@ -5,7 +5,7 @@ from odoo_ci.index import TestClass as IndexedClass  # alias: pytest would try t
 from odoo_ci.manifest import scan_addons
 from odoo_ci.testspec import (at_install_specs, at_install_tags, changed_modules, module_for_path,
                               spec_modules, specs_for_failures, specs_for_modules,
-                              specs_without_modules, untaggable, worker_tags)
+                              specs_without_modules, runbot_invalid_tags, untaggable, worker_tags)
 
 
 def test_specs_for_modules():
@@ -136,3 +136,12 @@ def test_a_module_odoo_cannot_name_in_test_tags_gets_no_spec(tmp_path):
     (tmp_path / "with_tests-x" / "tests").mkdir()
     index = {name: SimpleNamespace(path=tmp_path / name) for name in ("with_tests-x", "no-tests", "ok")}
     assert untaggable(["ok", "no-tests", "with_tests-x"], index) == (["no-tests", "with_tests-x"], ["with_tests-x"])
+
+
+def test_runbot_logs_an_invalid_tag_for_each_untaggable_module_from_17_0():
+    """psxrunbot's post_install build names every module on the addons path (`/<module>`, 17.0+ since
+    2026-10, runbot-builds-2026-10-21.md): Odoo logs `Invalid tag` as an ERROR and the build is red."""
+    assert runbot_invalid_tags("18.0", ["ok", "psae-x"]) == ["Invalid tag /psae-x"]
+    assert runbot_invalid_tags("17.0", ["psae-x"]) == ["Invalid tag /psae-x"]
+    assert runbot_invalid_tags("16.0", ["psae-x"]) == []  # its post_install build names no module
+    assert runbot_invalid_tags("saas~17.2", ["psae-x"]) == ["Invalid tag /psae-x"]

@@ -14,8 +14,20 @@ TAGGABLE = re.compile(r"\w+")  # a module name Odoo's TagsSelector accepts in --
 
 def specs_for_modules(modules) -> list[str]:
     """`/m` for each module Odoo can name in --test-tags. Another one (a folder `psae-x`) is logged as
-    `Invalid tag` at every module load and selects nothing: it gets no spec (see `untaggable`)."""
+    `Invalid tag` at every module load and selects nothing: it gets no spec (see `untaggable`, and
+    `runbot_invalid_tags` for the one error runbot shows)."""
     return [f"/{m}" for m in modules if TAGGABLE.fullmatch(m)]
+
+
+def runbot_invalid_tags(version: str, modules) -> list[str]:
+    """The `Invalid tag` ERROR psxrunbot's post_install build logs for these client modules: from
+    17.0 it names every module on the addons path (`/<module>`, runbot-builds-2026-10-21.md), and
+    Odoo rejects a name that is not `\\w+`. An ERROR line makes the build red. odoo-ci reports it
+    once per run (Odoo itself logs it at every module load), with Odoo's message."""
+    major = re.search(r"\d+", version)
+    if major is None or int(major.group()) < 17:
+        return []
+    return [f"Invalid tag /{m}" for m in sorted(modules) if not TAGGABLE.fullmatch(m)]
 
 
 def untaggable(modules, index: Mapping[str, ModuleInfo]) -> tuple[list[str], list[str]]:

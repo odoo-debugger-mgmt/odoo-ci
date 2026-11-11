@@ -22,7 +22,7 @@ from .odoo_cmd import build_odoo_env
 from .project import Project, resolve_project
 from .scope import MissingDependency, client_modules, explain_missing, missing_dependencies
 from .sources import Snapshot, SourceRev
-from .testspec import untaggable
+from .testspec import runbot_invalid_tags, untaggable
 from .uncommitted import find_uncommitted
 from .venvcheck import (image_packages, Gap, VenvProbeError, compare, compare_all, describe,
                         extra_requirements, parse_requirements)
@@ -293,10 +293,11 @@ def _repo_checks(path: Path, cfg: Config) -> list[Check]:
                                           ".odoo-ci.toml")]
     names, with_tests = untaggable(roots, scan_addons([project.root]))
     if names:
-        tests = (f"; their post_install tests never run in odoo-ci: {', '.join(with_tests)} (runbot runs them)"
-                 if with_tests else "; none has tests")
+        red = ("; runbot's post_install build names every module and logs `Invalid tag` (an ERROR: red)"
+               if runbot_invalid_tags(project.version, names) else "")
+        tests = f"; odoo-ci does not run the post_install tests of {', '.join(with_tests)}" if with_tests else ""
         checks.append(Check("module names", WARN, f"Odoo cannot name {', '.join(names)} in --test-tags "
-                                                  f"(only letters, digits and _){tests}",
+                                                  f"(only letters, digits and _){red}{tests}",
                             "rename the module folder to a name with only letters, digits and _"))
     if rev_parse(project.root, project.base_ref) is None:
         checks.append(Check("base branch", FAIL, f"{project.base_ref} not found in {project.root}",
