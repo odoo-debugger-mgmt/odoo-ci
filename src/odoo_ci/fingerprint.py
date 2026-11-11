@@ -3,7 +3,7 @@
 Like runbot's build errors (runbot/models/build_error.py `_parse_logs`): a hash of the message
 after removing what differs between two runs of the same code (line numbers, addresses, the
 directories of filesystem paths, timestamps and dates, odoo-ci database names, worker HTTP ports,
-asset bundle ids and positions in JS bundles, process ids). Record ids, URL routes and relative paths are kept: merging two
+URL tokens, asset bundle ids and positions in JS bundles, process ids). Record ids, URL routes and relative paths are kept: merging two
 different errors would hide a regression.
 """
 from __future__ import annotations
@@ -51,6 +51,7 @@ CLEANERS = (
     (re.compile(r"\b0x[0-9a-fA-F]+\b"), "0x?"),
     (re.compile(r"\bodooci_\w+"), "odooci_?"),
     (re.compile(r"\b(127\.0\.0\.1|localhost):\d+"), r"\1:P"),  # each worker has its own HTTP port
+    (re.compile(r"(\b\w*token=)[^&\s\"'<>]+"), r"\1?"),  # signup and access tokens are random
     (re.compile(r"(\.js):\d+(?::\d+)?"), r"\1:N"),  # positions in a JS bundle move with any JS change
     # process ids, start times and counts (Odoo's chrome and child-process warnings)
     (re.compile(r"\bpid=\d+"), "pid=?"),
@@ -64,6 +65,23 @@ def clean(text: str) -> str:
     for pattern, replacement in CLEANERS:
         text = pattern.sub(replacement, text)
     return text.strip()
+
+
+URL = re.compile(r"https?://[^\s\"'<>]+")
+URL_RECORD_ID = re.compile(r"(\w(?:=|%3[Dd]))\d+\b")  # `res_id=29`, `res_id%3D29` (in an encoded redirect)
+
+
+def same_failure(message: str | None, base_message: str | None) -> bool:
+    """Whether two failures of the same test are the same error: equal once cleaned and once record ids
+    in URLs are ignored. Those depend on which tests ran before in the database (a basecheck runs fewer
+    than a full run). Not for a fingerprint: record ids elsewhere keep two errors apart."""
+    if message is None or base_message is None:
+        return message is base_message
+
+    def loose(text: str) -> str:
+        return URL.sub(lambda m: URL_RECORD_ID.sub(r"\1N", m.group(0)), clean(text))
+
+    return loose(message) == loose(base_message)
 
 
 def last_line(text: str | None) -> str:

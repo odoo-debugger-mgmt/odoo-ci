@@ -95,6 +95,21 @@ def test_a_test_failing_on_base_with_another_error_is_changed(env):
                                          "test_b": None, "test_c": None}
 
 
+def test_the_same_failure_with_other_record_ids_in_a_url_is_baseline(env):
+    """Feedback 2026-11-11: a signup link that differs only in the worker port, the database, the
+    token and the record id (a basecheck runs fewer tests in its database than a full run)."""
+    link = ("AssertionError: 'href=\"http://localhost:{}/web/signup' not found in '<a href=\"http://localhost:8069"
+            "/web/signup?db=odooci_run_x_{}_w1&amp;token={}&amp;redirect=%2Fmail%2Fview%3Fres_id%3D{}\">'")
+    finished(store := env[0], pid := env[1], "baseline", fails=["test_a"],
+             messages={"test_a": link.format(18070, 185, "AfVP_GoAAAAAPj0TGMD", 10)})
+    run = finished(store, pid, "fast", fails=["test_a"],
+                   messages={"test_a": link.format(18073, 183, "Ad1M_GoAAAAArWWLlNr", 29)})
+
+    env[2].after_run(run)
+
+    assert labels(store, run) == {"test_a": "baseline"}
+
+
 def test_any_matching_base_failure_of_a_test_makes_it_baseline(env):
     store, pid, scheduler, _ = env
     baseline = finished(store, pid, "baseline", fails=["test_a"], messages={"test_a": "e1"})

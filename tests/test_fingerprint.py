@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from odoo_ci.fingerprint import clean, fingerprint, last_line, result_fingerprint
+from odoo_ci.fingerprint import clean, fingerprint, last_line, result_fingerprint, same_failure
 
 
 def test_same_error_from_other_paths_lines_addresses_and_databases_has_one_fingerprint():
@@ -146,3 +146,29 @@ def test_warnings_naming_processes_have_one_fingerprint_across_runs():
     assert a == b and "name='python'" in a
     assert clean("A child process was found, pid is 123, process may hang") == \
         clean("A child process was found, pid is 9, process may hang")
+
+
+SIGNUP = ('AssertionError: \'href="http://localhost:{port}/web/signup\' not found in \'<a href="http://localhost:8069'
+          '/web/signup?db={db}&amp;token={token}&amp;redirect=%2Fmail%2Fview%3Fmodel%3Dproject.project%26res_id%3D{rid}">'
+          '\' : The message link should contain the url to register to the portal')
+
+
+def test_tokens_in_urls_are_cleaned():
+    a = SIGNUP.format(port=18073, db="odooci_run_bd2c50ab_183_w4", rid=29,
+                      token="Ad1M_GoAAAAArWWLlNrsJm7-vZFUKfrSNWyYxmJFr2iHGkayxvthcFFbNDUyLCBbXSwgbnVsbCwgInNpZ251cCJd")
+    b = SIGNUP.format(port=18070, db="odooci_run_bd2c50ab_185_w1", rid=29,
+                      token="AfVP_GoAAAAAPj0TGMDkXS1GgfDyeRww4qD9_axGpUVxyTDZJSU_JpFbNTIsIFtdLCBudWxsLCAic2lnbnVwIl0")
+    assert fingerprint(a) == fingerprint(b)
+    assert clean("/my/orders/5?access_token=0f3a9c&x=1") == "/my/orders/5?access_token=?&x=1"
+
+
+def test_the_same_failure_of_one_test_ignores_record_ids_in_urls():
+    """Record ids depend on which tests ran before in the same database (a basecheck runs fewer than
+    a full run): in a URL they say nothing about the error. Elsewhere they stay."""
+    a = SIGNUP.format(port=18073, db="odooci_run_x_183_w4", token="Ad1M_GoAAAAArWWLlNrsJm7", rid=29)
+    b = SIGNUP.format(port=18070, db="odooci_run_x_185_w1", token="AfVP_GoAAAAAPj0TGMDkXS1", rid=10)
+    assert fingerprint(a) != fingerprint(b) and same_failure(a, b)
+    assert not same_failure("res.partner(1,) is locked", "res.partner(2,) is locked")
+    assert not same_failure("AssertionError: 1 != 2", "AssertionError: 5 != 7")
+    assert not same_failure("see http://x/web?id=1 boom", "see http://x/web?id=1 bang")
+    assert not same_failure(None, "boom") and same_failure(None, None)

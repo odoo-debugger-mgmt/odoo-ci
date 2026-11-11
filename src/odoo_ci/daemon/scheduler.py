@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 
 from ..config import Config
+from ..fingerprint import same_failure
 from ..invalidation import affected
 from ..store import Store
 from ..testspec import spec_modules
@@ -22,7 +23,8 @@ def label_against(store: Store, run_id: int, base_run_id: int, *, rerun_only: bo
     """Label `run_id`'s unlabelled failures against the failures of `base_run_id` (a baseline or a
     basecheck): `baseline` when the base run has the same failure (same test, same fingerprint),
     `changed` when the same test fails there with another error and that error is gone here (its
-    message is kept as `base_message`), `new` otherwise. Results that name no test (`stderr`,
+    message is kept as `base_message`), `new` otherwise. Two failures of the same named test whose
+    messages differ only in record ids in URLs are the same (fingerprint.same_failure). Results that name no test (`stderr`,
     errors logged outside a test, `install`) are never `changed`: their identity is shared by
     unrelated errors. A key or a result without a fingerprint (stored before fingerprints existed)
     matches on test identity alone. With `rerun_only` (a basecheck), results it could not rerun
@@ -36,7 +38,9 @@ def label_against(store: Store, run_id: int, base_run_id: int, *, rerun_only: bo
     for r in store.results(run_id, ["fail", "error"], label="unlabelled"):
         identity = (r["test_id"], r["klass"], r["method"])
         if ((*identity, r["fingerprint"]) in base_keys or (*identity, None) in base_keys
-                or (r["fingerprint"] is None and identity in base_messages)):
+                or (r["fingerprint"] is None and identity in base_messages)
+                or (identity[1] is not None and identity in base_messages
+                    and same_failure(r["message"], base_messages[identity]))):
             labels[r["id"]] = "baseline"
             kept.add(identity)
         elif not (rerun_only and r["module"] is None):
