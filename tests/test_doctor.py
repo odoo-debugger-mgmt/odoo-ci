@@ -209,6 +209,18 @@ def test_repo_check_resolves_the_project(tmp_path):
     assert unconfigured[0].fix
 
 
+def test_repo_check_warns_about_a_module_odoo_cannot_name_in_test_tags(tmp_path):
+    repo = make_repo(tmp_path / "psae-acme", {"psae_x/__manifest__.py": manifest(), "psae_x/__init__.py": "",
+                                              "psae-y/__manifest__.py": manifest(), "psae-y/__init__.py": ""},
+                     branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    [check] = [c for c in doctor.check_repo(repo, cfg) if c.name == "module names"]
+    assert check.status == doctor.WARN and "psae-y" in check.detail and "psae_x" not in check.detail
+    assert check.fix
+
+
 def test_run_checks_stops_after_a_broken_config(tmp_path):
     assert [c.name for c in doctor.run_checks(tmp_path / "missing.toml", None)] == ["config"]
 

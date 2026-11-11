@@ -38,7 +38,8 @@ from .sources import Snapshot, SourceManager
 from .store import RESULTS_VERSION, Store
 from .templates import HeadTemplate, TemplateManager, tree_key
 from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_modules, specs_for_failures,
-                       specs_for_modules, specs_within, specs_without_modules, worker_tags)
+                       specs_for_modules, specs_within, specs_without_modules, untaggable,
+                       worker_tags)
 from .uncommitted import find_uncommitted, stored_json, uncommitted_warning
 from .venvcheck import probe, requirement_files, venv_warning
 from .worker import run_odoo, stray_blocks, tail_lines
@@ -691,10 +692,22 @@ class Runner:
 
     def _specs(self, run_id: int, mode: str, args: dict, *, available: set[str], roots: list[str],
                changed: list[str], index: dict[str, ModuleInfo]) -> list[str]:
+        def warn_untaggable(modules) -> None:
+            for module in untaggable(modules, index)[1]:
+                self.store.add_warning(run_id, f"{module}: Odoo cannot name it in --test-tags (only letters, "
+                                               "digits and _ in a module name): its post_install tests "
+                                               "are not run (runbot runs them)")
+
+        if mode in ("full", "baseline"):
+            warn_untaggable(available)
+        if mode == "module" and untaggable(args["modules"], index)[0]:
+            raise RunError(f"Odoo cannot name {', '.join(untaggable(args['modules'], index)[0])} in "
+                           "--test-tags (only letters, digits and _ in a module name)")
         if mode == "full":
             return specs_for_modules(sorted(available))
         if mode == "changed":
             targets = (dependents(set(changed), roots, index) | set(changed)) & available
+            warn_untaggable(targets)
             if not targets:
                 self.store.add_warning(run_id, "no module changed compared to the base branch; "
                                                "nothing to run")

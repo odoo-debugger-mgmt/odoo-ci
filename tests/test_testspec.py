@@ -1,9 +1,11 @@
+from types import SimpleNamespace
+
 from odoo_ci.index import ModuleIndex
 from odoo_ci.index import TestClass as IndexedClass  # alias: pytest would try to collect TestClass
 from odoo_ci.manifest import scan_addons
 from odoo_ci.testspec import (at_install_specs, at_install_tags, changed_modules, module_for_path,
                               spec_modules, specs_for_failures, specs_for_modules,
-                              specs_without_modules, worker_tags)
+                              specs_without_modules, untaggable, worker_tags)
 
 
 def test_specs_for_modules():
@@ -123,3 +125,14 @@ def test_exclusions_alone_select_every_standard_test():
 def test_a_raw_tag_needs_every_client_module():
     assert at_install_specs(["odooci_stray"], {}) is None
     assert at_install_specs(["/a,post_install"], index_of(a=[("C", False)])) is None
+
+
+def test_a_module_odoo_cannot_name_in_test_tags_gets_no_spec(tmp_path):
+    """Odoo's TagsSelector takes `\\w+` module names: `/psae-x` is logged as `Invalid tag` by every
+    module load and selects nothing (feedback 2026-11-11: 140 errors per run)."""
+    assert specs_for_modules(["a", "psae-sol-pol-history", "b"]) == ["/a", "/b"]
+    for name in ("with_tests-x", "no-tests"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "with_tests-x" / "tests").mkdir()
+    index = {name: SimpleNamespace(path=tmp_path / name) for name in ("with_tests-x", "no-tests", "ok")}
+    assert untaggable(["ok", "no-tests", "with_tests-x"], index) == (["no-tests", "with_tests-x"], ["with_tests-x"])

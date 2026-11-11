@@ -9,8 +9,21 @@ from .index import ModuleIndex
 from .manifest import CONTAINER_DEPTH, ModuleInfo
 
 
+TAGGABLE = re.compile(r"\w+")  # a module name Odoo's TagsSelector accepts in --test-tags
+
+
 def specs_for_modules(modules) -> list[str]:
-    return [f"/{m}" for m in modules]
+    """`/m` for each module Odoo can name in --test-tags. Another one (a folder `psae-x`) is logged as
+    `Invalid tag` at every module load and selects nothing: it gets no spec (see `untaggable`)."""
+    return [f"/{m}" for m in modules if TAGGABLE.fullmatch(m)]
+
+
+def untaggable(modules, index: Mapping[str, ModuleInfo]) -> tuple[list[str], list[str]]:
+    """The modules Odoo cannot name in --test-tags, and those of them with a `tests` folder: their
+    post_install tests never run in odoo-ci (runbot's post_install build names no module and runs
+    them). Their at_install tests run in a full run's fresh-database part, which names no module."""
+    names = sorted(m for m in modules if not TAGGABLE.fullmatch(m))
+    return names, [m for m in names if m in index and (index[m].path / "tests").is_dir()]
 
 
 def specs_without_modules(specs: list[str], modules: set[str]) -> list[str]:
