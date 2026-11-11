@@ -729,3 +729,49 @@ def test_a_baseline_the_user_asks_for_replaces_a_queued_background_one(api):
     assert run["status"] == "cancelled"
     assert run["warnings"] == [f"replaced by run {manual} (odoo-ci baseline run)"]
     api.runner.block = False
+
+
+def test_stop_when_idle_waits_for_the_running_run_and_starts_no_other(tmp_path):
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    runner = FakeRunner(store)
+    runner.block = True
+    executor = Executor(store, runner)
+    executor.start()
+    first = store.create_run(pid, "full", {})
+    executor.wake()
+    assert runner.started.wait(5)
+    second = store.create_run(pid, "full", {})
+    done = threading.Event()
+
+    executor.stop_when_idle(lambda: True, done.set)
+
+    assert not done.wait(0.5)  # the running run is not cancelled
+    executor.cancel(first)  # ... it ends
+    assert done.wait(5)
+    assert store.get_run(second)["status"] == "queued"  # left for the next daemon
+    executor.stop()
+
+
+def test_stop_when_idle_also_waits_until_ready(tmp_path):
+    executor = Executor(Store(tmp_path / "s.sqlite"), FakeRunner(None))
+    executor.start()
+    ready, done = threading.Event(), threading.Event()
+
+    executor.stop_when_idle(ready.is_set, done.set)  # e.g. a fetch is running
+
+    assert not done.wait(0.5)
+    ready.set()
+    assert done.wait(5)
+    executor.stop()
+
+
+def test_shutdown_when_idle_and_restart(api, monkeypatch):
+    terminated = threading.Event()
+    api.http.app.state.stop = terminated.set
+
+    body = api.http.post("/shutdown", json={"when_idle": True, "restart": True}).json()
+
+    assert body == {"ok": True, "when_idle": True, "restart": True, "running": None, "fetching": False}
+    assert terminated.wait(5)
+    assert api.http.app.state.restart is True

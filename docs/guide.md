@@ -96,7 +96,9 @@ default 15; the failure says so and names the key).
   doctor` lists them with the exact install command for your venv. Doctor also lists the other
   packages of runbot's image (`aiosmtpd`, `paramiko`, `xmlsec`, …): without them Odoo skips the
   tests that need them.
-- After upgrading odoo-ci, run `odoo-ci daemon stop`: the next command starts the new daemon.
+- After upgrading odoo-ci or editing `config.toml`, run `odoo-ci daemon restart --when-idle`: the
+  daemon finishes the running run (no queued run starts meanwhile), then restarts with the new
+  code and settings. Without `--when-idle` (and with `daemon stop`) a running run is cancelled.
 
 ## The daily loop
 ```bash

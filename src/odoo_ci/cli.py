@@ -52,6 +52,7 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
                       ("odoo-ci sources fetch --no-wait",
                        "start it in the background; `odoo-ci sources status` follows it")],
     "daemon start": [("odoo-ci daemon start", "start it (other commands do it for you)")],
+    "daemon restart": [("odoo-ci daemon restart --when-idle", "after editing config.toml: restart once the running run is done")],
     "daemon stop": [("odoo-ci daemon stop", "stop it, e.g. after upgrading odoo-ci")],
     "daemon status": [("odoo-ci daemon status", "is it running?")],
     "config init": [("odoo-ci config init", "find odoo and enterprise checkouts by content under ~/odoo-dev, "
@@ -462,15 +463,40 @@ def daemon_start():
     typer.echo(f"daemon running (pid {_call(client, 'GET', '/health')['pid']})")
 
 
+WHEN_IDLE_HELP = ("Wait until the running run (and a running fetch) finishes; no queued run starts "
+                  "meanwhile. Without it a running run is cancelled.")
+
+
 @daemon_app.command("stop", epilog=_examples("daemon stop"))
-def daemon_stop():
-    """Stop the daemon; a running run is cancelled."""
+def daemon_stop(when_idle: bool = typer.Option(False, "--when-idle", help=WHEN_IDLE_HELP)):
+    """Stop the daemon; a running run is cancelled (unless --when-idle). Queued runs wait for the next start."""
     client = _get_client(warn_stale=False)  # stopping it is the fix the warning would suggest
     if not client.healthy():
         typer.echo("daemon not running")
         return
-    _call(client, "POST", "/shutdown")
-    typer.echo("daemon stopping")
+    body = _call(client, "POST", "/shutdown", json={"when_idle": when_idle, "restart": False})
+    typer.echo(_shutdown_text("stops", body))
+
+
+@daemon_app.command("restart", epilog=_examples("daemon restart"))
+def daemon_restart(when_idle: bool = typer.Option(False, "--when-idle", help=WHEN_IDLE_HELP)):
+    """Restart the daemon: it reads config.toml again and runs the installed odoo-ci code."""
+    client = _get_client(warn_stale=False)
+    if not client.healthy():
+        daemon_start()
+        return
+    body = _call(client, "POST", "/shutdown", json={"when_idle": when_idle, "restart": True})
+    typer.echo(_shutdown_text("restarts", body))
+
+
+def _shutdown_text(verb: str, body: dict) -> str:
+    running = body.get("running")
+    if body.get("when_idle") and running is not None:
+        return f"daemon {verb} when run {running} finishes (queued runs wait for the next daemon)"
+    if body.get("when_idle") and body.get("fetching"):
+        return f"daemon {verb} when the running fetch finishes"
+    cancelled = f"; run {running} is cancelled" if running is not None else ""
+    return f"daemon {verb} now{cancelled}"
 
 
 @daemon_app.command("status", epilog=_examples("daemon status"))

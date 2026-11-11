@@ -1033,3 +1033,12 @@ def test_config_init_json_with_nothing_found_says_where_to_look(target, tmp_path
     data = json.loads(result.stdout)
     assert result.exit_code == 2 and data["versions"] == {}
     assert data["next"] == "pass --root PATH where your odoo checkouts live (or --from odools.toml), then odoo-ci config init"
+
+
+def test_daemon_restart_when_idle_asks_the_daemon_to_restart_after_its_run(fake):
+    fake.responses[("POST", "/shutdown")] = {"ok": True, "when_idle": True, "restart": True, "running": 7}
+    result = runner.invoke(cli.app, ["daemon", "restart", "--when-idle"])
+    assert result.exit_code == 0, result.output
+    [kwargs] = [kw for method, path, kw in fake.calls if (method, path) == ("POST", "/shutdown")]
+    assert kwargs["json"] == {"when_idle": True, "restart": True}
+    assert "restarts when run 7 finishes" in result.output

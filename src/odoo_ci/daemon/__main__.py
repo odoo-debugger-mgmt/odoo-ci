@@ -8,6 +8,7 @@ from datetime import datetime
 
 import uvicorn
 
+from ..client import spawn_daemon
 from ..config import background_allowed, load_config
 from ..pgdb import PgAdmin, namespace
 from ..runner import Runner, code_key
@@ -40,12 +41,17 @@ def main() -> None:
     Fetcher(cfg, store, sources, jobs, scheduler=scheduler).start()
     state = cfg.data_dir / "daemon.json"
     state.write_text(json.dumps({"pid": os.getpid(), "port": cfg.daemon_port}))
+    app = create_app(cfg, store, executor, sources, jobs)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=cfg.daemon_port, log_level="warning"))
+    app.state.stop = lambda: setattr(server, "should_exit", True)  # /shutdown: no signal, the code below runs
     try:
-        uvicorn.run(create_app(cfg, store, executor, sources, jobs), host="127.0.0.1",
-                    port=cfg.daemon_port, log_level="warning")
+        server.run()
     finally:
         executor.stop()
         state.unlink(missing_ok=True)
+    if app.state.restart:  # `odoo-ci daemon restart`: the port is free now
+        logging.getLogger("odoo_ci").info("restarting")
+        spawn_daemon(cfg.data_dir)
 
 
 if __name__ == "__main__":

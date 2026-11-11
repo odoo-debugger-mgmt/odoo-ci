@@ -46,6 +46,14 @@ def daemon_env(environ) -> dict[str, str]:
             if k not in LOCAL_GIT_VARS and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
 
 
+def spawn_daemon(data_dir: Path) -> None:
+    """Start `python -m odoo_ci.daemon` in its own session, its output appended to daemon.log."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    with (data_dir / "daemon.log").open("ab") as out:
+        subprocess.Popen([sys.executable, "-m", "odoo_ci.daemon"], stdout=out, env=daemon_env(os.environ),
+                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+
+
 class DaemonClient:
     def __init__(self, cfg: Config, http: httpx.Client | None = None):
         self.cfg = cfg
@@ -70,11 +78,8 @@ class DaemonClient:
     def ensure_running(self) -> None:
         if self._external or self.healthy():
             return
-        self.cfg.data_dir.mkdir(parents=True, exist_ok=True)
         log = self.cfg.data_dir / "daemon.log"
-        with log.open("ab") as out:
-            subprocess.Popen([sys.executable, "-m", "odoo_ci.daemon"], stdout=out, env=daemon_env(os.environ),
-                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        spawn_daemon(self.cfg.data_dir)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             if self.healthy():

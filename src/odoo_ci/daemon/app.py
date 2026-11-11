@@ -34,8 +34,21 @@ class RunCreate(BaseModel):
     reuse: bool = True  # False: run even when an earlier run had the same inputs
 
 
+class Shutdown(BaseModel):
+    when_idle: bool = False  # after the running run (and a running fetch); no queued run starts
+    restart: bool = False  # then start a new daemon (new code, new config)
+
+
+def terminate() -> None:
+    """Without a server to stop (__main__ sets `app.state.stop`): a signal. uvicorn re-raises it after
+    its shutdown, so the code after `uvicorn.run` would not run."""
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
 def create_app(cfg: Config, store: Store, executor, sources, jobs) -> FastAPI:
     app = FastAPI(title="odoo-ci", version=__version__)
+    app.state.restart = False  # read by __main__ once the server stopped
+    app.state.stop = terminate  # __main__: the uvicorn server's should_exit
     started_at = time.time()
 
     @app.exception_handler(OdooCiError)
@@ -160,8 +173,19 @@ def create_app(cfg: Config, store: Store, executor, sources, jobs) -> FastAPI:
         return {"fetch": jobs.current()}
 
     @app.post("/shutdown")
-    def shutdown():
-        threading.Timer(0.2, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
-        return {"ok": True}
+    def shutdown(body: Shutdown | None = None):
+        body = body or Shutdown()
+        app.state.restart = body.restart
+        if body.when_idle:
+            def no_fetch() -> bool:
+                return (jobs.current() or {}).get("state") != "running"
+
+            running = executor.stop_when_idle(no_fetch, lambda: threading.Timer(0.2, app.state.stop).start())
+        else:
+            running = executor.running()
+            threading.Timer(0.2, app.state.stop).start()
+        fetching = (jobs.current() or {}).get("state") == "running"
+        return {"ok": True, "when_idle": body.when_idle, "restart": body.restart, "running": running,
+                "fetching": fetching}
 
     return app

@@ -25,6 +25,8 @@ class Executor:
         self._lock = threading.Lock()
         self._current: tuple[int, threading.Event, bool] | None = None  # run id, cancel, background
         self._preempted: set[int] = set()
+        self._when_idle: tuple[Callable[[], bool], Callable[[], None]] | None = None
+        self._held = False  # stop_when_idle: no run starts any more
         self._thread = threading.Thread(target=self._loop, name="odoo-ci-executor", daemon=True)
 
     def start(self) -> None:
@@ -38,6 +40,21 @@ class Executor:
                 self._preempted.add(current[0])
                 current[1].set()
         self._wake.set()
+
+    def stop_when_idle(self, ready: Callable[[], bool], then: Callable[[], None]) -> int | None:
+        """Start no other run; once none is running and `ready()` (no fetch running), call `then()`
+        once (the daemon exits). Queued runs stay queued for the next daemon. The running run's id,
+        or None."""
+        with self._lock:
+            self._held = True
+            self._when_idle = (ready, then)
+            running = self._current[0] if self._current else None
+        self._wake.set()
+        return running
+
+    def running(self) -> int | None:
+        with self._lock:
+            return self._current[0] if self._current else None
 
     def cancel(self, run_id: int) -> bool:
         """The user's cancel (`odoo-ci cancel`): marked in the run's `error`, so that a cancelled
@@ -63,6 +80,14 @@ class Executor:
 
     def _loop(self) -> None:
         while not self._stopping.is_set():
+            if self._held:
+                when_idle = self._when_idle
+                if when_idle is not None and when_idle[0]():
+                    self._when_idle = None
+                    when_idle[1]()
+                self._wake.wait(1)
+                self._wake.clear()
+                continue
             run_id = self.store.next_queued(background=self.may_run_background())
             if run_id is None:  # also a baseline waiting for its hours: checked again within a minute
                 self._wake.wait(5)
