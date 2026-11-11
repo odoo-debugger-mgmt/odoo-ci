@@ -26,11 +26,11 @@ args, one Odoo process) · `templates.py` (template DB per key) · `testspec.py`
 uv sync --extra dev --managed-python --python 3.12   # pyenv's 3.12.3 here lacks sqlite3
 uv run --extra dev python -m pytest -q              # unit + PostgreSQL tests
 ODOOCI_TEST_ODOO=/home/odoo/odoo-dev/odoo-18.0 ODOOCI_TEST_VENV=/home/odoo/odoo-dev/venv-18.0 \
-  ODOOCI_TEST_DATA=/home/odoo/Dev/.other/odoo-ci-testdata \
+  ODOOCI_TEST_DATA=/home/odoo/Dev/other/odoo-ci-testdata \
   uv run --extra dev python -m pytest -q             # + real Odoo (~20 min: run in the background)
 ```
 Other versions: add `ODOOCI_TEST_VERSION=16.0|17.0|19.0` with that version's paths (test data:
-`~/Dev/.other/odoo-ci-testdata-<v>`). `python -m pytest` because the `.venv` was created before the
+`~/Dev/other/odoo-ci-testdata-<v>`). `python -m pytest` because the `.venv` was created before the
 repo moved here (its script shebangs still name `~/Dev/odoo-ci`); `--extra dev` keeps pytest installed.
 
 ## Rules
@@ -38,7 +38,7 @@ repo moved here (its script shebangs still name `~/Dev/odoo-ci`); `--extra dev` 
 - Commit after each task; messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
   Stage files explicitly (never `git add -A`: `.mcp.json` and `.claude/` are local). Push only when the user asks.
 - Never modify developer checkouts (odoo, enterprise, client repos): read-only git, `git fetch`,
-  `git archive` only. Experiments on a client repo go in a clone (e.g. under `~/Dev/.other/odoo-ci-smoke`).
+  `git archive` only. Experiments on a client repo go in a clone (e.g. under `~/Dev/other/odoo-ci-smoke`).
 - Every database odoo-ci creates or drops starts with `odooci_`.
 - `bootstrap.py` imports only the stdlib at module level. Static analysis never imports Odoo.
 
@@ -66,8 +66,8 @@ repo moved here (its script shebangs still name `~/Dev/odoo-ci`); `--extra dev` 
 - Odoo sources: `~/odoo-dev/odoo-<v>`, `~/odoo-dev/enterprise-<v>`, venvs `~/odoo-dev/venv-<v>`
   (created by uv: no pip — use `uv pip install --python ~/odoo-dev/venv-<v>/bin/python …`).
 - Client repos: `~/Dev/custom/<repo>` (psae-aimshee, psae-al-gheena-pharma).
-- The user installs odoo-ci with `uv tool install --managed-python --python 3.12 /home/odoo/Dev/.other/odoo-ci`
+- The user installs odoo-ci with `uv tool install --managed-python --python 3.12 /home/odoo/Dev/other/odoo-ci`
   and runs it outside the sandbox; their config is `~/.config/odoo-ci/config.toml`.
-- This repo and its scratch data live under `~/Dev/.other/` (`odoo-ci`, `odoo-ci-testdata*`,
-  `odoo-ci-phase3`, `odoo-ci-smoke`). Runbot's source, for reference: `~/Dev/.other/runbot`
+- This repo and its scratch data live under `~/Dev/other/` (`odoo-ci`, `odoo-ci-testdata*`,
+  `odoo-ci-phase3`, `odoo-ci-smoke`). Runbot's source, for reference: `~/Dev/other/runbot`
   (read-only; findings in `docs/backlog.md`).

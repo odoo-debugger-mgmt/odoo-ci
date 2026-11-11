@@ -9,6 +9,14 @@ description: Run, read and fix Odoo tests locally with odoo-ci, the local change
 depend on) on this machine, from a cached database, in parallel. Always pass `--json` and
 parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 
+## In a sandboxed agent shell
+
+- Run `odoo-ci` commands outside the sandbox. They start and reach a daemon that writes under
+  `~/.local/share/odoo-ci` (inside Claude Code's sandbox: `Read-only file system: …/daemon.log`).
+- The sandbox gives `$TMPDIR` another path than an unsandboxed shell: `--json` output an
+  unsandboxed `odoo-ci` command saves there is not where the next sandboxed command looks. Pipe it
+  (`odoo-ci status N --json | jq …`) in the same command, or save it under the repo or `~/Dev`.
+
 ## The loop
 
 1. `odoo-ci run --json` (run it inside the client repo). Default mode `fast`: only the tests
@@ -79,6 +87,7 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 - `odoo-ci run --tags "/module:Class.test_method" --json`: an exact Odoo test-tags spec.
 - `odoo-ci run --failed --json`: rerun the failures of this repo's latest finished run.
 - `odoo-ci cancel N`, `odoo-ci sources status --json`, `odoo-ci daemon status`.
-- `odoo-ci baseline status --json`: is there a baseline for the current sources; `odoo-ci baseline run`: queue one.
+- `odoo-ci baseline status --json`: is there a baseline for the current sources; `odoo-ci baseline run`: queue one
+  (it goes ahead of background baselines, after the runs queued before it).
 - `odoo-ci doctor --json`: when a run fails with a setup error (no config, PostgreSQL, a venv, the
   daemon): each failing check has a `fix`; tell the user, do not change their machine yourself.
