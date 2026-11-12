@@ -475,6 +475,8 @@ def daemon_stop(when_idle: bool = typer.Option(False, "--when-idle", help=WHEN_I
         typer.echo("daemon not running")
         return
     body = _call(client, "POST", "/shutdown", json={"when_idle": when_idle, "restart": False})
+    if _older_daemon(client, body):
+        return
     if when_idle:
         typer.echo(_shutdown_text("stops", body))
         return
@@ -491,6 +493,9 @@ def daemon_restart(when_idle: bool = typer.Option(False, "--when-idle", help=WHE
         daemon_start()
         return
     body = _call(client, "POST", "/shutdown", json={"when_idle": when_idle, "restart": True})
+    if _older_daemon(client, body):
+        daemon_start()
+        return
     if when_idle:
         typer.echo(_shutdown_text("restarts", body))
         return
@@ -501,6 +506,17 @@ def daemon_restart(when_idle: bool = typer.Option(False, "--when-idle", help=WHE
               hint=f"`odoo-ci daemon start`; its log: {client.cfg.data_dir / 'daemon.log'}")
     cancelled = f"; run {body['running']} was cancelled" if body.get("running") is not None else ""
     typer.echo(f"daemon restarted (pid {pid}){cancelled}")
+
+
+def _older_daemon(client, body: dict) -> bool:
+    """A daemon from before `--when-idle` (its reply has no `when_idle`) stopped at once, cancelling a
+    running run, and does not restart itself: say so once it is gone."""
+    if "when_idle" in body:
+        return False
+    _wait_gone(client, body)
+    typer.echo("the daemon was an older odoo-ci: it stopped at once (no --when-idle, no restart; "
+               "`odoo-ci status` shows a run it cancelled)")
+    return True
 
 
 def _wait_gone(client, body: dict) -> None:

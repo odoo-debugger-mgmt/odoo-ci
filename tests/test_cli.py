@@ -1073,3 +1073,17 @@ def test_daemon_stop_fails_when_the_old_daemon_does_not_exit(fake, monkeypatch):
     monkeypatch.setattr(fake, "wait_gone", lambda pid, timeout=60: False)
     result = runner.invoke(cli.app, ["daemon", "stop"])
     assert result.exit_code == 2 and "kill 5" in result.output
+
+
+def test_restart_of_a_daemon_older_than_restart_starts_the_new_one(fake, monkeypatch):
+    """A daemon from before 2026-11-11 answers /shutdown with only `ok`: it ignores --when-idle and the
+    restart and stops at once. Say so, and start the new daemon."""
+    fake.responses[("POST", "/shutdown")] = {"ok": True}
+    fake.responses[("GET", "/health")] = {"pid": 9}
+    started = []
+    monkeypatch.setattr(fake, "ensure_running", lambda: started.append(True), raising=False)
+    result = runner.invoke(cli.app, ["daemon", "restart", "--when-idle"])
+    assert result.exit_code == 0, result.output
+    assert ("wait_gone", None, {}) in fake.calls and started
+    assert "older odoo-ci" in result.output and "stopped at once" in result.output
+    assert "daemon running (pid 9)" in result.output
