@@ -1,3 +1,6 @@
+import threading
+import time
+
 import pytest
 
 from odoo_ci.config import SourceRepo, VersionConfig
@@ -172,3 +175,140 @@ def test_a_pinned_tree_is_reexported_to_a_new_folder(setup, tmp_path):
     assert (again / "internal/inner/__manifest__.py").exists()
     assert not (pinned / "internal/inner/__manifest__.py").exists() and (pinned / "top").exists()
     assert sm.export_client_tree(project, sha) == (again, [])  # the valid -2 export is reused
+
+
+# --- exports and the two lanes: a niced export holds up nothing but its own folder ---------------------
+
+
+def blocking_export(monkeypatch, match):
+    """export_tree, held inside for the destinations whose name contains `match` until `release`."""
+    from odoo_ci import sources
+
+    real = sources.export_tree
+    entered, release = threading.Event(), threading.Event()
+
+    def export(repo, sha, dest, low_priority=False):
+        if match in dest.name:
+            entered.set()
+            assert release.wait(10)
+        return real(repo, sha, dest, low_priority=low_priority)
+
+    monkeypatch.setattr(sources, "export_tree", export)
+    return entered, release
+
+
+def client_project(tmp_path, name="client"):
+    repo = make_repo(tmp_path / name, {"top/__manifest__.py": manifest()})
+    return Project(repo, name, "18.0", "origin/main", RepoSettings()), git(repo, "rev-parse", "HEAD")
+
+
+def in_thread(fn, *args, **kw):
+    out = {}
+    thread = threading.Thread(target=lambda: out.setdefault("value", fn(*args, **kw)), daemon=True)
+    thread.start()
+    return thread, out
+
+
+def test_a_done_export_is_reused_while_another_export_runs(setup, tmp_path, monkeypatch):
+    cfg, _, _ = setup
+    sm = SourceManager(cfg)
+    snap = sm.current("18.0")
+    project, sha = client_project(tmp_path)
+    entered, release = blocking_export(monkeypatch, "client@")
+    slow, _ = in_thread(sm.export_client_tree, project, sha, low_priority=True)
+    assert entered.wait(5)
+
+    fast, out = in_thread(sm.current, "18.0", pin=True)
+    fast.join(3)
+
+    assert not fast.is_alive(), "a foreground run's sources waited for another folder's export"
+    assert out["value"] == snap
+    release.set()
+    slow.join(10)
+
+
+def test_exports_of_two_folders_run_at_once(setup, tmp_path, monkeypatch):
+    cfg, _, _ = setup
+    sm = SourceManager(cfg)
+    one, sha_one = client_project(tmp_path, "one")
+    two, sha_two = client_project(tmp_path, "two")
+    entered, release = blocking_export(monkeypatch, "one@")
+    slow, _ = in_thread(sm.export_client_tree, one, sha_one)
+    assert entered.wait(5)
+
+    other, out = in_thread(sm.export_client_tree, two, sha_two)
+    other.join(5)
+
+    assert not other.is_alive() and (out["value"][0] / "top").is_dir()
+    release.set()
+    slow.join(10)
+    assert not slow.is_alive()
+
+
+def test_the_same_folder_is_exported_once(setup, tmp_path, monkeypatch):
+    from odoo_ci import sources
+
+    cfg, _, _ = setup
+    sm = SourceManager(cfg)
+    project, sha = client_project(tmp_path)
+    entered, release = blocking_export(monkeypatch, "client@")
+    held, calls = sources.export_tree, []
+    monkeypatch.setattr(sources, "export_tree", lambda *a, **kw: calls.append(a[2]) or held(*a, **kw))
+    first, out_first = in_thread(sm.export_client_tree, project, sha)
+    assert entered.wait(5)
+    second, out_second = in_thread(sm.export_client_tree, project, sha)
+    time.sleep(0.2)
+    release.set()
+    first.join(10)
+    second.join(10)
+
+    assert out_first["value"] == out_second["value"] and len(calls) == 1
+
+
+def test_source_gc_does_not_wait_for_an_export_and_leaves_it_alone(setup, tmp_path, monkeypatch):
+    cfg, _, _ = setup
+    sm = SourceManager(cfg)
+    project, sha = client_project(tmp_path)
+    entered, release = blocking_export(monkeypatch, "client@")
+    slow, out = in_thread(sm.export_client_tree, project, sha)
+    assert entered.wait(5)
+
+    gc, removed = in_thread(sm.gc, set())
+    gc.join(3)
+
+    assert not gc.is_alive(), "the source gc waited for an export"
+    assert removed["value"] == []  # the folder being written is not garbage
+    release.set()
+    slow.join(10)
+    assert (out["value"][0] / "top").is_dir()
+    assert sm.gc(set()) == [out["value"][0]]
+
+
+def test_an_interrupted_export_is_not_taken_for_done(setup, tmp_path, monkeypatch):
+    """The daemon stops in the middle of an export (its thread is left behind, or git/tar is killed):
+    the half-written folder is never used as the export."""
+    from odoo_ci import sources
+
+    cfg, _, _ = setup
+    sm = SourceManager(cfg)
+    project, sha = client_project(tmp_path)
+    real = sources.export_tree
+
+    def interrupted(repo, sha, dest, low_priority=False):
+        dest.mkdir(parents=True)
+        (dest / "half").write_text("")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sources, "export_tree", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        sm.export_client_tree(project, sha)
+    assert not [p for p in sm.tree_root.iterdir() if (p / "half").exists()]  # cleaned up
+    leftover = sm.tree_root / f"client@{sha[:12]}.partial"  # left by a daemon that was killed
+    leftover.mkdir()
+    (leftover / sources.MARKER).write_text('{"warnings": ["stale"]}')
+    monkeypatch.setattr(sources, "export_tree", real)
+
+    path, warnings = sm.export_client_tree(project, sha)
+
+    assert path == sm.tree_root / f"client@{sha[:12]}" and warnings == [] and (path / "top").is_dir()
+    assert not (path / "half").exists()

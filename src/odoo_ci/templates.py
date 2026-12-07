@@ -403,7 +403,7 @@ class TemplateManager:
         head ones per project (databases, not rows: a carried-over row shares its database); per kept
         database only its newest row. Failed rows go after a day (they only cache the failure). A pinned
         database (a run has yet to clone it) stays, with its rows. The source exports no row names go too,
-        outside the guard: that gc waits for an export in progress, and a run's own exports are pinned."""
+        outside the guard (that gc skips the folders being written; a run's own exports are pinned)."""
         with self._guard:
             dropped, keep = self._gc()
         self.sources.gc(keep)
