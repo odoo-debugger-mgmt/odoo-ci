@@ -1,127 +1,272 @@
-"""Runs queued runs one at a time in a background thread."""
+"""Runs queued runs in two lanes (spec 2026-11-11-two-lanes): one thread and one run per lane.
+
+The foreground lane runs the user's runs (basechecks first); the background lane runs the scheduler's
+baselines, niced, with fewer workers, and starts one only when its gates are open (`background_hours`,
+`background_idle_minutes`, memory). Nothing preempts: a background run that has started ends early only
+through the memory floor, a manual baseline that replaces it, a cancel, or a daemon stop.
+"""
 from __future__ import annotations
 
+import dataclasses
 import logging
 import re
 import threading
 import time
 from collections.abc import Callable
 
-from ..store import Store, is_background
+from ..lanes import Lane
+from ..memory import MemoryGuard
+from ..store import BACKGROUND, FOREGROUND, Store
 from .scheduler import USER_CANCELLED
 
 _logger = logging.getLogger(__name__)
 
+IDLE_POLL = 5.0  # seconds between two looks at an empty queue (a wake() comes sooner)
+HOLD_POLL = 1.0  # seconds between two looks at the foreground lane while a retry waits for it
+
+
+@dataclasses.dataclass
+class _LaneState:
+    lane: Lane
+    wake: threading.Event = dataclasses.field(default_factory=threading.Event)
+    current: tuple[int, threading.Event] | None = None  # run id, its cancel
+    held: str | None = None  # why the lane's next run (or a step of its current one) waits
+    contended: bool = False  # background: the current run ran beside a foreground run
+    thread: threading.Thread | None = None
+
+
+def default_lanes() -> dict[str, Lane]:
+    """Lanes for an executor built without a config (tests): one worker each."""
+    return {FOREGROUND: Lane(FOREGROUND, 1, 0), BACKGROUND: Lane(BACKGROUND, 1, 0, niced=True)}
+
 
 class Executor:
-    def __init__(self, store: Store, runner, on_finished: Callable[[int], None] | None = None,
-                 may_run_background: Callable[[], bool] = lambda: True):
+    def __init__(self, store: Store, runner, on_finished: Callable[[int], None] | None = None, *,
+                 lanes: dict[str, Lane] | None = None, background_gate: Callable[[], str | None] = lambda: None,
+                 memory: MemoryGuard | None = None, retry_wait: float = 1800):
         self.store = store
         self.runner = runner
         self.on_finished = on_finished
-        self.may_run_background = may_run_background  # configured hours / idle time (spec §9)
-        self._wake = threading.Event()
+        self.background_gate = background_gate  # config.background_gate: hours / idle time, or None
+        self.memory = memory
+        self.retry_wait = retry_wait  # a background browser retry waits this long for an idle foreground
+        lanes = lanes or default_lanes()
+        self._lanes = {
+            FOREGROUND: _LaneState(lanes[FOREGROUND]),
+            BACKGROUND: _LaneState(dataclasses.replace(lanes[BACKGROUND], hold=self._hold,
+                                                       contended=self._contended)),
+        }
         self._stopping = threading.Event()
         self._lock = threading.Lock()
-        self._current: tuple[int, threading.Event, bool] | None = None  # run id, cancel, background
-        self._preempted: set[int] = set()
         self._when_idle: tuple[Callable[[], bool], Callable[[], None]] | None = None
-        self._held = False  # stop_when_idle: no run starts any more
-        self._thread = threading.Thread(target=self._loop, name="odoo-ci-executor", daemon=True)
+        self._held = False  # stop_when_idle: no run starts any more, in either lane
+        for name, state in self._lanes.items():
+            state.thread = threading.Thread(target=self._loop, args=(name,), name=f"odoo-ci-{name}", daemon=True)
 
     def start(self) -> None:
-        self._thread.start()
+        for state in self._lanes.values():
+            state.thread.start()
 
     def wake(self) -> None:
-        """New work is queued. An interactive run never waits behind a background run."""
-        with self._lock:
-            current = self._current
-            if current is not None and current[2] and self.store.has_queued_interactive():
-                self._preempted.add(current[0])
-                current[1].set()
-        self._wake.set()
+        """New work is queued (or a gate may have opened): both lanes look again."""
+        for state in self._lanes.values():
+            state.wake.set()
 
     def stop_when_idle(self, ready: Callable[[], bool], then: Callable[[], None]) -> int | None:
-        """Start no other run; once none is running and `ready()` (no fetch running), call `then()`
-        once (the daemon exits). Queued runs stay queued for the next daemon. The running run's id,
-        or None."""
+        """Start no other run in either lane; once neither runs one and `ready()` (no fetch running), call
+        `then()` once (the daemon exits). Queued runs stay queued for the next daemon. The running run's
+        id (foreground, else background), or None."""
         with self._lock:
             self._held = True
             self._when_idle = (ready, then)
-            running = self._current[0] if self._current else None
-        self._wake.set()
-        return running
+        self.wake()
+        return self.running()
 
     def running(self) -> int | None:
+        """The foreground lane's run, else the background lane's."""
+        running = self.running_all()
+        return running[0] if running else None
+
+    def running_all(self) -> list[int]:
+        """The runs in progress: foreground first."""
         with self._lock:
-            return self._current[0] if self._current else None
+            return [s.current[0] for s in (self._lanes[FOREGROUND], self._lanes[BACKGROUND]) if s.current]
+
+    def lanes_status(self) -> dict:
+        """Per lane: workers, the running run, how many runs are queued; the background lane's `held`."""
+        counts = self.store.lane_counts()
+        with self._lock:
+            out = {name: {"workers": s.lane.workers, "running": s.current[0] if s.current else None,
+                          "queued": counts[name]["queued"]} for name, s in self._lanes.items()}
+            out[BACKGROUND]["held"] = self._lanes[BACKGROUND].held
+        return out
 
     def cancel(self, run_id: int) -> bool:
-        """The user's cancel (`odoo-ci cancel`): marked in the run's `error`, so that a cancelled
-        baseline is not queued again at once (scheduler.USER_CANCELLED)."""
+        """The user's cancel (`odoo-ci cancel`), in either lane or the queue: marked in the run's `error`,
+        so that a cancelled baseline is not queued again at once (scheduler.USER_CANCELLED)."""
         with self._lock:
-            if self._current and self._current[0] == run_id:
-                self.store.update_run(run_id, error=USER_CANCELLED)
-                self._current[1].set()
-                return True
+            for state in self._lanes.values():
+                if state.current and state.current[0] == run_id:
+                    self.store.update_run(run_id, error=USER_CANCELLED)
+                    state.current[1].set()
+                    return True
         run = self.store.get_run(run_id)
         if run and run["status"] == "queued":
             self.store.update_run(run_id, status="cancelled", error=USER_CANCELLED, finished_at=time.time())
             return True
         return False
 
+    def replace(self, run_id: int, by_run: int) -> bool:
+        """`odoo-ci baseline run --replace`: cancel the running background baseline `run_id`; `by_run`
+        does the same work in the foreground lane. It is not queued again."""
+        with self._lock:
+            state = self._lanes[BACKGROUND]
+            if not state.current or state.current[0] != run_id:
+                return False
+            self.store.add_warning(run_id, f"replaced by run {by_run} (odoo-ci baseline run)")
+            state.current[1].set()
+            return True
+
     def stop(self, timeout: float = 30) -> None:
+        """Cancel both lanes' runs and join both threads, within one shared deadline."""
         self._stopping.set()
         with self._lock:
-            if self._current:
-                self._current[1].set()
-        self._wake.set()
-        self._thread.join(timeout)
+            for state in self._lanes.values():
+                if state.current:
+                    state.current[1].set()
+        self.wake()
+        deadline = time.monotonic() + timeout
+        for state in self._lanes.values():
+            if state.thread.is_alive():
+                state.thread.join(max(0.0, deadline - time.monotonic()))
 
-    def _loop(self) -> None:
+    # --- the lanes ---------------------------------------------------------------------------------------
+
+    def _loop(self, name: str) -> None:
+        state = self._lanes[name]
         while not self._stopping.is_set():
             if self._held:
-                when_idle = self._when_idle
-                if when_idle is not None and when_idle[0]():
-                    self._when_idle = None
-                    when_idle[1]()
-                self._wake.wait(1)
-                self._wake.clear()
+                self._maybe_idle()
+                self._sleep(state, 1)
                 continue
-            run_id = self.store.next_queued(background=self.may_run_background())
-            if run_id is None:  # also a baseline waiting for its hours: checked again within a minute
-                self._wake.wait(5)
-                self._wake.clear()
+            run_id = self.store.next_queued(name)
+            if run_id is None:
+                self._set_held(state, None)
+                self._sleep(state, IDLE_POLL)
                 continue
-            run = self.store.get_run(run_id)
+            if name == BACKGROUND:
+                reason = self._gate()
+                self._set_held(state, reason)
+                self.store.set_held_queued(BACKGROUND, reason)
+                if reason is not None:
+                    self._sleep(state, self.memory.check_every if self.memory else IDLE_POLL)
+                    continue
             cancel = threading.Event()
             with self._lock:
-                if is_background(run) and self.store.has_queued_interactive():
-                    continue  # an interactive run was queued since the pick: it goes first
-                self._current = (run_id, cancel, is_background(run))
+                if self._held or self._stopping.is_set():
+                    continue
+                state.current = (run_id, cancel)
+                if name == BACKGROUND:
+                    state.contended = self._lanes[FOREGROUND].current is not None
+                elif self._lanes[BACKGROUND].current is not None:
+                    self._lanes[BACKGROUND].contended = True
+            watchdog = self._watch(run_id, cancel) if name == BACKGROUND and self.memory else None
             try:
-                self.runner.execute(run_id, cancel)
+                self.runner.execute(run_id, cancel, state.lane)
             except Exception:
-                _logger.exception("run %s crashed the executor", run_id)
+                _logger.exception("run %s crashed the %s lane", run_id, name)
             finally:
+                if watchdog is not None:
+                    watchdog.set()
                 with self._lock:
-                    self._current = None
-                    preempted = run_id in self._preempted
-                    self._preempted.discard(run_id)
-            final = self.store.get_run(run_id)
-            if preempted and (final["status"] != "cancelled" or final["error"] == USER_CANCELLED):
-                preempted = False  # it finished before the cancel took effect, or the user cancelled it
-            if preempted and self.store.pending_baseline(run["project_id"]):
-                self.store.add_warning(run_id, "preempted by an interactive run; another baseline is already queued")
-                preempted = False  # not requeued: two baselines would run
-            elif preempted and not self._stopping.is_set():
-                new_id = self.store.create_run(run["project_id"], run["mode"], run["args"])
-                self.store.add_warning(run_id, f"preempted by an interactive run; requeued as run {new_id}")
-            elif self.on_finished is not None:
+                    state.current = None
+                    state.held = None
+            if self.on_finished is not None:
                 try:
                     self.on_finished(run_id)
                 except Exception:
                     _logger.exception("after-run hook failed for run %s", run_id)
+            self._lanes[BACKGROUND].wake.set()  # the idle gate and a waiting retry look again
+
+    def _sleep(self, state: _LaneState, seconds: float) -> None:
+        state.wake.wait(seconds)
+        state.wake.clear()
+
+    def _maybe_idle(self) -> None:
+        with self._lock:
+            when_idle = self._when_idle
+            if when_idle is None or any(s.current for s in self._lanes.values()) or not when_idle[0]():
+                return
+            self._when_idle = None
+        when_idle[1]()
+
+    def _gate(self) -> str | None:
+        """Why the background lane may not start a run now, or None."""
+        reason = self.background_gate()
+        if reason is None and self.memory is not None and not self.memory.ok_to_start():
+            reason = "memory"
+        return reason
+
+    def _set_held(self, state: _LaneState, reason: str | None) -> None:
+        with self._lock:
+            state.held = reason
+
+    # --- what the background lane's runs ask (lanes.Lane.hold / contended) --------------------------------
+
+    def _contended(self, run_id: int) -> bool:
+        with self._lock:
+            state = self._lanes[BACKGROUND]
+            return bool(state.current and state.current[0] == run_id and state.contended)
+
+    def _foreground_idle(self) -> bool:
+        with self._lock:
+            busy = self._lanes[FOREGROUND].current is not None
+        return not busy and self.store.next_queued(FOREGROUND) is None
+
+    def _hold(self, run_id: int, cancel: threading.Event, step: str) -> None:
+        """Before a step of a background run: "retry" waits up to `retry_wait` for an idle foreground lane,
+        then (as "process") for the memory start gate. Returns at once when `cancel` is set."""
+        state = self._lanes[BACKGROUND]
+        try:
+            if step == "retry":
+                deadline = time.monotonic() + self.retry_wait
+                while not cancel.is_set() and not self._foreground_idle() and time.monotonic() < deadline:
+                    self._hold_as(state, run_id, "foreground_busy")
+                    cancel.wait(min(HOLD_POLL, max(0.0, deadline - time.monotonic())))
+            while self.memory is not None and not cancel.is_set() and not self.memory.ok_to_start():
+                self._hold_as(state, run_id, "memory")
+                cancel.wait(self.memory.check_every)
+        finally:
+            if state.held is not None:
+                self._hold_as(state, run_id, None)
+
+    def _hold_as(self, state: _LaneState, run_id: int, reason: str | None) -> None:
+        if state.held != reason:
+            self._set_held(state, reason)
+            self.store.update_run(run_id, held=reason)
+
+    def _watch(self, run_id: int, cancel: threading.Event) -> threading.Event:
+        """The memory floor: sampled while the background run runs; below `stop_gb` for `grace` seconds,
+        the run is cancelled (not queued again at once: the scheduler's next trigger queues it)."""
+        done = threading.Event()
+        memory = self.memory
+
+        def watch() -> None:
+            low_since = None
+            while not done.wait(memory.sample_every) and not cancel.is_set():
+                reading = memory.low()
+                if reading is None:
+                    low_since = None
+                    continue
+                low_since = low_since if low_since is not None else time.monotonic()
+                if time.monotonic() - low_since >= memory.grace:
+                    self.store.update_run(run_id, error=f"stopped: memory low ({reading:.1f} GB available; "
+                                                        f"needs {memory.stop_gb:g} GB)")
+                    cancel.set()
+                    return
+
+        threading.Thread(target=watch, name=f"odoo-ci-memory-{run_id}", daemon=True).start()
+        return done
 
 
 LEGACY_DB = re.compile(r"odooci_run_\d+(_w\d+|_ati|_retry)?|odooci_tmp_[0-9a-f]{16}")  # before 2026-11-03
@@ -136,3 +281,4 @@ def startup_cleanup(store: Store, pg, tag: str) -> dict:
     for db in dropped:
         pg.drop(db)
     return {"aborted": aborted, "dropped": dropped}
+

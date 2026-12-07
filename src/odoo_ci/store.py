@@ -278,23 +278,11 @@ class Store:
                                (str(project_root), limit))
         return [self._with_counts(r) for r in rows]
 
-    def next_queued(self, lane: str | None = None, background: bool = True) -> int | None:
-        """The next run of `lane` (store.LANES): foreground basechecks first, then by id. Without a lane (one
-        queue, before two lanes): interactive runs first, then background runs unless `background=False`."""
-        if lane is not None:
-            rows = self._query(f"SELECT id FROM runs WHERE status = 'queued' AND {_lane_sql(lane)} "
-                               f"ORDER BY {_LANE_ORDER} LIMIT 1")
-            return rows[0]["id"] if rows else None
-        only = "" if background else f"AND NOT {BACKGROUND_SQL} "
-        rows = self._query(f"SELECT id FROM runs WHERE status = 'queued' {only}ORDER BY "
-                           f"CASE WHEN {BACKGROUND_SQL} THEN 1 ELSE 0 END, id LIMIT 1")
+    def next_queued(self, lane: str) -> int | None:
+        """The next run of `lane` (store.LANES): foreground basechecks first, then by id."""
+        rows = self._query(f"SELECT id FROM runs WHERE status = 'queued' AND {_lane_sql(lane)} "
+                           f"ORDER BY {_LANE_ORDER} LIMIT 1")
         return rows[0]["id"] if rows else None
-
-    def last_interactive_activity(self) -> float | None:
-        """When the latest interactive run was queued or finished (background runs wait for idle time)."""
-        rows = self._query("SELECT MAX(MAX(created_at, COALESCE(finished_at, 0))) AS t FROM runs "
-                           f"WHERE mode NOT IN ({_IN(BACKGROUND_MODES)})")
-        return rows[0]["t"] if rows else None
 
     def foreground_last_active(self, now: float) -> float | None:
         """The foreground lane's last activity (the idle gate counts from it): `now` while one of its runs is
@@ -344,13 +332,10 @@ class Store:
                            f"{_lane_sql(BACKGROUND, 'r.')} ORDER BY r.id DESC LIMIT 1", (project_id,))
         return self._with_counts(rows[0]) if rows else None
 
-    def has_queued_interactive(self) -> bool:
-        return bool(self._query(f"SELECT 1 FROM runs WHERE status = 'queued' AND NOT {BACKGROUND_SQL} LIMIT 1"))
-
     def replace_background_baselines(self, project_id: int, by_run: int) -> list[int]:
         """Cancel the project's queued background baselines: `by_run`, a baseline the user asked
-        for, does the same work first. One the executor already started is not touched (the new
-        run preempts it, and it is not queued again while `by_run` is pending)."""
+        for, does the same work first. One already running is the user's choice (Executor.replace, or
+        kept: then no `by_run`)."""
         with self._lock:
             ids = [r["id"] for r in self._db.execute(
                 f"SELECT id FROM runs WHERE project_id = ? AND status = 'queued' AND id != ? AND {BACKGROUND_SQL}",

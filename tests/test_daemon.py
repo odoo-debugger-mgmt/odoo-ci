@@ -30,7 +30,7 @@ class FakeRunner:
         self.started = threading.Event()
         self.saw_cancel = None
 
-    def execute(self, run_id, cancel):
+    def execute(self, run_id, cancel, lane=None):
         self.store.update_run(run_id, status="running")
         self.started.set()
         if self.block:
@@ -260,24 +260,6 @@ def test_basecheck_needs_a_source_run(api):
     assert create(api, mode="basecheck").status_code == 400
 
 
-def test_interactive_run_preempts_a_background_baseline(api):
-    api.runner.block = True
-    pid = api.store.upsert_project(api.repo, api.repo.name, "18.0")
-    baseline = api.store.create_run(pid, "baseline", {"background": True})  # the scheduler's
-    api.executor.wake()
-    assert api.runner.started.wait(5)
-    api.runner.block = False
-
-    interactive = create(api, mode="full").json()["run_id"]
-
-    wait_for(api, interactive, {"failed"})
-    run = api.http.get(f"/runs/{baseline}").json()
-    assert run["status"] == "cancelled"
-    assert run["warnings"][0].startswith("preempted by an interactive run; requeued as run ")
-    requeued = int(run["warnings"][0].rsplit(" ", 1)[1])
-    assert api.http.get(f"/runs/{requeued}").json()["mode"] == "baseline"
-
-
 def test_finished_runs_are_reported_to_the_hook(tmp_path):
     store = Store(tmp_path / "s.sqlite")
     pid = store.upsert_project(tmp_path, "p", "18.0")
@@ -404,7 +386,7 @@ def test_executor_leaves_a_baseline_queued_outside_its_hours(tmp_path):
     store = Store(tmp_path / "s.sqlite")
     pid = store.upsert_project(tmp_path, "p", "18.0")
     seen = []
-    executor = Executor(store, FakeRunner(store), on_finished=seen.append, may_run_background=lambda: False)
+    executor = Executor(store, FakeRunner(store), on_finished=seen.append, background_gate=lambda: "background_hours")
     executor.start()
     baseline = store.create_run(pid, "baseline", {"background": True})  # queued by the scheduler
     asked = store.create_run(pid, "baseline", {})  # `odoo-ci baseline run`: the user wants it now
@@ -415,7 +397,7 @@ def test_executor_leaves_a_baseline_queued_outside_its_hours(tmp_path):
         time.sleep(0.05)
     executor.stop()
     assert seen == [asked, fast]  # the user's runs, in the order they were asked for
-    assert store.get_run(baseline)["status"] == "queued"
+    assert store.get_run(baseline)["status"] == "queued" and store.get_run(baseline)["held"] == "background_hours"
 
 
 class OrderRunner(FakeRunner):
@@ -424,11 +406,11 @@ class OrderRunner(FakeRunner):
         self.order = []
         self.on_execute = on_execute
 
-    def execute(self, run_id, cancel):
+    def execute(self, run_id, cancel, lane=None):
         self.order.append(run_id)
         if self.on_execute:
             self.on_execute(run_id, cancel)
-        super().execute(run_id, cancel)
+        super().execute(run_id, cancel, lane)
 
 
 def run_until(executor, seen, wanted, timeout=5):
@@ -438,46 +420,6 @@ def run_until(executor, seen, wanted, timeout=5):
     while not set(wanted) <= set(seen) and time.monotonic() < deadline:
         time.sleep(0.05)
     executor.stop()
-
-
-def test_an_interactive_run_queued_while_a_baseline_is_taken_runs_first(tmp_path):
-    store = Store(tmp_path / "s.sqlite")
-    pid = store.upsert_project(tmp_path, "p", "18.0")
-    baseline = store.create_run(pid, "baseline", {"background": True})
-    later = []
-    original = store.next_queued
-
-    def racing_next_queued(**kw):
-        picked = original(**kw)
-        if picked == baseline and not later:  # an interactive run arrives right after the pick
-            later.append(store.create_run(pid, "fast", {}))
-        return picked
-
-    store.next_queued = racing_next_queued
-    seen = []
-    runner = OrderRunner(store)
-    run_until(Executor(store, runner, on_finished=seen.append), seen, [baseline, *later])
-    assert runner.order == [later[0], baseline]
-
-
-def test_a_baseline_that_finished_as_it_was_preempted_is_not_requeued(tmp_path):
-    store = Store(tmp_path / "s.sqlite")
-    pid = store.upsert_project(tmp_path, "p", "18.0")
-    baseline = store.create_run(pid, "baseline", {"background": True})
-    holder = {}
-
-    def interactive_arrives(run_id, cancel):
-        if run_id == baseline:
-            holder["fast"] = store.create_run(pid, "fast", {})
-            holder["executor"].wake()  # preempts: sets cancel, but this runner finishes anyway
-
-    seen = []
-    executor = Executor(store, OrderRunner(store, interactive_arrives), on_finished=seen.append)
-    holder["executor"] = executor
-    run_until(executor, seen, [baseline])
-    assert baseline in seen
-    assert [r["id"] for r in store.list_runs() if r["mode"] == "baseline"] == [baseline]
-    assert store.get_run(baseline)["status"] == "failed"
 
 
 def test_baseline_status_does_not_touch_the_project_or_export_sources(api):
@@ -544,35 +486,6 @@ def test_the_daily_tick_skips_the_sources_while_a_job_runs(tmp_path):
     assert set(json.loads(store.get_meta("last_fetch_results"))) == {"18.0/odoo", "project/psae-acme"}
 
 
-def test_a_users_cancel_during_a_preemption_is_not_undone(tmp_path):
-    store = Store(tmp_path / "s.sqlite")
-    pid = store.upsert_project(tmp_path, "p", "18.0")
-    baseline = store.create_run(pid, "baseline", {"background": True})
-    holder = {}
-
-    def cancel_and_preempt(run_id, cancel):
-        if run_id == baseline:
-            holder["executor"].cancel(baseline)  # the user's cancel
-            holder["fast"] = store.create_run(pid, "fast", {})
-            holder["executor"].wake()  # and a preempting interactive run at the same moment
-        else:
-            runner.block = False  # the fast run finishes normally
-
-    runner = OrderRunner(store, cancel_and_preempt)
-    runner.block = True
-    seen = []
-    executor = Executor(store, runner, on_finished=seen.append)
-    holder["executor"] = executor
-    executor.start()
-    executor.wake()
-    deadline = time.monotonic() + 5
-    while holder.get("fast") not in seen and time.monotonic() < deadline:
-        time.sleep(0.05)
-    executor.stop()
-    assert holder["fast"] in seen
-    assert [r["id"] for r in store.list_runs() if r["mode"] == "baseline"] == [baseline]
-
-
 def test_runs_filter_normalizes_a_known_projects_path(api, tmp_path):
     gone = tmp_path / "deleted-worktree"
     pid = api.store.upsert_project(gone, "deleted-worktree", "18.0")  # its folder no longer exists
@@ -580,45 +493,6 @@ def test_runs_filter_normalizes_a_known_projects_path(api, tmp_path):
     for spelling in (f"{gone}/", f"{tmp_path}/./deleted-worktree", f"{tmp_path}//deleted-worktree/"):
         listed = api.http.get("/runs", params={"repo": spelling}).json()
         assert [r["id"] for r in listed["runs"]] == [run_id], spelling
-
-
-def test_a_preempted_baseline_is_not_requeued_when_another_is_queued(tmp_path):
-    store = Store(tmp_path / "s.sqlite")
-    pid = store.upsert_project(tmp_path, "p", "18.0")
-    baseline = store.create_run(pid, "baseline", {"background": True})
-    holder = {}
-
-    def meanwhile(run_id, cancel):
-        if run_id == baseline:
-            holder["other"] = store.create_run(pid, "baseline", {"background": True})  # the fetcher's
-            holder["fast"] = store.create_run(pid, "fast", {})
-            holder["executor"].wake()
-        else:
-            runner.block = False
-
-    runner = OrderRunner(store, meanwhile)
-    runner.block = True
-    seen = []
-    executor = Executor(store, runner, on_finished=seen.append)
-    holder["executor"] = executor
-    executor.start()
-    executor.wake()
-    deadline = time.monotonic() + 5
-    while holder.get("fast") not in seen and time.monotonic() < deadline:
-        time.sleep(0.05)
-    executor.stop()
-    assert sorted(r["id"] for r in store.list_runs() if r["mode"] == "baseline") == [baseline, holder["other"]]
-
-
-def test_last_interactive_activity_ignores_background_runs(tmp_path):
-    store = Store(tmp_path / "s.sqlite")
-    pid = store.upsert_project(tmp_path, "p", "18.0")
-    assert store.last_interactive_activity() is None
-    store.create_run(pid, "baseline", {})
-    assert store.last_interactive_activity() is None
-    fast = store.create_run(pid, "fast", {})
-    store.update_run(fast, finished_at=time.time() + 100)
-    assert store.last_interactive_activity() >= time.time() + 50
 
 
 def mock_client(cfg, handler):
@@ -711,36 +585,6 @@ def test_health_says_whether_the_daemon_has_an_ssh_agent(api, monkeypatch):
     assert api.http.get("/health").json()["ssh_agent"] is True
     monkeypatch.delenv("SSH_AUTH_SOCK")
     assert api.http.get("/health").json()["ssh_agent"] is False
-
-
-def test_a_baseline_the_user_asked_for_preempts_a_background_one_without_requeueing_it(tmp_path):
-    store = Store(tmp_path / "s.sqlite")
-    pid = store.upsert_project(tmp_path, "p", "18.0")
-    background = store.create_run(pid, "baseline", {"background": True})
-    holder = {}
-
-    def meanwhile(run_id, cancel):
-        if run_id == background:
-            holder["manual"] = store.create_run(pid, "baseline", {})  # `odoo-ci baseline run`
-            holder["executor"].wake()
-        else:
-            runner.block = False
-
-    runner = OrderRunner(store, meanwhile)
-    runner.block = True
-    seen = []
-    executor = Executor(store, runner, on_finished=seen.append)
-    holder["executor"] = executor
-    executor.start()
-    executor.wake()
-    deadline = time.monotonic() + 5
-    while holder.get("manual") not in seen and time.monotonic() < deadline:
-        time.sleep(0.05)
-    executor.stop()
-    assert holder["manual"] in seen
-    assert store.get_run(background)["status"] == "cancelled"
-    assert "another baseline is already queued" in store.get_run(background)["warnings"][0]
-    assert sorted(r["id"] for r in store.list_runs() if r["mode"] == "baseline") == [background, holder["manual"]]
 
 
 def test_a_baseline_the_user_asks_for_replaces_a_queued_background_one(api):
@@ -863,7 +707,7 @@ class HangingRunner:
     def __init__(self, cfg, store, *args):
         self.store = store
 
-    def execute(self, run_id, cancel):  # as Runner.execute: a cancel ends the run "cancelled"
+    def execute(self, run_id, cancel, lane=None):  # as Runner.execute: a cancel ends the run "cancelled"
         self.store.update_run(run_id, status="running", phase="tests")
         env = OdooEnv(python=Path(sys.executable), odoo_src=TMP, addons_path=[], data_dir=TMP,
                       pg=PostgresConfig(), version="18.0", demo=None)
@@ -948,3 +792,381 @@ def test_a_signal_stops_the_daemon_like_shutdown(tmp_path, sig):
     assert not (data / "daemon.json").exists(), log_text
     assert store.get_run(run_id)["status"] == "cancelled", log_text  # as with /shutdown
     _until(lambda: all(map(_gone, (odoo, chrome, ssh_pid))), 10, "Odoo, Chrome or git's ssh outlived the daemon")
+
+
+# --- two lanes (spec 2026-11-11-two-lanes) ---------------------------------------------------------------
+
+
+class LaneRunner:
+    """A runner whose runs block until released or cancelled. `steps[run_id]`: the holds the run asks for
+    first (lane.wait), as the real runner does before its Odoo processes and its browser retry."""
+
+    def __init__(self, store, steps=None):
+        self.store = store
+        self.steps = steps if steps is not None else {}
+        self.lanes, self.cancelled, self.contended, self.held_during = {}, set(), {}, {}
+        self.release: dict[int, threading.Event] = {}
+        self.started: dict[int, threading.Event] = {}
+        self.holds_done: dict[int, threading.Event] = {}
+        self._lock = threading.Lock()
+
+    def _event(self, table, run_id):
+        with self._lock:
+            return table.setdefault(run_id, threading.Event())
+
+    def wait_started(self, run_id, timeout=5):
+        assert self._event(self.started, run_id).wait(timeout), f"run {run_id} never started"
+
+    def finish(self, run_id):
+        self._event(self.release, run_id).set()
+
+    def execute(self, run_id, cancel, lane=None):
+        self.lanes[run_id] = lane.name
+        self.store.update_run(run_id, status="running", held=None)
+        self._event(self.started, run_id).set()
+        for step in self.steps.get(run_id, ()):
+            lane.wait(run_id, cancel, step)
+        self._event(self.holds_done, run_id).set()
+        release = self._event(self.release, run_id)
+        while not release.is_set() and not cancel.is_set():
+            cancel.wait(0.02)
+        self.contended[run_id] = lane.is_contended(run_id)
+        if cancel.is_set():
+            self.cancelled.add(run_id)
+            self.store.update_run(run_id, status="cancelled", finished_at=time.time())
+        else:
+            self.store.update_run(run_id, status="passed", finished_at=time.time())
+
+
+def lanes_setup(tmp_path, steps=None, **executor_kw):
+    from odoo_ci.lanes import make_lanes
+
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    runner = LaneRunner(store, steps)
+    seen = []
+    lanes = make_lanes(make_config(tmp_path / "data", workers=5, background_workers=2))
+    executor = Executor(store, runner, on_finished=seen.append, lanes=lanes, **executor_kw)
+    return SimpleNamespace(store=store, pid=pid, runner=runner, seen=seen, executor=executor)
+
+
+def until(condition, timeout=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def background(t):
+    return t.store.create_run(t.pid, "baseline", {"background": True})  # the scheduler's
+
+
+def test_a_foreground_run_starts_while_a_background_run_runs(tmp_path):
+    t = lanes_setup(tmp_path)
+    bg = background(t)
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(bg)
+
+    fg = t.store.create_run(t.pid, "full", {})
+    t.executor.wake()
+    t.runner.wait_started(fg)
+
+    assert t.store.get_run(bg)["status"] == "running"
+    assert t.runner.lanes == {bg: "background", fg: "foreground"}
+    assert sorted(t.executor.running_all()) == [bg, fg] and t.executor.running() == fg
+    t.runner.finish(fg)
+    t.runner.finish(bg)
+    assert until(lambda: set(t.seen) == {bg, fg})
+    t.executor.stop()
+    assert bg not in t.runner.cancelled
+
+
+def test_gates_hold_only_the_background_lane(tmp_path):
+    gate = ["background_idle_minutes"]
+    t = lanes_setup(tmp_path, background_gate=lambda: gate[0])
+    bg = background(t)
+    fast = t.store.create_run(t.pid, "fast", {})
+    t.runner.finish(fast)
+    t.executor.start()
+    t.executor.wake()
+
+    assert until(lambda: fast in t.seen)
+    assert until(lambda: t.store.get_run(bg)["held"] == "background_idle_minutes")
+    assert t.store.get_run(bg)["status"] == "queued"
+    assert t.executor.lanes_status()["background"]["held"] == "background_idle_minutes"
+
+    gate[0] = None
+    t.executor.wake()
+    t.runner.wait_started(bg)
+    assert t.store.get_run(bg)["held"] is None
+    t.executor.stop()
+
+
+def test_basechecks_go_before_other_queued_foreground_runs(tmp_path):
+    t = lanes_setup(tmp_path)
+    full = t.store.create_run(t.pid, "full", {})
+    check = t.store.create_run(t.pid, "basecheck", {"from_run": full})
+    for run_id in (full, check):
+        t.runner.finish(run_id)
+
+    t.executor.start()
+    t.executor.wake()
+
+    assert until(lambda: len(t.seen) == 2)
+    t.executor.stop()
+    assert t.seen == [check, full]
+
+
+def test_cancel_finds_a_run_in_either_lane(tmp_path):
+    from odoo_ci.daemon.scheduler import USER_CANCELLED
+
+    t = lanes_setup(tmp_path)
+    bg = background(t)
+    fg = t.store.create_run(t.pid, "full", {})
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(bg)
+    t.runner.wait_started(fg)
+    queued = t.store.create_run(t.pid, "fast", {})
+
+    assert t.executor.cancel(queued) and t.store.get_run(queued)["status"] == "cancelled"
+    assert t.executor.cancel(bg) and t.executor.cancel(fg)
+    assert until(lambda: t.runner.cancelled == {bg, fg})
+    assert t.store.get_run(bg)["error"] == USER_CANCELLED
+    assert not t.executor.cancel(9999)
+    t.executor.stop()
+
+
+def test_stop_cancels_both_lanes_within_the_deadline(tmp_path):
+    t = lanes_setup(tmp_path)
+    bg = background(t)
+    fg = t.store.create_run(t.pid, "full", {})
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(bg)
+    t.runner.wait_started(fg)
+
+    started = time.monotonic()
+    t.executor.stop(timeout=5)
+
+    assert time.monotonic() - started < 3
+    assert t.runner.cancelled == {bg, fg}
+    assert t.executor.running_all() == []
+
+
+def test_stop_ends_a_run_waiting_in_a_hold(tmp_path):
+    bg_steps = {}
+    t = lanes_setup(tmp_path, steps=bg_steps)
+    fg = t.store.create_run(t.pid, "full", {})
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(fg)
+    bg = background(t)
+    bg_steps[bg] = ["retry"]  # waits for an idle foreground lane (up to 30 min)
+    t.executor.wake()
+    assert until(lambda: t.store.get_run(bg)["held"] == "foreground_busy")
+
+    started = time.monotonic()
+    t.executor.stop(timeout=5)
+
+    assert time.monotonic() - started < 3
+    assert bg in t.runner.cancelled
+
+
+def test_stop_when_idle_waits_for_both_lanes_and_the_fetch(tmp_path):
+    t = lanes_setup(tmp_path)
+    bg = background(t)
+    fg = t.store.create_run(t.pid, "full", {})
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(bg)
+    t.runner.wait_started(fg)
+    later = t.store.create_run(t.pid, "fast", {})
+    fetching = [True]
+    done = threading.Event()
+
+    assert t.executor.stop_when_idle(lambda: not fetching[0], done.set) == fg
+    t.runner.finish(fg)
+    assert until(lambda: fg in t.seen)
+    assert not done.wait(0.5)  # the background baseline is waited for, not cancelled
+    t.runner.finish(bg)
+    assert until(lambda: bg in t.seen)
+    assert not done.wait(0.5)  # the fetch
+    fetching[0] = False
+
+    assert done.wait(5)
+    t.executor.stop()
+    assert t.store.get_run(later)["status"] == "queued" and bg not in t.runner.cancelled
+
+
+def memory_guard(readings, **kw):
+    from odoo_ci.memory import MemoryGuard
+
+    return MemoryGuard(6, 2, read=lambda: readings[0], **{"check_every": 0.05, "sample_every": 0.05,
+                                                          "grace": 0.3, **kw})
+
+
+def test_memory_start_gate_holds_the_background_run(tmp_path):
+    memory = [4.1]
+    t = lanes_setup(tmp_path, memory=memory_guard(memory))
+    bg = background(t)
+    fast = t.store.create_run(t.pid, "fast", {})
+    t.runner.finish(fast)
+    t.executor.start()
+    t.executor.wake()
+
+    assert until(lambda: fast in t.seen)  # the foreground lane has no memory gate
+    assert until(lambda: t.store.get_run(bg)["held"] == "memory")
+    assert t.store.get_run(bg)["status"] == "queued"
+
+    memory[0] = 8.0
+    t.runner.wait_started(bg)
+    t.executor.stop()
+
+
+def test_a_background_process_waits_for_the_start_gate(tmp_path):
+    from odoo_ci.memory import MemoryGuard
+
+    memory, reads = [4.0], []
+
+    def read():
+        reads.append(1)
+        return 8.0 if len(reads) == 1 else memory[0]  # the run starts; then memory drops before a process
+
+    steps = {}
+    t = lanes_setup(tmp_path, steps=steps, memory=MemoryGuard(6, 2, read=read, check_every=0.05,
+                                                              sample_every=0.05))
+    bg = background(t)
+    steps[bg] = ["process"]
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(bg)
+    assert until(lambda: t.store.get_run(bg)["held"] == "memory")
+    assert not t.runner._event(t.runner.holds_done, bg).is_set()
+
+    memory[0] = 8.0
+
+    assert t.runner._event(t.runner.holds_done, bg).wait(5)
+    assert t.store.get_run(bg)["held"] is None
+    t.executor.stop()
+
+
+def test_low_memory_for_the_grace_period_cancels_the_background_run(tmp_path):
+    memory = [8.0]
+    t = lanes_setup(tmp_path, memory=memory_guard(memory))
+    bg = background(t)
+    fg = t.store.create_run(t.pid, "full", {})
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(bg)
+    t.runner.wait_started(fg)
+
+    memory[0] = 1.6
+
+    assert until(lambda: bg in t.runner.cancelled)
+    assert t.store.get_run(bg)["error"] == "stopped: memory low (1.6 GB available; needs 2 GB)"
+    assert t.store.get_run(fg)["status"] == "running" and fg not in t.runner.cancelled
+    t.executor.stop()
+    assert [r["id"] for r in t.store.list_runs() if r["mode"] == "baseline"] == [bg]  # not queued again
+
+
+def test_a_short_memory_dip_does_not_cancel(tmp_path):
+    memory = [8.0]
+    t = lanes_setup(tmp_path, memory=memory_guard(memory, grace=0.5))
+    bg = background(t)
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(bg)
+
+    memory[0] = 1.0
+    time.sleep(0.2)
+    memory[0] = 8.0
+    time.sleep(0.6)
+
+    assert t.store.get_run(bg)["status"] == "running"
+    t.runner.finish(bg)
+    assert until(lambda: bg in t.seen)
+    t.executor.stop()
+    assert bg not in t.runner.cancelled
+
+
+def test_the_retry_waits_for_an_idle_foreground(tmp_path):
+    steps = {}
+    t = lanes_setup(tmp_path, steps=steps)
+    fg = t.store.create_run(t.pid, "full", {})
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(fg)
+    bg = background(t)
+    steps[bg] = ["retry"]
+    t.executor.wake()
+    assert until(lambda: t.store.get_run(bg)["held"] == "foreground_busy")
+    assert not t.runner._event(t.runner.holds_done, bg).is_set()
+
+    t.runner.finish(fg)
+
+    assert t.runner._event(t.runner.holds_done, bg).wait(5)
+    assert t.store.get_run(bg)["held"] is None
+    t.executor.stop()
+
+
+def test_the_retry_waits_at_most_retry_wait(tmp_path):
+    steps = {}
+    t = lanes_setup(tmp_path, steps=steps, retry_wait=0.3)
+    fg = t.store.create_run(t.pid, "full", {})
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(fg)
+    bg = background(t)
+    steps[bg] = ["retry"]
+    t.executor.wake()
+
+    assert t.runner._event(t.runner.holds_done, bg).wait(5)  # the foreground run still runs
+    assert t.store.get_run(fg)["status"] == "running"
+    t.executor.stop()
+
+
+def test_a_background_run_beside_a_foreground_one_is_contended(tmp_path):
+    t = lanes_setup(tmp_path)
+    alone = background(t)
+    t.runner.finish(alone)
+    t.executor.start()
+    t.executor.wake()
+    assert until(lambda: alone in t.seen)
+    beside = background(t)
+    t.executor.wake()
+    t.runner.wait_started(beside)
+    fg = t.store.create_run(t.pid, "fast", {})
+    t.runner.finish(fg)
+    t.executor.wake()
+    assert until(lambda: fg in t.seen)  # the foreground run is over before the background one ends
+
+    t.runner.finish(beside)
+
+    assert until(lambda: beside in t.seen)
+    t.executor.stop()
+    assert t.runner.contended == {alone: False, beside: True, fg: False}
+
+
+def test_replace_cancels_a_running_background_baseline_without_requeueing(tmp_path):
+    t = lanes_setup(tmp_path)
+    bg = background(t)
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(bg)
+    manual = t.store.create_run(t.pid, "baseline", {})  # `odoo-ci baseline run --replace`
+
+    assert t.executor.replace(bg, manual)
+    t.executor.wake()
+
+    t.runner.wait_started(manual)
+    assert until(lambda: bg in t.runner.cancelled)
+    run = t.store.get_run(bg)
+    assert run["status"] == "cancelled" and run["warnings"] == [f"replaced by run {manual} (odoo-ci baseline run)"]
+    assert t.runner.lanes[manual] == "foreground"
+    assert not t.executor.replace(manual, manual)  # only a running background run is replaced
+    t.executor.stop()
+    assert sorted(r["id"] for r in t.store.list_runs() if r["mode"] == "baseline") == [bg, manual]

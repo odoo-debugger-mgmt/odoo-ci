@@ -5,12 +5,15 @@ import json
 import logging
 import os
 import signal
+import time
 from datetime import datetime
 
 import uvicorn
 
 from ..client import spawn_daemon
-from ..config import background_allowed, load_config
+from ..config import background_gate, load_config
+from ..lanes import make_lanes
+from ..memory import MemoryGuard
 from ..pgdb import PgAdmin, namespace
 from ..runner import Runner, code_key
 from ..sources import SourceManager
@@ -49,9 +52,10 @@ def main() -> None:
     runner = Runner(cfg, store, sources, TemplateManager(cfg, store, pg, sources), pg)
     code_key()  # the code this daemon runs, hashed now: a reinstall while it runs must not relabel its results
     scheduler = Scheduler(cfg, store, sources)
-    executor = Executor(store, runner, on_finished=scheduler.after_run,
-                        may_run_background=lambda: background_allowed(cfg, datetime.now(),
-                                                                       store.last_interactive_activity()))
+    executor = Executor(store, runner, on_finished=scheduler.after_run, lanes=make_lanes(cfg),
+                        background_gate=lambda: background_gate(cfg, datetime.now(),
+                                                                store.foreground_last_active(time.time())),
+                        memory=MemoryGuard(cfg.background_min_available_gb, cfg.background_stop_available_gb))
     scheduler.wake = executor.wake
     state = cfg.data_dir / "daemon.json"
     for sig in STOP_SIGNALS:

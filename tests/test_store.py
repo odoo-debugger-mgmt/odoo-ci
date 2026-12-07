@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from odoo_ci.fingerprint import fingerprint, result_fingerprint
-from odoo_ci.store import Store
+from odoo_ci.store import BACKGROUND, FOREGROUND, Store
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def fail_result(test_id="odoo.addons.m.tests.t.C.test_b", **extra):
 def test_run_lifecycle_counts_and_decoding(store, tmp_path):
     pid, rid = new_run(store, tmp_path / "repo")
     assert store.upsert_project(tmp_path / "repo", "repo", "18.0") == pid
-    assert store.next_queued() == rid
+    assert store.next_queued(FOREGROUND) == rid
 
     store.update_run(rid, status="running", phase="tests", snapshot={"odoo": "abc"})
     store.add_warning(rid, "w1")
@@ -45,7 +45,7 @@ def test_run_lifecycle_counts_and_decoding(store, tmp_path):
     assert run["counts"] == {"pass": 1, "fail": 1}
     assert run["project_name"] == "repo" and run["project_root"] == str(tmp_path / "repo")
     assert run["version"] == "18.0"
-    assert store.next_queued() is None
+    assert store.next_queued(FOREGROUND) is None
 
 
 def test_result_listing_is_light_detail_is_full(store, tmp_path):
@@ -196,13 +196,13 @@ def test_old_databases_gain_the_fingerprint_column(tmp_path):
     assert store.results(run_id)[0]["base_message"] is None  # and the base_message column
 
 
-def test_interactive_runs_are_taken_before_background_baselines(store, tmp_path):
+def test_scheduler_baselines_go_to_the_background_lane(store, tmp_path):
     pid, baseline = new_run(store, tmp_path / "repo", "baseline", {"background": True})
     fast = store.create_run(pid, "fast", {})
 
-    assert store.next_queued() == fast and store.has_queued_interactive()
+    assert store.next_queued(FOREGROUND) == fast and store.next_queued(BACKGROUND) == baseline
     store.update_run(fast, status="passed")
-    assert store.next_queued() == baseline and not store.has_queued_interactive()
+    assert store.next_queued(FOREGROUND) is None and store.next_queued(BACKGROUND) == baseline
 
 
 def test_find_baseline_matches_snapshot_and_base_exactly(store, tmp_path):
@@ -698,8 +698,7 @@ def test_a_baseline_the_user_asked_for_is_taken_before_background_baselines(stor
     pid, background = new_run(store, tmp_path / "repo", "baseline", {"background": True})
     manual = store.create_run(pid, "baseline", {})  # `odoo-ci baseline run`
 
-    assert store.has_queued_interactive()
-    assert store.next_queued() == manual
+    assert store.next_queued(FOREGROUND) == manual and store.next_queued(BACKGROUND) == background
     assert store.queue_info(background)["ahead"] == 0 and store.queue_info(manual)["ahead"] == 0  # two lanes
 
 
