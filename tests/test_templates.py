@@ -500,6 +500,49 @@ def test_two_threads_build_one_key_once(tmp_path, monkeypatch):
     assert a["value"].dbname == b["value"].dbname
 
 
+def test_a_run_waiting_for_a_build_that_fails_gets_the_failure(tmp_path, monkeypatch):
+    """The same key installs the same modules: the waiter does not install them again to fail the same way."""
+    from odoo_ci.errors import TemplateError
+    from odoo_ci.worker import WorkerResult
+
+    calls = []
+
+    def odoo(kw):
+        calls.append(kw)
+        time.sleep(0.3)
+        return WorkerResult(returncode=255)
+
+    tm, _, kwargs = build_manager(tmp_path, monkeypatch, odoo)
+    first, a = in_thread(tm.ensure, **{**kwargs, "cancel": threading.Event()})
+    time.sleep(0.1)
+    second, b = in_thread(tm.ensure, **{**kwargs, "cancel": threading.Event()})
+    first.join(5)
+    second.join(5)
+
+    assert len(calls) == 1
+    assert isinstance(a["error"], TemplateError) and isinstance(b["error"], TemplateError)
+    assert str(b["error"]) == str(a["error"])
+    with pytest.raises(TemplateError):  # a later run (not a waiter) tries again
+        tm.ensure(**{**kwargs, "cancel": threading.Event()})
+    assert len(calls) == 2
+
+
+def test_a_run_waiting_for_a_head_install_that_fails_gets_the_failure(tmp_path, monkeypatch):
+    tm, store, kwargs, builds = head_manager(tmp_path, monkeypatch, returncode=255)
+    from odoo_ci import templates
+
+    real = templates.run_odoo
+    monkeypatch.setattr(templates, "run_odoo", lambda *a, **kw: (time.sleep(0.3), real(*a, **kw))[1])
+    first, a = in_thread(tm.ensure_head, **{**kwargs, "cancel": threading.Event()})
+    time.sleep(0.1)
+    second, b = in_thread(tm.ensure_head, **{**kwargs, "cancel": threading.Event()})
+    first.join(5)
+    second.join(5)
+
+    assert len(builds) == 1
+    assert a["value"].dbname is None and b["value"].dbname is None and b["value"].returncode == 255
+
+
 def test_different_keys_build_at_the_same_time(tmp_path, monkeypatch):
     from odoo_ci.worker import WorkerResult
 

@@ -162,6 +162,14 @@ class _Build:
     yield_: threading.Event = field(default_factory=threading.Event)
     reserved: bool = False
     taker_gone: bool = False
+    failure: TemplateError | HeadTemplate | None = None  # how the build failed: the runs that waited get it
+
+
+@dataclass(frozen=True)
+class _Failed:
+    """The build a run waited for failed: the same key installs the same modules, so the waiter is not
+    built again to fail the same way (a later run, not a waiter, tries again)."""
+    failure: TemplateError | HeadTemplate
 
 
 class TemplateManager:
@@ -202,6 +210,10 @@ class TemplateManager:
             claim = self._claim(key, name, cancel)
             if claim is None:
                 continue
+            if isinstance(claim, _Failed):
+                if isinstance(claim.failure, TemplateError):
+                    raise TemplateError(str(claim.failure), hint=claim.failure.hint)
+                return claim.failure
             yielded = False
             try:
                 found = self._ready(ready, pin)
@@ -209,9 +221,15 @@ class TemplateManager:
                     return found
                 try:
                     template, pinned = build(BuildStop(cancel, claim.yield_))
-                    return template if pinned else self._pinned(template, pin)
                 except BuildYielded:
                     yielded = True
+                    continue
+                except TemplateError as e:
+                    claim.failure = e
+                    raise
+                if isinstance(template, HeadTemplate) and template.dbname is None:
+                    claim.failure = template
+                return template if pinned else self._pinned(template, pin)
             finally:
                 self._release(key, claim, yielded)
 
@@ -221,8 +239,9 @@ class TemplateManager:
                 self._pins[template.dbname] += 1
         return template
 
-    def _claim(self, key: str, lane: str, cancel: threading.Event) -> _Build | None:
-        """The key's build for this run to make, or None once the build it waited for ended."""
+    def _claim(self, key: str, lane: str, cancel: threading.Event) -> _Build | _Failed | None:
+        """The key's build for this run to make, or None once the build it waited for ended (_Failed: it
+        failed)."""
         took_over = False
         with self._guard:
             build = self._builds.get(key)
@@ -246,7 +265,7 @@ class TemplateManager:
                             self._builds.pop(key, None)
                             build.done.set()
                 raise RunCancelled()
-        return None
+        return _Failed(build.failure) if build.failure is not None else None
 
     def _release(self, key: str, build: _Build, yielded: bool) -> None:
         with self._guard:
