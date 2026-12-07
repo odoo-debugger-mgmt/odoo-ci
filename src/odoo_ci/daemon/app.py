@@ -41,7 +41,7 @@ class Shutdown(BaseModel):
 
 def terminate() -> None:
     """Without a server to stop (__main__ sets `app.state.stop`): a signal. uvicorn re-raises it after
-    its shutdown, so the code after `uvicorn.run` would not run."""
+    its shutdown; only a host that handles it (as __main__ does) runs its code after `uvicorn.run`."""
     os.kill(os.getpid(), signal.SIGTERM)
 
 

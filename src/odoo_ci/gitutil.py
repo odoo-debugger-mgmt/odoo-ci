@@ -4,11 +4,14 @@ Never modifies a working tree: read-only commands, `fetch` and `archive` only.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shlex
 import signal
 import subprocess
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -243,18 +246,50 @@ def _stop_group(proc: subprocess.Popen) -> None:
     proc.communicate()
 
 
+_running: set[subprocess.Popen] = set()  # remote git calls in flight, each in its own session
+_running_lock = threading.Lock()
+_stopping = False  # set by stop_remote_git: the daemon is stopping
+
+
+def stop_remote_git(grace: float = 3) -> None:
+    """The daemon is stopping: end every remote git call in flight and start no new one. Each runs in
+    its own session, so it would outlive the daemon. SIGTERM to each group (ssh cleans up), SIGKILL
+    after `grace` s; the calling threads reap their git and see it fail."""
+    global _stopping
+    with _running_lock:
+        _stopping = True
+        procs = list(_running)
+    for proc in procs:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    while any(proc.poll() is None for proc in procs) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    for proc in procs:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)  # also reaches a child that outlived git
+
+
 def _remote_git(repo: Path, args: list[str], timeout: float | None, environ: Mapping[str, str]) -> tuple[int, str]:
     """(returncode, stderr) of `git -C repo *args`, which talks to a remote and so must never prompt.
     After `timeout` seconds git and its children (ssh) are killed and subprocess.TimeoutExpired is raised."""
-    proc = subprocess.Popen(["git", "-C", str(repo), *args],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, encoding="utf-8", errors="replace", env=remote_env(repo, environ),
-                            start_new_session=True)  # own process group: a timeout kills ssh too
+    env = remote_env(repo, environ)
+    with _running_lock:  # a call starting while the daemon stops is either refused or seen by stop_remote_git
+        if _stopping:
+            raise GitError(f"git {args[0]} not started: odoo-ci is stopping")
+        proc = subprocess.Popen(["git", "-C", str(repo), *args],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, encoding="utf-8", errors="replace", env=env,
+                                start_new_session=True)  # own process group: a timeout kills ssh too
+        _running.add(proc)
     try:
         _, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _stop_group(proc)
         raise
+    finally:
+        with _running_lock:
+            _running.discard(proc)
     return proc.returncode, stderr
 
 

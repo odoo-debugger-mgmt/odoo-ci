@@ -101,7 +101,9 @@ default 15; the failure says so and names the key).
   tests that need them.
 - After upgrading odoo-ci or editing `config.toml`, run `odoo-ci daemon restart --when-idle`: the
   daemon finishes the running run (no queued run starts meanwhile), then restarts with the new
-  code and settings. Without `--when-idle` (and with `daemon stop`) a running run is cancelled.
+  code and settings. Without `--when-idle` (and with `daemon stop`) a running run is cancelled and
+  a running `git fetch` is stopped (it shows as interrupted). `kill <pid>` (SIGTERM, or SIGINT) does
+  the same as `daemon stop`: Odoo, Chrome and git processes do not outlive the daemon.
 
 ## The daily loop
 ```bash

@@ -35,6 +35,7 @@ class FetchJobs:
         self.store = store
         self._fetch = fetch
         self._lock = threading.Lock()
+        self._stopping = False  # stop(): nothing more is recorded
         raw = store.get_meta("fetch_job")
         self._job: dict | None = json.loads(raw) if raw else None
         if self._job and self._job["state"] == "running":
@@ -65,9 +66,19 @@ class FetchJobs:
         self._run(job)
         return self.current()
 
+    def stop(self) -> None:
+        """The daemon is stopping: kill the running fetches (git outlives the daemon otherwise), start
+        no other and record nothing more. A job left `running` is `interrupted` for the next daemon,
+        as after a crash: a killed fetch did not fail."""
+        with self._lock:
+            self._stopping = True
+        gitutil.stop_remote_git()
+
     def record(self, results: dict[str, str], now: float) -> None:
         """Store `results` as the last fetch: a group (sources, or projects) replaces its whole earlier group."""
         with self._lock:
+            if self._stopping:
+                return
             old = json.loads(self.store.get_meta("last_fetch_results") or "{}")
             groups = {_is_project(key) for key in results}
             merged = {k: v for k, v in old.items() if _is_project(k) not in groups}
@@ -79,7 +90,8 @@ class FetchJobs:
         return bool(self._job) and self._job["state"] == "running"
 
     def _save(self) -> None:
-        self.store.set_meta("fetch_job", json.dumps(self._job))
+        if not self._stopping:
+            self.store.set_meta("fetch_job", json.dumps(self._job))
 
     def _new_job(self, origin: str) -> dict:
         """Called with the lock held."""

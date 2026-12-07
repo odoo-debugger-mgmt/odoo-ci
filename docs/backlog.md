@@ -54,7 +54,6 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 - Two same-name classes in two files of one module print the same `module:Class.method` (matching uses `test_id`).
 
 ## Fetch job (2026-10-29 review)
-- git processes of a stopped daemon keep running (own session); FetchJobs could kill their groups on shutdown.
 - Ctrl-C during `sources fetch --json` prints its hint on stdout.
 - a store error mid-job can leave sources pending in a finished job.
 - Smaller, from the task reviews: `run_if_idle` returns `current()`, which may already be a newer API job (production
@@ -139,7 +138,7 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
   to see whether past psxrunbot-wide failures appear that way, before building on it.
 
 ## User feedback (2026-11-11, psae-algergawi-metals 18.0)
-- **Two lanes (foreground / background).** Designed separately: `docs/handoff/2026-11-11-two-lanes-brief.md`.
+- **Two lanes (foreground / background).** Designed (2026-12-07): `docs/superpowers/specs/2026-11-11-two-lanes-design.md`; its "Questions for the user" are open, not built.
 - **`web.base.url` (done 2026-12-07).** `project:TestProjectSharingPortalAccess.test_wizard_confirm` (18.0,
   19.0) failed for every client: Odoo writes `http://localhost:<http_port>` when it creates a database, the
   template is installed on the default 8069, workers test on 18069+i, and the test expects
@@ -147,10 +146,10 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
   Each worker (and retry) clone now gets `http://localhost:<its port>` (`PgAdmin.set_base_url_port`). Left: a
   module that sets `web.base.url` to another `http://localhost:<N>` on purpose is moved to the worker's port
   too (runbot would keep it); any other value is kept.
-- **A daemon stopped by a signal skips its cleanup.** uvicorn (0.54) catches SIGTERM, shuts down, then
-  re-raises it, so the code after `server.run()` in `daemon/__main__.py` (stopping the executor, removing
-  `daemon.json`) does not run on `kill`. `/shutdown` no longer uses a signal (2026-11-11). Left: the
-  `kill <pid>` the busy-daemon hint suggests.
+- **A daemon that dies without its cleanup** (`kill -9`, a crash, OOM) still leaves its Odoo, Chrome and git
+  processes running: each runs in its own session. SIGTERM and SIGINT clean up as `/shutdown` does
+  (2026-12-07). Also left: a run that ignores the cancel for over 30 s (`Executor.stop`'s join timeout) keeps
+  its processes after the daemon exits. A fix: record the process groups in the data dir, kill them at startup.
 - **Hot reload of `[general]`.** Not done: `odoo-ci daemon restart --when-idle` covers it (2026-11-11).
 - **Untaggable modules with tests.** odoo-ci does not run the post_install tests of a module named
   `psae-x`. They could be selected by class (`:TestClass`, from the static index), at the cost of the same

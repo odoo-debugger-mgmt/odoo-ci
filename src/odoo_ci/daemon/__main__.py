@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import signal
 from datetime import datetime
 
 import uvicorn
@@ -21,6 +22,21 @@ from .fetcher import Fetcher
 from .fetchjob import FetchJobs
 from .scheduler import Scheduler
 
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)  # `kill <pid>`, Ctrl-C
+
+
+class Signalled(SystemExit):
+    def __init__(self, signum: int):
+        super().__init__(128 + signum)  # the shell's code, should it escape
+        self.signum = signum
+
+
+def _on_signal(signum: int, _frame) -> None:
+    """uvicorn handles SIGTERM and SIGINT while it serves; once it has shut down it raises the signal
+    again for the handler it found, this one: `main`'s `finally` then cleans up as after /shutdown.
+    (Without it the default action would end the process there, skipping that cleanup.)"""
+    raise Signalled(signum)
+
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -37,18 +53,29 @@ def main() -> None:
                         may_run_background=lambda: background_allowed(cfg, datetime.now(),
                                                                        store.last_interactive_activity()))
     scheduler.wake = executor.wake
-    executor.start()
-    Fetcher(cfg, store, sources, jobs, scheduler=scheduler).start()
     state = cfg.data_dir / "daemon.json"
-    state.write_text(json.dumps({"pid": os.getpid(), "port": cfg.daemon_port}))
-    app = create_app(cfg, store, executor, sources, jobs)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=cfg.daemon_port, log_level="warning"))
-    app.state.stop = lambda: setattr(server, "should_exit", True)  # /shutdown: no signal, the code below runs
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, _on_signal)
+    signalled = None
     try:
+        executor.start()
+        Fetcher(cfg, store, sources, jobs, scheduler=scheduler).start()
+        state.write_text(json.dumps({"pid": os.getpid(), "port": cfg.daemon_port}))
+        app = create_app(cfg, store, executor, sources, jobs)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=cfg.daemon_port, log_level="warning"))
+        app.state.stop = lambda: setattr(server, "should_exit", True)  # /shutdown: no signal
         server.run()
-    finally:
-        executor.stop()
+    except Signalled as e:
+        signalled = e.signum
+    finally:  # one cleanup for /shutdown and a signal: Odoo, Chrome and git run in their own sessions
+        for sig in STOP_SIGNALS:
+            signal.signal(sig, signal.SIG_DFL)  # a signal during the cleanup ends the daemon at once
+        jobs.stop()  # kills a running fetch: git and ssh
+        executor.stop()  # cancels the running run: its Odoo process groups are killed
         state.unlink(missing_ok=True)
+    if signalled is not None:
+        logging.getLogger("odoo_ci").info("stopped by %s", signal.Signals(signalled).name)
+        signal.raise_signal(signalled)  # the daemon ends the way that signal ends a process
     if app.state.restart:  # `odoo-ci daemon restart`: the port is free now
         logging.getLogger("odoo_ci").info("restarting")
         spawn_daemon(cfg.data_dir)

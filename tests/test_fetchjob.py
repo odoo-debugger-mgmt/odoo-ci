@@ -4,6 +4,8 @@ import time
 from pathlib import Path
 from unittest.mock import ANY
 
+import pytest
+
 from odoo_ci import gitutil
 from odoo_ci.config import SourceRepo, VersionConfig
 from odoo_ci.daemon.fetchjob import FetchJobs, fetch_error_text
@@ -201,3 +203,40 @@ def test_worktrees_are_grouped_by_git_directory_without_path_format_absolute(tmp
 
     monkeypatch.setattr(gitutil, "git", old_git)
     assert _group_key(tmp_path / "a") == _group_key(tmp_path / "b") == str((tmp_path / "a" / ".git").resolve())
+
+
+def _gone(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    except FileNotFoundError:
+        return True
+
+
+def test_stop_kills_the_running_fetches_and_records_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(gitutil, "_stopping", False)  # restored after the test: stop() refuses new remote calls
+    pids = tmp_path / "ssh.pids"
+    monkeypatch.setenv("GIT_SSH_COMMAND", fake_ssh(tmp_path, f"echo $$ >> {pids}; sleep 60"))
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    sources = {}
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        sources[name] = SourceRepo(name, ssh_clone(tmp_path / name), "origin/main")
+    cfg = make_config(tmp_path / "d", {"18.0": VersionConfig("18.0", tmp_path / "venv", sources)})
+    store = Store(tmp_path / "s.sqlite")
+    jobs = FetchJobs(cfg, store)  # the real gitutil.fetch
+    jobs.start()
+    deadline = time.monotonic() + 10
+    while len(pids.read_text().split() if pids.exists() else []) < 2:
+        assert time.monotonic() < deadline, "the fetches never reached ssh"
+        time.sleep(0.05)
+    started = time.monotonic()
+
+    jobs.stop()
+
+    assert time.monotonic() - started < 5
+    assert all(_gone(int(pid)) for pid in pids.read_text().split())
+    time.sleep(0.5)  # the job's threads see their killed git
+    assert json.loads(store.get_meta("fetch_job"))["state"] == "running"  # the next daemon says "interrupted"
+    assert store.get_meta("last_fetch_results") is None  # a killed fetch is not a failed one
+    with pytest.raises(GitError, match="stopping"):  # and no new one starts
+        gitutil.fetch(sources["a"].path, "origin/main", timeout=30)

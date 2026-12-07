@@ -1,7 +1,12 @@
 import json
 import os
+import signal
+import socket
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -15,7 +20,7 @@ from odoo_ci.daemon.executor import Executor, startup_cleanup
 from odoo_ci.daemon.fetcher import Fetcher
 from odoo_ci.daemon.fetchjob import FetchJobs
 from odoo_ci.store import Store
-from tests.helpers import add_origin, make_config, make_repo, manifest
+from tests.helpers import add_origin, fake_ssh, make_config, make_repo, manifest, ssh_clone, with_ssh
 
 
 class FakeRunner:
@@ -621,8 +626,9 @@ def test_a_timeout_on_a_hung_daemon_names_its_pid_and_log(tmp_path):
     (cfg.data_dir / "daemon.json").write_text(json.dumps({"pid": 4242, "port": 1}))
     with pytest.raises(DaemonError, match=r"the daemon \(pid 4242 from daemon.json\) is not responding") as info:
         mock_client(cfg, handler).call("GET", "/sources")
-    assert info.value.hint == (f"its log: {cfg.data_dir / 'daemon.log'}; stop it with `kill 4242` "
-                               "(the next odoo-ci command starts a new one)")
+    assert info.value.hint == (f"its log: {cfg.data_dir / 'daemon.log'}; stop it with `kill 4242`, which "
+                               "cancels a running run like `odoo-ci daemon stop` (the next odoo-ci command "
+                               "starts a new one)")
 
 
 def test_a_hung_daemon_without_daemon_json_says_pid_unknown(tmp_path):
@@ -819,3 +825,106 @@ def test_shutdown_says_which_process_stops(api):
     api.http.app.state.stop = lambda: None
     import os
     assert api.http.post("/shutdown").json()["pid"] == os.getpid()
+
+
+# A daemon in its own process; its run's "Odoo" (and that one's "Chrome" child) stop only when cancelled.
+SIGNAL_LAUNCHER = r'''
+import sys, time
+from pathlib import Path
+import odoo_ci.daemon.__main__ as daemon
+from odoo_ci.config import PostgresConfig
+from odoo_ci.odoo_cmd import OdooEnv
+from odoo_ci.worker import run_odoo
+
+TMP = Path(sys.argv[1])
+
+
+class HangingRunner:
+    def __init__(self, cfg, store, *args):
+        self.store = store
+
+    def execute(self, run_id, cancel):  # as Runner.execute: a cancel ends the run "cancelled"
+        self.store.update_run(run_id, status="running", phase="tests")
+        env = OdooEnv(python=Path(sys.executable), odoo_src=TMP, addons_path=[], data_dir=TMP,
+                      pg=PostgresConfig(), version="18.0", demo=None)
+        result = run_odoo(env, [], TMP / "events", on_event=lambda e: None, cancel=cancel, timeout=600,
+                          stdout=TMP / "odoo.out", bootstrap=TMP / "odoo.py")
+        self.store.update_run(run_id, status="cancelled" if result.cancelled else "error", phase=None,
+                              finished_at=time.time())
+
+
+daemon.Runner = HangingRunner
+daemon.main()
+'''
+
+SIGNAL_ODOO = r'''
+import os, subprocess, sys, time
+from pathlib import Path
+chrome = subprocess.Popen(["sleep", "600"])
+Path(sys.argv[sys.argv.index("--odoo-src") + 1], "odoo.pids").write_text(f"{os.getpid()} {chrome.pid}")
+time.sleep(600)
+'''
+
+
+def _gone(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    except FileNotFoundError:
+        return True
+
+
+def _until(check, timeout, what):
+    deadline = time.monotonic() + timeout
+    while not check():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.1)
+
+
+@pytest.mark.pg
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, None])  # None: `odoo-ci daemon stop`
+def test_a_signal_stops_the_daemon_like_shutdown(tmp_path, sig):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    clone = ssh_clone(tmp_path)  # the daily fetch of this source hangs in ssh until killed
+    ssh = fake_ssh(tmp_path, f"echo $$ > {tmp_path}/ssh.pid; sleep 60")
+    data = tmp_path / "data"
+    config = tmp_path / "config.toml"
+    config.write_text(f'[general]\ndata_dir = "{data}"\ndaemon_port = {port}\n'
+                      f'[versions."18.0"]\nvenv = "{tmp_path / "venv"}"\n'
+                      f'[versions."18.0".sources.odoo]\npath = "{clone}"\nbranch = "origin/main"\n')
+    data.mkdir()
+    store = Store(data / "odoo-ci.sqlite")
+    run_id = store.create_run(store.upsert_project(tmp_path / "repo", "repo", "18.0"), "full", {})
+    (tmp_path / "launch.py").write_text(SIGNAL_LAUNCHER)
+    (tmp_path / "odoo.py").write_text(SIGNAL_ODOO)
+    with (tmp_path / "daemon.log").open("wb") as log:
+        proc = subprocess.Popen([sys.executable, str(tmp_path / "launch.py"), str(tmp_path)],
+                                env={**with_ssh(ssh), "ODOOCI_CONFIG": str(config)},
+                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        def serving():
+            try:
+                return httpx.get(f"http://127.0.0.1:{port}/health", timeout=1).status_code == 200
+            except httpx.HTTPError:
+                return False
+
+        _until(lambda: serving() and (tmp_path / "odoo.pids").exists() and (tmp_path / "ssh.pid").exists(),
+               30, "the daemon, its run or its fetch never started")
+        odoo, chrome = map(int, (tmp_path / "odoo.pids").read_text().split())
+        ssh_pid = int((tmp_path / "ssh.pid").read_text())
+
+        if sig is None:
+            assert httpx.post(f"http://127.0.0.1:{port}/shutdown", json={}).json()["fetching"] is True
+        else:
+            proc.send_signal(sig)
+        proc.wait(30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        log_text = (tmp_path / "daemon.log").read_text()
+
+    assert proc.returncode == (-sig if sig else 0), log_text  # it still ends the way the signal ends a process
+    assert not (data / "daemon.json").exists(), log_text
+    assert store.get_run(run_id)["status"] == "cancelled", log_text  # as with /shutdown
+    _until(lambda: all(map(_gone, (odoo, chrome, ssh_pid))), 10, "Odoo, Chrome or git's ssh outlived the daemon")
