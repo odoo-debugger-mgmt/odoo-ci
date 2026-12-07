@@ -31,7 +31,7 @@ as designed in `docs/superpowers/specs/2026-11-11-two-lanes-design.md`. The plan
     exports (`git archive`) and the fetcher's.
   - Background processes get `run_timeout × 4`.
   - Memory: `memory.MemoryGuard` has a start gate (6 GB), checked before a background run and before each of
-    its Odoo processes (`held: "memory"`). A watchdog cancels the run after 30 s below 2 GB, with the error
+    its steps (prepare, the workers step, the retry) (`held: "memory"`). A watchdog cancels the run after 30 s below 2 GB, with the error
     `stopped: memory low (X GB available; needs Y GB)`.
   - The browser retry of a background run waits up to 30 min for an idle foreground lane
     (`held: "foreground_busy"`). A contended background run, one that ran beside a foreground run at any
@@ -90,6 +90,50 @@ as designed in `docs/superpowers/specs/2026-11-11-two-lanes-design.md`. The plan
 - `config.background_allowed` is removed; nothing used it any more.
 - The template gc calls the source gc outside its guard. The source gc waits for an export in progress, and
   a niced export must not block the other lane's `ensure()`. This came from the final self-review.
+  (Superseded by the review fixes below: the source gc now waits for no export at all.)
+
+## Review fixes (second pass, after an independent review)
+Each fix has a test written first (watched failing, then green), one commit each.
+1. **`--when-idle` and the browser retry** (a6b6e62). Once the daemon stops when idle, queued foreground runs
+   never start, so they no longer count against "foreground idle": a background retry waits only for the
+   foreground run in progress.
+2. **Exports** (b6f7543). A done export is reused with only a short lock (no export's lock); one lock per
+   destination folder, so a niced export of one folder holds up no other folder; the source gc waits for no
+   export (it skips the folders being written and their partial folders, moves the rest aside under the short
+   lock and deletes outside it). A partial folder has a per-thread name and is deleted however the export
+   ends (an exception, KeyboardInterrupt); a partial left by a killed daemon is never taken for an export (the
+   marker is only read in the destination) and the next gc deletes it.
+3. **Carry-over vs the other lane's gc** (0830e4e). `_carry` checks the picked row again, writes the new key
+   and pins the database under the template guard (gc holds it too). `affected()` (git diffs) stays outside.
+4. **Keep/replace race** (a51e380). `Executor.ask_baseline` does it in one step under the executor's lock:
+   the project's background baseline its lane has taken (even before the runner marks it running) is kept or
+   replaced, and the project's queued background baselines are cancelled (the one being started excluded).
+   The lane re-checks, under the same lock, that the run it picked is still queued.
+5. **Memory hold** (4bcb3f4, 68c3a69).
+   - A started background run waits for memory at most `memory_wait` (30 min), then is stopped with
+     `stopped: memory low for 30 min (X GB available; needs 6 GB to start an Odoo process)`; not queued again
+     at once (the scheduler's next trigger queues it). `stop_when_idle` stops a run held for memory at once
+     (`stopped: the daemon stopped while this run waited for memory`).
+   - **The gate is checked once per step, my call:** the workers step (all workers and the at_install part)
+     asks the start gate once before starting its processes, in place of each process asking at once on the
+     same reading. This is the spec's own sizing (Q2: the 6 GB gate is for a 2-worker step of 3 processes,
+     3–4.5 GB). No per-process reservation: an approximation, documented here. Prepare, the retry and the
+     template build are single processes, gated as before (the template build is gated by the run start).
+6. **The measurement script** (e33608d). It only uses the daemon's API: `POST /runs` takes an internal
+   `"background": true` (baseline only; 409 if a baseline is pending; documented in `docs/cli-json.md` as
+   internal). The script refuses when `/health` `version` differs from the checkout's `__version__`, or when a
+   baseline is queued or running for the project, and `beside` starts the full run only once the baseline's
+   phase is `tests`. Note: `__version__` is still the static `0.1.0`, so the check only catches a version bump.
+
+Nits fixed: the memory watchdog's (and every executor stop's) error is written only once the run ended
+`cancelled` (a run that passed in that moment keeps no error; a user's cancel keeps its own); `held` is
+cleared by the last step that waits (a counter); `lanes_status` does not count a run its lane just took as
+queued; the hook falls back to the config's gates when an older daemon sends no `held` (ec816f0); a run that
+waited for a build of its key that failed gets that failure (base: the same `TemplateError`; head: the failed
+`HeadTemplate`) instead of installing again, while a later run still retries (f04b2dc); background clones copy
+the filestore under `nice/ionice` (658178b); a start gate set alone at 2 GB or less lowers the default floor to
+half of it instead of making the config invalid, and `CONFIG_HEADER` is formatted (89b469f). Two existing
+API tests that raced the background lane were made deterministic (a closed gate; wait for `on_finished`).
 
 ## Deviations from the design (also in its status line)
 - The memory floor is sampled for the whole background run, not only "in its tests". A template build or a
@@ -114,21 +158,27 @@ as designed in `docs/superpowers/specs/2026-11-11-two-lanes-design.md`. The plan
   `task-done` ran it a second time.
 - The executor's lane tests were repeated 5 times in a row without a failure. They use timing (0.05 s
   memory samples, 0.3 s grace).
+- After the review fixes: unit + PostgreSQL suite 1055 passed, 37 skipped; no new ruff findings on the
+  touched files versus bddc654; the executor's lane, memory, hold and API tests passed 8 runs in a row;
+  `tests/test_lanes_odoo.py` against real Odoo 18.0 passed again (8 min 00 s, the machine was shared), and
+  none of its databases remain.
 
 ## Deferred
 - **The Q1 measurement.** For the user: `uv run python scripts/measure_two_lanes.py --repo <client repo>
   --phase alone`, then `--phase beside` with `background_workers = 2`, then again with 1, restarting the
   daemon in between (see its `--help`). The rows go to `docs/measurements/two-lanes.md`. If the foreground
-  run is more than 15% slower beside a 2-worker baseline, change the default to 1. `--phase beside` queues
-  its background baseline by writing to the daemon's store, as the scheduler would; there is no API for that.
+  run is more than 15% slower beside a 2-worker baseline, change the default to 1. The daemon measured must
+  run this branch's code (`uv tool install` it, then `odoo-ci daemon restart --when-idle`): the script needs
+  the internal `background` field and refuses another version.
 - **`--db_maxconn` for background processes.** Only needed if the measurement's `pg_stat_activity` peak
   nears `max_connections`.
 - **`odoo-ci status N` and `watch` of a single held run** say `queued`, not why it waits.
-- **A narrow race:** a queued background baseline that the executor starts between the API's
-  `running_background_baseline` check and `replace_background_baselines` is neither kept nor replaced, so
-  that one baseline runs twice (once in each lane).
-- **SourceManager exports are serialised** under one lock, as before. A niced background export can make a
-  foreground run's `sources` phase wait for it (the spec accepted the serialisation).
+- **The same export folder** is still written by one thread at a time: a foreground run that needs exactly
+  the folder a niced export (background lane, fetcher) is writing waits for it (a niced process cannot be
+  un-niced; templates have a take-over, exports do not). Other folders never wait.
+- **A per-process memory reservation** (a step's processes counted against the gate) if the per-step gate
+  proves too coarse.
+- `store.running_background_baseline` has no caller left in the code (the executor knows its run); kept, tested.
 
 ## Not verified
 - How much the foreground slows down beside a background baseline (Q1), how low `MemAvailable` drops and

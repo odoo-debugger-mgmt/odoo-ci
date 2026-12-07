@@ -5,6 +5,8 @@ handoff `docs/handoff/2026-12-07-two-lanes-done.md`). Deviations, each the build
 sampled during the whole background run, not only its tests (a template build or a prepare is an Odoo process
 as large as a shard, and the floor is there to stop before the OOM killer); "GB" is GiB (`MemAvailable` / 1024²,
 as `free` shows it); the measurement (Q1) is a script for the user, `scripts/measure_two_lanes.py`, not run yet.
+After the review (same day): the start gate is checked once per step (the workers step as a whole, as Q2 sizes
+it), not by each process on the same reading; a started run waits for memory at most 30 min, then stops.
 Written from `docs/handoff/2026-11-11-two-lanes-brief.md`; the user then
 answered the questions in the last section (answers recorded there and under *Decided by the user*).
 Answers to the brief's seven open questions that the user did not change keep their reasoning below, now

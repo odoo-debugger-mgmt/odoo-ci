@@ -207,9 +207,10 @@ The daemon has two lanes, one run each, and they run at the same time:
   them first). A background baseline starts at once, beside your runs; it does not stop when you start a run,
   and your run does not wait for it. `odoo-ci status` marks its runs `bg`.
 
-The background lane starts a run (and each of its Odoo processes) only with
+The background lane starts a run (and each of its steps: prepare, the workers, the retry) only with
 `background_min_available_gb` (default 6) of memory available (`MemAvailable`); until then the run waits,
-`waiting · memory: 4.1 GB available, needs 6 GB`. If available memory stays below
+`waiting · memory: 4.1 GB available, needs 6 GB`. A run that has started waits at most 30 min for memory,
+then stops (`stopped: memory low for 30 min …`); `daemon stop --when-idle` does not wait for it. If available memory stays below
 `background_stop_available_gb` (default 2) for 30 s, the background run is cancelled (`stopped: memory low
 …`) and queued again at the next trigger. Its browser retry waits (up to 30 min) until the foreground lane is
 idle, so a tour starved of CPU is not stored as a base-branch failure. `ionice` only matters under the BFQ

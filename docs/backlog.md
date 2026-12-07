@@ -147,6 +147,10 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
     `max_connections` (then `doctor` warns too).
   - `odoo-ci status N` / `watch` of a single held background run shows `queued`, not why it waits (the run
     list, `baseline status`, the dashboard and the hook do).
+  - One export folder is written by one thread at a time: a foreground run needing the very folder a niced
+    export is writing waits for it (no take-over for exports, as templates have). Other folders never wait.
+  - The memory start gate is checked once per step (the workers step as a whole, spec Q2's sizing); a
+    per-process reservation only if that proves too coarse.
   - Later (spec, "Left to the builder"): `baseline run --background`, more background workers at night,
     shards pulled from a queue, a quick lane for short foreground runs.
 - **`web.base.url` (done 2026-12-07).** `project:TestProjectSharingPortalAccess.test_wizard_confirm` (18.0,
