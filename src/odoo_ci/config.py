@@ -266,11 +266,6 @@ def background_gate(cfg: Config, now: datetime, last_active: float | None) -> st
     return None
 
 
-def background_allowed(cfg: Config, now: datetime, last_interactive: float | None) -> bool:
-    """Whether a background run may start at `now` (background_gate finds no gate closed)."""
-    return background_gate(cfg, now, last_interactive) is None
-
-
 def _positive(value, name: str, where) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
         raise ConfigError(f"{where}: {name} must be a positive number of seconds, not {value!r}")

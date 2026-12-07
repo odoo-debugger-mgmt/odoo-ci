@@ -102,6 +102,7 @@ function took(run) {
 }
 
 function resultText(run) {
+  if (run.held) return `waiting: ${run.held.replaceAll("_", " ")}`;  // a background run's gate or hold
   const labels = run.labels || {};
   const parts = ["new", "changed", "unlabelled", "flaky", "baseline"].filter(k => labels[k]).map(k => `${labels[k]} ${k}`);
   const warnings = (run.log_warnings || {}).new;
@@ -136,12 +137,13 @@ async function showRuns() {
     el("td", {class: "num muted"}, ago(run.created_at)),
     el("td", {class: "wide"}, run.project_name || ""),
     el("td", {}, run.mode),
+    el("td", {class: "muted", title: run.lane || ""}, run.lane === "background" ? "bg" : ""),
     el("td", {class: run.status}, run.status + (run.phase && run.status === "running" ? ` / ${run.phase}` : "")),
     el("td", {class: "num wide"}, took(run)),
     el("td", {}, resultText(run))));
   return {nodes: [el("table", {},
-    el("thead", {}, el("tr", {}, ["id", "when", "project", "mode", "status", "took", "result"].map(
-      (h, i) => el("th", {class: [2, 5].includes(i) ? "wide" : ""}, h)))),
+    el("thead", {}, el("tr", {}, ["id", "when", "project", "mode", "lane", "status", "took", "result"].map(
+      (h, i) => el("th", {class: [2, 6].includes(i) ? "wide" : ""}, h)))),
     el("tbody", {}, rows))], active: data.runs.some(r => r.status === "queued" || r.status === "running")};
 }
 

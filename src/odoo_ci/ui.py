@@ -9,6 +9,8 @@ from __future__ import annotations
 import os
 import re
 import sys
+from collections.abc import Callable
+from datetime import datetime
 
 from rich.console import Console
 from rich.text import Text
@@ -154,6 +156,45 @@ def queue_text(queue: dict | None) -> str:
     if queue.get("running"):
         parts.append(f"(run {queue['running']} running)")
     return " ".join(parts)
+
+
+def _hhmm(minute: int) -> str:
+    return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+def held_text(run: dict, *, hours: tuple[int, int] | None, idle_minutes: int, min_gb: float,
+              available_gb: float | None, last_active: float | None, now: float) -> str:
+    """Why a background run waits (its `held`) and when it may start; "" when it is not held.
+    `last_active`: when the foreground lane was last busy, None while it still is (or unknown)."""
+    held = run.get("held")
+    if held == "background_hours" and hours is not None:
+        return f"waiting {DOT} background hours {_hhmm(hours[0])}–{_hhmm(hours[1])} (starts {_hhmm(hours[0])})"
+    if held == "background_hours":
+        return f"waiting {DOT} background hours"
+    if held == "background_idle_minutes":
+        text = f"waiting {DOT} {idle_minutes} min after your last run"
+        if last_active is not None and last_active < now:
+            text += f" (~{datetime.fromtimestamp(last_active + idle_minutes * 60):%H:%M})"  # noqa: DTZ006 - local clock
+        return text
+    if held == "memory":
+        have = f"{available_gb:.1f} GB available, " if available_gb is not None else ""
+        return f"waiting {DOT} memory: {have}needs {min_gb:g} GB"
+    if held == "foreground_busy":
+        return f"waiting {DOT} your runs first (browser retry)"
+    return ""
+
+
+def remaining_text(run: dict, reference: dict | None, now: float) -> str | None:
+    """`about 40 min left` for a running baseline, from the share of the previous baseline's results it
+    has so far and its time; None when there is nothing to go by."""
+    total = sum((reference or {}).get("counts", {}).values()) if reference else 0
+    done = sum((run.get("counts") or {}).values())
+    elapsed = run_seconds(run, now)
+    if not total or not done or not elapsed:
+        return None
+    share = min(done / total, 1.0)
+    minutes = max(1, round(elapsed * (1 - share) / share / 60))
+    return f"about {minutes} min left" if minutes < 60 else f"about {minutes // 60} h {minutes % 60:02d} min left"
 
 
 def progress_text(run: dict, *, hint: str | None = None) -> str:
@@ -415,14 +456,17 @@ def render_run(con: Console, run: dict, failures: list[dict], *, now: float, new
         con.print(Text(f"  next: {step}", style="bold"))
 
 
-def run_result(run: dict) -> str:
-    """The result column of the run table."""
+def run_result(run: dict, held: Callable[[dict], str] | None = None) -> str:
+    """The result column of the run table. `held(run)`: why a held background run waits (held_text)."""
     status, counts, labels = run["status"], run.get("counts") or {}, run.get("labels") or {}
+    why = held(run) if held is not None and run.get("held") else ""
     if status == "queued":
+        if why:
+            return why
         ahead = (run.get("queue") or {}).get("ahead")
         return f"waiting, {ahead} ahead" if ahead else "waiting"
     if status == "running":
-        return progress_text(run)
+        return f" {DOT} ".join(p for p in (progress_text(run), why) if p)
     if status == "error":
         return first_line(run.get("error"))[:60] or "error"
     if status in ("cancelled", "aborted"):
@@ -445,20 +489,25 @@ def run_result(run: dict) -> str:
     return f"{counts.get('pass', 0)} passed" if counts else "no results"
 
 
-def render_runs(con: Console, runs: list[dict], *, now: float) -> None:
+def mode_text(run: dict) -> str:
+    """The run's mode, with `bg` for a run of the background lane."""
+    return f"{run['mode']} bg" if run.get("lane") == "background" else run["mode"]
+
+
+def render_runs(con: Console, runs: list[dict], *, now: float, held: Callable[[dict], str] | None = None) -> None:
     if not runs:
         con.print(f"no runs yet for this repo {DOT} start one: odoo-ci run")
         return
     first = runs[0]
     con.print(Text(f"{first.get('project_name') or ''} ({first.get('version') or '?'})", style="bold"))
-    con.print(f"  {'id':>5}  {'when':<11}  {'mode':<9}  {'status':<9}  {'took':<7}  result")
+    con.print(f"  {'id':>5}  {'when':<11}  {'mode':<12}  {'status':<9}  {'took':<7}  result")
     for run in runs:
         took = run_seconds(run, now)
         status = run["status"]
         con.print(Text.assemble(
-            f"  {run['id']:>5}  {ago(run.get('created_at'), now):<11}  {run['mode']:<9}  ",
+            f"  {run['id']:>5}  {ago(run.get('created_at'), now):<11}  {mode_text(run):<12}  ",
             (f"{status:<9}", STYLE.get(status, "")),
-            f"  {duration(took) if took is not None else '-':<7}  {run_result(run)}"))
+            f"  {duration(took) if took is not None else '-':<7}  {run_result(run, held)}"))
 
 
 CHANGED_TITLE = "changed (fails on the base branch with another error)"
@@ -678,7 +727,7 @@ def render_explain(con: Console, data: dict, *, show_all: bool) -> None:
         con.print(f"  every class with its reasons: odoo-ci explain {rid} --all")
 
 
-def render_baseline(con: Console, data: dict, *, now: float) -> None:
+def render_baseline(con: Console, data: dict, *, now: float, held: Callable[[dict], str] | None = None) -> None:
     con.print(Text(f"{data['project']}: base {data['base_ref']} @ {short(data['base_sha'])}", style="bold"))
     baseline, pending = data.get("baseline"), data.get("pending")
     if baseline:
@@ -699,8 +748,12 @@ def render_baseline(con: Console, data: dict, *, now: float) -> None:
     if pending:
         detail = queue_text(pending.get("queue")) if pending["status"] == "queued" else progress_text(pending)
         line = f"  pending: run {pending['id']} {pending['status']}"
-        if detail and detail != pending["status"]:
-            line += f" {DOT} {detail}"
+        if pending.get("lane"):
+            line += f" {DOT} {pending['lane']}"
+        why = held(pending) if held is not None and pending.get("held") else ""
+        for part in (detail if detail != pending["status"] else "", why):
+            if part:
+                line += f" {DOT} {part}"
         con.print(line)
 
 

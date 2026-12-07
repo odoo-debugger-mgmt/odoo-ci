@@ -46,7 +46,9 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
     "rerun-failed": [("odoo-ci rerun-failed 42", "only the failures of run 42")],
     "cancel": [("odoo-ci cancel 42", "stop run 42")],
     "baseline status": [("odoo-ci baseline status", "the base-branch run used for the labels")],
-    "baseline run": [("odoo-ci baseline run", "queue a full run of the base branch now")],
+    "baseline run": [("odoo-ci baseline run", "run the base branch's tests now (asks if a background one runs)"),
+                     ("odoo-ci baseline run --replace", "cancel the running background baseline, run one now"),
+                     ("odoo-ci baseline run --keep --follow", "let the running background baseline give the labels; follow it")],
     "sources status": [("odoo-ci sources status", "tracked Odoo commits and the last fetch")],
     "sources fetch": [("odoo-ci sources fetch", "git fetch the Odoo sources now"),
                       ("odoo-ci sources fetch --no-wait",
@@ -278,7 +280,29 @@ def status(
         _emit(_call(client, "GET", f"/runs/{run_id}"), as_json, lambda r: _show_run(client, r))
         return
     _emit(_call(client, "GET", "/runs", params={"repo": str(repo.resolve()), "limit": limit}),
-          as_json, lambda d: ui.render_runs(_console(), d["runs"], now=time.time()))
+          as_json, lambda d: ui.render_runs(_console(), d["runs"], now=time.time(),
+                                            held=_held_texter(client, d["runs"])))
+
+
+def _held_texter(client, runs: list[dict]) -> Callable[[dict], str] | None:
+    """ui.held_text for these runs, with the daemon's memory reading and foreground activity; None when
+    none of them is held (no /health call)."""
+    if not any(r and r.get("held") for r in runs):
+        return None
+    cfg = client.cfg
+    try:
+        health = client.call("GET", "/health") or {}
+    except OdooCiError:
+        health = {}
+    memory = health.get("memory") or {}
+    foreground = (health.get("lanes") or {}).get("foreground") or {}
+    busy = foreground.get("running") is not None or bool(foreground.get("queued"))
+    kwargs = {"hours": getattr(cfg, "background_hours", None),
+              "idle_minutes": getattr(cfg, "background_idle_minutes", 0),
+              "min_gb": memory.get("min_gb", getattr(cfg, "background_min_available_gb", 6)),
+              "available_gb": memory.get("available_gb"),
+              "last_active": None if busy else foreground.get("last_active"), "now": time.time()}
+    return lambda run: ui.held_text(run, **kwargs)
 
 
 @app.command(epilog=_examples("results"))
@@ -348,25 +372,76 @@ def explain(run_id: int = _run_id_argument(),
 @baseline_app.command("status", epilog=_examples("baseline status"))
 def baseline_status(repo: Path = typer.Option(Path("."), "--repo"), as_json: bool = _json_option()):
     """The baseline for the current sources and base commit, and any pending one."""
-    data = _call(_get_client(), "GET", "/baseline", params={"repo": str(repo.resolve())})
-    _emit(data, as_json, lambda d: ui.render_baseline(_console(), d, now=time.time()))
+    client = _get_client()
+    data = _call(client, "GET", "/baseline", params={"repo": str(repo.resolve())})
+    _emit(data, as_json, lambda d: ui.render_baseline(_console(), d, now=time.time(),
+                                                      held=_held_texter(client, [d.get("pending")])))
+
+
+KEEP_HINT = "odoo-ci baseline run --replace starts one in the foreground now"
 
 
 @baseline_app.command("run", epilog=_examples("baseline run"))
 def baseline_run(
     repo: Path = typer.Option(Path("."), "--repo"),
+    replace: bool = typer.Option(False, "--replace", help="If the project's background baseline is running, "
+                                 "cancel it and run this one in the foreground now."),
+    keep: bool = typer.Option(False, "--keep", help="If the project's background baseline is running, let it "
+                              "give the labels: queue nothing (the default without a terminal)."),
+    follow_run: bool = typer.Option(False, "--follow", help="Follow the new (or kept) baseline."),
     wait: bool = typer.Option(False, "--wait"),
     timeout: int = typer.Option(14400, "--timeout"),
     as_json: bool = _json_option(),
 ):
-    """Queue a full run of the base branch (it runs after interactive runs)."""
+    """Run the base branch's tests now, in the foreground lane with all workers. If the project's background
+    baseline is already running, keep it (it gives the labels) or replace it: asked in a terminal."""
+    if replace and keep:
+        _fail("--replace and --keep exclude each other")
     client = _get_client()
-    body = {"repo": str(repo.resolve()), "mode": "baseline", "modules": [], "tags": None, "from_run": None}
-    run_id = _call(client, "POST", "/runs", json=body)["run_id"]
-    if wait:
+    root = str(repo.resolve())
+    on_running = "replace" if replace else "keep" if keep else _ask_on_running(client, root, as_json)
+    body = {"repo": root, "mode": "baseline", "modules": [], "tags": None, "from_run": None,
+            "on_running": on_running}
+    reply = _call(client, "POST", "/runs", json=body)
+    run_id = reply["run_id"]
+    kept = reply.get("kept") is not None
+    data = {**reply, "next": KEEP_HINT} if kept else reply
+
+    def human(_d: dict) -> None:
+        if kept:
+            run = _call(client, "GET", f"/runs/{run_id}")
+            _console().print(f"baseline run {run_id} is running in the background ({ui.progress_text(run)}) "
+                             f"and will label your runs; {KEEP_HINT}")
+            return
+        replaced = "".join(f" {ui.DOT} run {old} was cancelled" for old in reply.get("replaced") or [])
+        _console().print(f"baseline run {run_id} queued{replaced} {ui.DOT} follow it: odoo-ci watch {run_id}")
+
+    if wait or follow_run:  # the kept or the new run
+        if not as_json:
+            human(data)
         _wait_and_report(client, run_id, timeout, as_json)
-    _emit({"run_id": run_id}, as_json,
-          lambda d: _console().print(f"baseline run {run_id} queued {ui.DOT} follow it: odoo-ci watch {run_id}"))
+    _emit(data, as_json, human)
+
+
+def _ask_on_running(client, root: str, as_json: bool) -> str | None:
+    """With no flag: "replace" or "keep" when the project's background baseline is running (asked in a
+    terminal, keep otherwise), else None (nothing to decide)."""
+    pending = (_call(client, "GET", "/baseline", params={"repo": root}) or {}).get("pending")
+    if not (pending and pending["status"] == "running"
+            and (pending.get("lane") == "background" or (pending.get("args") or {}).get("background"))):
+        return None
+    if as_json or not ui.interactive():
+        return "keep"
+    runs = (_call(client, "GET", "/runs", params={"repo": root, "limit": 50}) or {}).get("runs") or []
+    reference = next((r for r in runs if r["mode"] == "baseline" and r["id"] != pending["id"]
+                      and r["status"] in ("passed", "failed")), None)
+    left = ui.remaining_text(pending, reference, time.time())
+    con = _console()
+    con.print(f"baseline run {pending['id']} is running in the background ({ui.progress_text(pending)}"
+              f"{f' {ui.DOT} {left}' if left else ''}): replace it with one in the foreground now (all "
+              "workers; its work so far is lost), or keep it (it gives the labels)?")
+    answer = typer.prompt("r replace / k keep", default="k").strip().lower()
+    return "replace" if answer.startswith("r") else "keep"
 
 
 @app.command("rerun-failed", epilog=_examples("rerun-failed"))
@@ -481,8 +556,7 @@ def daemon_stop(when_idle: bool = typer.Option(False, "--when-idle", help=WHEN_I
         typer.echo(_shutdown_text("stops", body))
         return
     _wait_gone(client, body)
-    cancelled = f"; run {body['running']} was cancelled" if body.get("running") is not None else ""
-    typer.echo(f"daemon stopped{cancelled}")
+    typer.echo(f"daemon stopped{_cancelled_text(body)}")
 
 
 @daemon_app.command("restart", epilog=_examples("daemon restart"))
@@ -504,8 +578,7 @@ def daemon_restart(when_idle: bool = typer.Option(False, "--when-idle", help=WHE
     if pid is None:
         _fail("the daemon stopped but no new one answers",
               hint=f"`odoo-ci daemon start`; its log: {client.cfg.data_dir / 'daemon.log'}")
-    cancelled = f"; run {body['running']} was cancelled" if body.get("running") is not None else ""
-    typer.echo(f"daemon restarted (pid {pid}){cancelled}")
+    typer.echo(f"daemon restarted (pid {pid}){_cancelled_text(body)}")
 
 
 def _older_daemon(client, body: dict) -> bool:
@@ -527,10 +600,29 @@ def _wait_gone(client, body: dict) -> None:
               hint=f"`kill {pid}`" if pid else "`pkill -f odoo_ci.daemon`")
 
 
+def _running_runs(body: dict) -> list[int]:
+    """Every run in progress (`running_runs`, since 2026-12-07), else the one `running`."""
+    if body.get("running_runs") is not None:
+        return list(body["running_runs"])
+    return [body["running"]] if body.get("running") is not None else []
+
+
+def _runs_words(ids: list[int]) -> str:
+    return f"run {ids[0]}" if len(ids) == 1 else f"runs {', '.join(map(str, ids[:-1]))} and {ids[-1]}"
+
+
+def _cancelled_text(body: dict) -> str:
+    ids = _running_runs(body)
+    if not ids:
+        return ""
+    return f"; {_runs_words(ids)} {'was' if len(ids) == 1 else 'were'} cancelled"
+
+
 def _shutdown_text(verb: str, body: dict) -> str:
-    running = body.get("running")
-    if body.get("when_idle") and running is not None:
-        return f"daemon {verb} when run {running} finishes (queued runs wait for the next daemon)"
+    running = _running_runs(body)
+    if body.get("when_idle") and running:
+        return (f"daemon {verb} when {_runs_words(running)} finish{'es' if len(running) == 1 else ''} "
+                "(queued runs wait for the next daemon)")
     if body.get("fetching"):
         return f"daemon {verb} when the running fetch finishes"
     return f"daemon {verb} now (nothing is running)"
@@ -543,8 +635,29 @@ def daemon_status(as_json: bool = _json_option()):
     if not client.healthy():
         _emit({"ok": False}, as_json, lambda d: typer.echo("daemon not running"))
         raise typer.Exit(1)
-    _emit(_call(client, "GET", "/health"), as_json,
-          lambda d: typer.echo(f"daemon running (pid {d['pid']}, version {d['version']})"))
+    _emit(_call(client, "GET", "/health"), as_json, lambda d: typer.echo(_daemon_line(client, d)))
+
+
+def _daemon_line(client, health: dict) -> str:
+    """`daemon running (pid …, version …)`, then each lane's run and queue (a daemon with two lanes)."""
+    line = f"daemon running (pid {health['pid']}, version {health['version']})"
+    lanes = health.get("lanes")
+    if not lanes:
+        return line
+    for name in ("foreground", "background"):
+        lane = lanes.get(name) or {}
+        parts = []
+        if lane.get("running") is not None:
+            run = _call(client, "GET", f"/runs/{lane['running']}") or {}
+            what = run.get("phase") or run.get("status") or "running"
+            workers = f", {lane['workers']} workers" if name == "background" and lane.get("workers") else ""
+            parts.append(f"run {lane['running']} ({what}{workers})")
+        if lane.get("queued"):
+            parts.append(f"{lane['queued']} queued")
+        if name == "background" and lane.get("held"):
+            parts.append(f"waiting for {lane['held'].replace('_', ' ')}")
+        line += f" {ui.DOT} {name}: {', '.join(parts) or 'idle'}"
+    return line
 
 
 def _git_repo_or_none(path: Path) -> Path | None:
@@ -669,10 +782,10 @@ def hook_run(
                 typer.echo(f"odoo-ci pre-push: run {run_id}: {what}", err=True)
 
         run = client.wait(run_id, cfg.hook_timeout, on_change=progress)
-        held = False
+        held = None
         while ui.labels_pending(run) and time.monotonic() < deadline:
-            if _baseline_held(client, cfg, root, run, deadline - time.monotonic()):
-                held = True
+            held = _baseline_held(client, cfg, root, run, deadline - time.monotonic())
+            if held:
                 break
             time.sleep(5)
             run = client.call("GET", f"/runs/{run_id}")
@@ -683,7 +796,7 @@ def hook_run(
                 pass
         if held:
             finish("warn", f"run {run_id}: its labels wait for the background baseline, which waits for "
-                           "background_hours/background_idle_minutes: odoo-ci baseline run starts it now")
+                           f"{held}: odoo-ci baseline run starts it now")
         if ui.labels_pending(run):
             finish("warn", f"run {run_id} is still being labelled after the hook's timeout: odoo-ci status {run_id}")
         decision, reason = decide(run, mode)
@@ -699,27 +812,28 @@ def hook_run(
         finish("warn", f"odoo-ci could not test this push: {e}{hint}; the push goes on")
 
 
-def _baseline_held(client, cfg, root: Path, run: dict, remaining: float) -> bool:
-    """Whether the run's labels wait only for a background baseline that cannot start within the hook's
-    `remaining` seconds (`background_hours`, `background_idle_minutes` after this very run), and not for a
-    basecheck of its failures."""
-    from datetime import datetime
-
+def _baseline_held(client, cfg, root: Path, run: dict, remaining: float) -> str | None:
+    """Why the run's labels wait only for a background baseline that cannot start within the hook's
+    `remaining` seconds (the pending baseline's `held`: background_hours, memory, or
+    background_idle_minutes after this very run), and not for a basecheck of its failures; else None."""
     try:
         pending = (client.call("GET", "/baseline", params={"repo": str(root)}) or {}).get("pending")
         if not (pending and pending["status"] == "queued" and (pending.get("args") or {}).get("background")):
-            return False
+            return None
         sources = {run["id"], run.get("reused_from")}
         runs = (client.call("GET", "/runs", params={"repo": str(root), "limit": 50}) or {}).get("runs") or []
     except OdooCiError:  # only a reason to stop waiting early: when unsure, keep waiting
-        return False
+        return None
     if any(r["mode"] == "basecheck" and r["status"] in ("queued", "running")
            and (r.get("args") or {}).get("from_run") in sources for r in runs):
-        return False  # a basecheck labels the run first
-    if cfg.background_hours is not None and not config_mod.background_allowed(cfg, datetime.now(), None):
-        return True
-    idle_until = (run.get("finished_at") or time.time()) + cfg.background_idle_minutes * 60
-    return bool(cfg.background_idle_minutes) and idle_until > time.time() + remaining
+        return None  # a basecheck labels the run first
+    held = pending.get("held")
+    if held in ("background_hours", "memory"):
+        return held
+    if held == "background_idle_minutes":
+        idle_until = (run.get("finished_at") or time.time()) + cfg.background_idle_minutes * 60
+        return held if idle_until > time.time() + remaining else None
+    return None
 
 
 @hook_app.command("uninstall", epilog=_examples("hook uninstall"))

@@ -1245,3 +1245,8 @@ def test_shutdown_lists_every_running_run(api):
     assert not terminated.wait(0.5)  # waits for the background baseline
     api.executor.cancel(bg)
     assert terminated.wait(5)
+
+
+def test_dashboard_has_a_lane_column(api):
+    page = api.http.get("/").text
+    assert '"lane"' in page and 'run.lane === "background" ? "bg" : ""' in page

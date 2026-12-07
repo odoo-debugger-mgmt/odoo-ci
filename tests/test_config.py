@@ -232,7 +232,7 @@ def test_hook_timeout_accepts_seconds_as_floats_but_not_booleans(tmp_path):
 def test_background_hours_cross_midnight_and_idle_minutes_wait(tmp_path):
     from datetime import datetime
 
-    from odoo_ci.config import background_allowed
+    from odoo_ci.config import background_gate
 
     path = tmp_path / "config.toml"
     path.write_text('[general]\nbackground_hours = "20:00-07:30"\nbackground_idle_minutes = 30\n' + MINIMAL)
@@ -240,22 +240,22 @@ def test_background_hours_cross_midnight_and_idle_minutes_wait(tmp_path):
     assert cfg.background_hours == (20 * 60, 7 * 60 + 30) and cfg.background_idle_minutes == 30
 
     night, morning, day = datetime(2026, 10, 23, 23, 0), datetime(2026, 10, 24, 7, 15), datetime(2026, 10, 23, 12, 0)
-    assert background_allowed(cfg, night, None) and background_allowed(cfg, morning, None)
-    assert not background_allowed(cfg, day, None)
-    assert not background_allowed(cfg, night, night.timestamp() - 10 * 60)  # used 10 min ago
-    assert background_allowed(cfg, night, night.timestamp() - 40 * 60)
+    assert background_gate(cfg, night, None) is None and background_gate(cfg, morning, None) is None
+    assert background_gate(cfg, day, None) == "background_hours"
+    assert background_gate(cfg, night, night.timestamp() - 10 * 60) == "background_idle_minutes"  # 10 min ago
+    assert background_gate(cfg, night, night.timestamp() - 40 * 60) is None
 
 
 def test_background_runs_any_time_by_default(tmp_path):
     from datetime import datetime
 
-    from odoo_ci.config import background_allowed
+    from odoo_ci.config import background_gate
 
     path = tmp_path / "config.toml"
     path.write_text(MINIMAL)
     cfg = load_config(path)
     assert cfg.background_hours is None and cfg.background_idle_minutes == 0
-    assert background_allowed(cfg, datetime(2026, 10, 23, 12, 0), datetime(2026, 10, 23, 12, 0).timestamp())
+    assert background_gate(cfg, datetime(2026, 10, 23, 12, 0), datetime(2026, 10, 23, 12, 0).timestamp()) is None
 
 
 def test_background_keys_default_and_clamp(tmp_path):

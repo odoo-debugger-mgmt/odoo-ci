@@ -384,8 +384,8 @@ def test_baseline_run_and_status(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "_client", lambda: client)
 
     result = runner.invoke(cli.app, ["baseline", "run", "--repo", str(tmp_path), "--json"])
-    assert json.loads(result.stdout) == {"run_id": 9}
-    assert client.calls[0][2]["json"]["mode"] == "baseline"
+    assert json.loads(result.stdout) == {"run_id": 9}  # an older daemon: no kept
+    assert posted(client)[0]["mode"] == "baseline"  # after GET /baseline: nothing runs, nothing to ask
 
     result = runner.invoke(cli.app, ["baseline", "status", "--repo", str(tmp_path)])
     assert result.exit_code == 0
@@ -887,7 +887,8 @@ def test_hook_run_does_not_wait_for_a_baseline_held_by_background_hours(fake, tm
     repo, refs = hook_repo(tmp_path)
     fake.final = run_obj("failed", labels={"unlabelled": 1}, counts={"fail": 1})
     fake.responses[("GET", "/runs/7")] = fake.final
-    fake.responses[("GET", "/baseline")] = {"pending": {"id": 9, "status": "queued", "args": {"background": True}}}
+    fake.responses[("GET", "/baseline")] = {"pending": {"id": 9, "status": "queued", "args": {"background": True},
+                                                        "held": "background_hours"}}
     now = dt.datetime.now()
     later = (now.hour * 60 + now.minute + 120) % 1440
     fake.cfg = hook_cfg(tmp_path, hook="block", hook_timeout=30, background_hours=(later, (later + 60) % 1440))
@@ -1087,3 +1088,126 @@ def test_restart_of_a_daemon_older_than_restart_starts_the_new_one(fake, monkeyp
     assert ("wait_gone", None, {}) in fake.calls and started
     assert "older odoo-ci" in result.output and "stopped at once" in result.output
     assert "daemon running (pid 9)" in result.output
+
+
+# --- two lanes (spec 2026-11-11-two-lanes) ---------------------------------------------------------------
+
+BG_RUNNING = {"id": 182, "status": "running", "mode": "baseline", "lane": "background", "phase": "tests",
+              "args": {"background": True}, "counts": {"pass": 600}, "started_at": time.time() - 1200}
+KEEP_HINT = "odoo-ci baseline run --replace starts one in the foreground now"
+
+
+def baseline_client(post_reply):
+    client = FakeClient({("GET", "/baseline"): {"project": "psae-acme", "base_ref": "origin/staging",
+                                                 "base_sha": "a" * 40, "snapshot": {}, "baseline": None,
+                                                 "pending": BG_RUNNING},
+                         ("POST", "/runs"): post_reply, ("GET", "/runs/182"): BG_RUNNING,
+                         ("GET", "/runs"): {"runs": [BG_RUNNING, run_obj(id=150, mode="baseline", status="failed",
+                                                                         counts={"pass": 1700, "fail": 100})]}})
+    return client
+
+
+def posted(client):
+    return [kw["json"] for method, path, kw in client.calls if (method, path) == ("POST", "/runs")]
+
+
+def test_baseline_run_keeps_by_default_without_a_terminal(monkeypatch, tmp_path):
+    client = baseline_client({"run_id": 182, "kept": 182})
+    monkeypatch.setattr(cli, "_client", lambda: client)
+
+    result = runner.invoke(cli.app, ["baseline", "run", "--repo", str(tmp_path), "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"run_id": 182, "kept": 182, "next": KEEP_HINT}
+    assert posted(client)[0]["on_running"] == "keep"
+
+    result = runner.invoke(cli.app, ["baseline", "run", "--repo", str(tmp_path)])
+    assert "baseline run 182 is running in the background" in result.output
+    assert "will label your runs" in result.output and KEEP_HINT in result.output
+
+
+def test_baseline_run_asks_in_a_terminal(monkeypatch, tmp_path):
+    client = baseline_client({"run_id": 190, "kept": None, "replaced": [182]})
+    monkeypatch.setattr(cli, "_client", lambda: client)
+    monkeypatch.setattr(ui, "interactive", lambda: True)
+
+    result = runner.invoke(cli.app, ["baseline", "run", "--repo", str(tmp_path)], input="r\n")
+
+    assert result.exit_code == 0, result.output
+    assert "baseline run 182 is running in the background" in result.output and "about 40 min left" in result.output
+    assert "r replace / k keep [k]" in result.output
+    assert posted(client)[-1]["on_running"] == "replace"
+    assert "baseline run 190 queued" in result.output and "run 182 was cancelled" in result.output
+
+    result = runner.invoke(cli.app, ["baseline", "run", "--repo", str(tmp_path)], input="\n")
+    assert posted(client)[-1]["on_running"] == "keep"  # Enter keeps
+
+
+def test_baseline_run_replace_flag(monkeypatch, tmp_path):
+    client = baseline_client({"run_id": 190, "kept": None, "replaced": [182]})
+    monkeypatch.setattr(cli, "_client", lambda: client)
+
+    result = runner.invoke(cli.app, ["baseline", "run", "--repo", str(tmp_path), "--replace", "--json"])
+
+    assert json.loads(result.stdout) == {"run_id": 190, "kept": None, "replaced": [182]}
+    assert posted(client)[-1]["on_running"] == "replace"
+    assert not [c for c in client.calls if c[1] == "/baseline"]  # the flag decides: nothing to look up
+    both = runner.invoke(cli.app, ["baseline", "run", "--repo", str(tmp_path), "--replace", "--keep"])
+    assert both.exit_code == 2
+
+
+def test_daemon_status_shows_both_lanes(fake):
+    fake.responses[("GET", "/health")] = {
+        "ok": True, "pid": 123, "version": "1.2",
+        "lanes": {"foreground": {"workers": 5, "running": 183, "queued": 1, "last_active": time.time()},
+                  "background": {"workers": 2, "running": 182, "queued": 2, "held": None}},
+        "memory": {"available_gb": 8.9, "min_gb": 6, "stop_gb": 2}}
+    fake.responses[("GET", "/runs/183")] = run_obj(id=183, status="running", phase="tests")
+    fake.responses[("GET", "/runs/182")] = BG_RUNNING
+
+    result = runner.invoke(cli.app, ["daemon", "status"])
+
+    assert result.exit_code == 0
+    assert result.output.strip() == ("daemon running (pid 123, version 1.2) · foreground: run 183 (tests), 1 queued "
+                                     "· background: run 182 (tests, 2 workers), 2 queued")
+
+
+def test_daemon_status_without_lanes_keeps_the_old_line(fake):
+    fake.responses[("GET", "/health")] = {"ok": True, "pid": 123, "version": "1.1"}  # an older daemon
+
+    result = runner.invoke(cli.app, ["daemon", "status"])
+
+    assert result.output.strip() == "daemon running (pid 123, version 1.1)"
+
+
+def test_restart_when_idle_names_every_running_run(fake):
+    fake.responses[("POST", "/shutdown")] = {"ok": True, "when_idle": True, "restart": True, "running": 183,
+                                             "fetching": False, "pid": 5, "running_runs": [183, 182]}
+    result = runner.invoke(cli.app, ["daemon", "restart", "--when-idle"])
+    assert "daemon restarts when runs 183 and 182 finish" in result.output
+
+    fake.responses[("POST", "/shutdown")] = {"ok": True, "when_idle": False, "restart": False, "running": 183,
+                                             "fetching": False, "pid": 5, "running_runs": [183, 182]}
+    result = runner.invoke(cli.app, ["daemon", "stop"])
+    assert "daemon stopped; runs 183 and 182 were cancelled" in result.output
+
+    fake.responses[("POST", "/shutdown")] = {"ok": True, "when_idle": True, "restart": False, "running": 183,
+                                             "fetching": False, "pid": 5}  # before running_runs
+    result = runner.invoke(cli.app, ["daemon", "stop", "--when-idle"])
+    assert "daemon stops when run 183 finishes" in result.output
+
+
+def test_hook_reads_the_pending_baselines_held(fake, tmp_path):
+    repo, refs = hook_repo(tmp_path)
+    fake.final = run_obj("failed", labels={"unlabelled": 1}, counts={"fail": 1})
+    fake.responses[("GET", "/runs/7")] = fake.final
+    fake.responses[("GET", "/baseline")] = {"pending": {"id": 9, "status": "queued", "args": {"background": True},
+                                                        "held": "memory"}}
+    fake.cfg = hook_cfg(tmp_path, hook="block", hook_timeout=30)  # no hours configured: only `held` says
+
+    started = time.monotonic()
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"], input=refs)
+
+    assert time.monotonic() - started < 10
+    out = json.loads(result.stdout)
+    assert result.exit_code == 0 and out["decision"] == "warn" and "memory" in out["reason"]

@@ -759,3 +759,53 @@ def test_render_discovery_shows_each_pick_and_its_notes(monkeypatch):
         "! enterprise at ~/e: version unknown: skipped",
         "! odoo at ~/o15: Odoo 15.0 is not supported: skipped",
     ]
+
+
+def test_held_text_forms():
+    import datetime as dt
+
+    last = dt.datetime(2026, 12, 7, 16, 10).timestamp()  # noqa: DTZ001 - local time, as the clock shown
+    kw = {"hours": (20 * 60, 7 * 60), "idle_minutes": 30, "min_gb": 6, "available_gb": 4.1,
+          "last_active": last, "now": last + 60}
+
+    assert ui.held_text({"held": "background_hours"}, **kw) == \
+        "waiting · background hours 20:00–07:00 (starts 20:00)"
+    assert ui.held_text({"held": "background_idle_minutes"}, **kw) == "waiting · 30 min after your last run (~16:40)"
+    assert ui.held_text({"held": "background_idle_minutes"}, **{**kw, "last_active": None}) == \
+        "waiting · 30 min after your last run"  # the foreground lane is busy: when is not known yet
+    assert ui.held_text({"held": "memory"}, **kw) == "waiting · memory: 4.1 GB available, needs 6 GB"
+    assert ui.held_text({"held": "memory"}, **{**kw, "available_gb": None}) == "waiting · memory: needs 6 GB"
+    assert ui.held_text({"held": "foreground_busy"}, **kw) == "waiting · your runs first (browser retry)"
+    assert ui.held_text({"held": None}, **kw) == ""
+
+
+def test_remaining_text_from_the_previous_baseline():
+    reference = {"counts": {"pass": 1700, "fail": 100}}
+    current = {"status": "running", "counts": {"pass": 600}, "started_at": NOW - 1200}
+
+    assert ui.remaining_text(current, reference, NOW) == "about 40 min left"
+    assert ui.remaining_text({**current, "counts": {}}, reference, NOW) is None
+    assert ui.remaining_text(current, None, NOW) is None
+    assert ui.remaining_text({**current, "counts": {"pass": 1800}}, reference, NOW) == "about 1 min left"
+
+
+def test_run_list_marks_background_runs():
+    runs = [run(id=43, mode="baseline", status="queued", lane="background", held="memory", counts={}, labels={}),
+            run(id=42, mode="baseline", status="running", lane="background", phase="tests", counts={"pass": 3}),
+            run(id=41, mode="baseline", status="passed", lane="foreground", counts={"pass": 3}, labels={})]
+
+    lines = render(ui.render_runs, runs, now=NOW, held=lambda r: f"waiting · held by {r['held']}").splitlines()
+
+    assert lines[2].split()[4:7] == ["baseline", "bg", "queued"] and lines[2].endswith("waiting · held by memory")
+    assert lines[3].split()[4:7] == ["baseline", "bg", "running"]
+    assert lines[4].split()[4:6] == ["baseline", "passed"]  # a manual baseline runs in the foreground
+
+
+def test_baseline_status_shows_the_pending_runs_lane_and_why_it_waits():
+    data = {"project": "psae-acme", "base_ref": "origin/staging", "base_sha": "a" * 40, "baseline": None,
+            "pending": {"id": 9, "status": "queued", "lane": "background", "held": "background_hours",
+                        "queue": {"ahead": 0, "running": None}}}
+
+    out = render(ui.render_baseline, data, now=NOW, held=lambda r: "waiting · background hours 20:00–07:00")
+
+    assert "pending: run 9 queued · background · waiting · background hours 20:00–07:00" in out
