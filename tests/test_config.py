@@ -258,6 +258,58 @@ def test_background_runs_any_time_by_default(tmp_path):
     assert background_allowed(cfg, datetime(2026, 10, 23, 12, 0), datetime(2026, 10, 23, 12, 0).timestamp())
 
 
+def test_background_keys_default_and_clamp(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(MINIMAL)
+    cfg = load_config(path)
+    assert (cfg.background_workers, cfg.background_min_available_gb, cfg.background_stop_available_gb) == (2, 6, 2)
+    path.write_text("[general]\nworkers = 3\nbackground_workers = 9\nbackground_min_available_gb = 4.5\n"
+                    "background_stop_available_gb = 1\n" + MINIMAL)
+    cfg = load_config(path)
+    assert (cfg.background_workers, cfg.background_min_available_gb, cfg.background_stop_available_gb) == (3, 4.5, 1)
+
+
+@pytest.mark.parametrize("line, key", [("background_workers = 0", "background_workers"),
+                                       ("background_workers = true", "background_workers"),
+                                       ('background_workers = "2"', "background_workers"),
+                                       ("background_min_available_gb = -1", "background_min_available_gb"),
+                                       ("background_stop_available_gb = 0", "background_stop_available_gb"),
+                                       ("background_stop_available_gb = 6", "background_stop_available_gb")])
+def test_background_keys_are_validated(tmp_path, line, key):
+    path = tmp_path / "config.toml"
+    path.write_text(f"[general]\n{line}\n" + MINIMAL)
+    with pytest.raises(ConfigError, match=key):
+        load_config(path)
+
+
+def test_the_stop_floor_must_be_below_the_start_gate(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("[general]\nbackground_min_available_gb = 3\nbackground_stop_available_gb = 3\n" + MINIMAL)
+    with pytest.raises(ConfigError, match="background_stop_available_gb.*background_min_available_gb"):
+        load_config(path)
+
+
+def test_background_gate_says_which_gate(tmp_path):
+    from datetime import datetime
+
+    from odoo_ci.config import background_gate
+
+    path = tmp_path / "config.toml"
+    path.write_text('[general]\nbackground_hours = "20:00-07:00"\nbackground_idle_minutes = 30\n' + MINIMAL)
+    cfg = load_config(path)
+    night, day = datetime(2026, 12, 7, 23, 0), datetime(2026, 12, 7, 12, 0)
+    assert background_gate(cfg, day, None) == "background_hours"
+    assert background_gate(cfg, day, day.timestamp()) == "background_hours"  # hours are checked first
+    assert background_gate(cfg, night, night.timestamp() - 10 * 60) == "background_idle_minutes"
+    assert background_gate(cfg, night, night.timestamp() - 31 * 60) is None
+    assert background_gate(cfg, night, None) is None
+
+
+def test_config_init_header_names_background_workers():
+    lines = config_text({}, "test").splitlines()
+    assert lines[lines.index("# workers = 5") + 1] == "# background_workers = 2"
+
+
 @pytest.mark.parametrize("value", ["20-7", "25:00-07:00", "20:00", 20, "08:00-08:00"])
 def test_background_hours_must_be_an_hh_mm_range(tmp_path, value):
     path = tmp_path / "config.toml"

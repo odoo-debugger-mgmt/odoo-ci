@@ -91,7 +91,10 @@ class Config:
     hook_timeout: int = 1800  # seconds the pre-push hook waits for its run; then the push goes
     trace: bool = True  # baselines record which client functions each test reaches (impact map; row 15: no cost)
     background_hours: tuple[int, int] | None = None  # background runs start within (from, to) minutes of the day
-    background_idle_minutes: int = 0  # ... and only this long after the last interactive run
+    background_idle_minutes: int = 0  # ... and only this long after the foreground lane's last activity
+    background_workers: int = 2  # shards of a background run (clamped to `workers`); niced (two-lanes spec)
+    background_min_available_gb: float = 6  # a background run, and each of its Odoo processes, starts only then
+    background_stop_available_gb: float = 2  # below this for 30 s, the running background run is cancelled
     fetch_parallel: int = 3  # sources fetched at once (sources of one git directory go one after another)
     fetch_timeout_minutes: int = 15  # one `git fetch` is killed after this long
 
@@ -141,9 +144,19 @@ def _config_from(raw: dict, path: Path) -> Config:
     data_dir = Path(general.get("data_dir", "~/.local/share/odoo-ci")).expanduser()
     add_filesystem_roots([data_dir, Path.home(), *(v.venv for v in versions.values()),
                           *(src.path for v in versions.values() for src in v.sources.values())])
+    workers = int(general.get("workers", _default_workers()))
+    min_gb = _gigabytes(general.get("background_min_available_gb", 6), "background_min_available_gb", path)
+    stop_gb = _gigabytes(general.get("background_stop_available_gb", 2), "background_stop_available_gb", path)
+    if stop_gb >= min_gb:
+        raise ConfigError(f"{path}: background_stop_available_gb ({stop_gb:g}) must be below "
+                          f"background_min_available_gb ({min_gb:g})",
+                          hint="the stop floor cancels a running background run; the start gate must be higher")
     return Config(
         data_dir=data_dir,
-        workers=int(general.get("workers", _default_workers())),
+        workers=workers,
+        background_workers=min(_count(general.get("background_workers", 2), "background_workers", path), workers),
+        background_min_available_gb=min_gb,
+        background_stop_available_gb=stop_gb,
         daemon_port=int(general.get("daemon_port", 8975)),
         http_port_base=int(general.get("http_port_base", 18069)),
         run_timeout=int(general.get("run_timeout", 6 * 3600)),
@@ -231,18 +244,31 @@ def _count(value, name: str, where) -> int:
     return value
 
 
-def background_allowed(cfg: Config, now: datetime, last_interactive: float | None) -> bool:
-    """Whether a background run (a baseline) may start at `now` (local time) (spec §9: idle time,
-    configured hours). `last_interactive`: when the last interactive run was queued or finished."""
+def _gigabytes(value, name: str, where) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ConfigError(f"{where}: {name} must be a number of GB above 0, not {value!r}")
+    return value
+
+
+def background_gate(cfg: Config, now: datetime, last_active: float | None) -> str | None:
+    """Which gate keeps a background run (a baseline) from starting at `now` (local time), or None (spec §9,
+    two-lanes spec Q7): `"background_hours"` outside the configured hours, `"background_idle_minutes"` until
+    the foreground lane has been idle that long. `last_active`: store.foreground_last_active."""
     if cfg.background_hours is not None:
         start, end = cfg.background_hours
         minute = now.hour * 60 + now.minute
         inside = start <= minute < end if start < end else (minute >= start or minute < end)
         if not inside:
-            return False
-    if cfg.background_idle_minutes and last_interactive is not None:
-        return now.timestamp() - last_interactive >= cfg.background_idle_minutes * 60
-    return True
+            return "background_hours"
+    if (cfg.background_idle_minutes and last_active is not None
+            and now.timestamp() - last_active < cfg.background_idle_minutes * 60):
+        return "background_idle_minutes"
+    return None
+
+
+def background_allowed(cfg: Config, now: datetime, last_interactive: float | None) -> bool:
+    """Whether a background run may start at `now` (background_gate finds no gate closed)."""
+    return background_gate(cfg, now, last_interactive) is None
 
 
 def _positive(value, name: str, where) -> int:
@@ -257,7 +283,7 @@ def _hook_mode(value, where) -> str:
     return value
 
 
-CONFIG_HEADER = ("[general]", "# workers = 5", "", "[postgres]", '# host = "localhost"', "")
+CONFIG_HEADER = ("[general]", "# workers = 5", "# background_workers = 2", "","[postgres]", '# host = "localhost"', "")
 
 
 def odools_versions(odools_path: Path) -> dict[str, dict]:
