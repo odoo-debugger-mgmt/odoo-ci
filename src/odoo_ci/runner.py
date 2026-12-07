@@ -480,8 +480,8 @@ class Runner:
         self.store.update_run(run_id, head_sha=base if on_base else head, base_sha=base,
                               dirty=0 if on_base else int(is_dirty(root)),
                               upstream=None if on_base else upstream_status(root), phase="sources")
-        snapshot = self.sources.current(project.version)
-        base_tree, warnings = self.sources.export_client_tree(project, base)
+        snapshot = self.sources.current(project.version, low_priority=lane.niced)
+        base_tree, warnings = self.sources.export_client_tree(project, base, low_priority=lane.niced)
         self.store.update_run(run_id, snapshot=snapshot.shas())
         for warning in warnings:
             self.store.add_warning(run_id, warning)
@@ -491,7 +491,7 @@ class Runner:
         if committed:
             tree = rdir / COMMITTED_TREE
             shutil.rmtree(tree, ignore_errors=True)
-            for warning in export_tree(root, head, tree):
+            for warning in export_tree(root, head, tree, low_priority=lane.niced):
                 self.store.add_warning(run_id, warning)
         exclude = self.cfg.versions[project.version].exclude_tests
         env = build_odoo_env(self.cfg, project, snapshot, tree)
@@ -513,7 +513,7 @@ class Runner:
             # `--full` run too: `-u` on the base template would keep what a fresh install changes)
             fresh = self.templates.ensure_head(
                 project_id=run["project_id"], env=env, snapshot=snapshot, tree=tree, roots=roots,
-                scope=scope, index=index, logdir=rdir, cancel=cancel,
+                scope=scope, index=index, logdir=rdir, cancel=cancel, lane=lane,
                 on_build=lambda: self.store.update_run(run_id, phase="template"))  # only when building
             self._check(cancel)
             if fresh.dbname is None:
@@ -528,7 +528,7 @@ class Runner:
                 project_id=run["project_id"], env=base_env, snapshot=snapshot,
                 content_key=content_key(root, base), tree=base_tree, roots=base_roots,
                 scope=base_scope,
-                logdir=rdir, cancel=cancel,
+                logdir=rdir, cancel=cancel, lane=lane,
                 on_build=lambda: self.store.update_run(run_id, phase="template"))  # only when building
             for warning in template.warnings:
                 self.store.add_warning(run_id, warning)
@@ -825,7 +825,8 @@ class Runner:
                                          http_port=lane.port(0),
                                          screenshots=rdir / "screenshots"),
                           rdir / "prepare.events", on_event=on_event,
-                          cancel=cancel, timeout=lane.timeout(self.cfg.run_timeout), stdout=rdir / "prepare.out")
+                          cancel=cancel, timeout=lane.timeout(self.cfg.run_timeout), stdout=rdir / "prepare.out",
+                          low_priority=lane.niced)
         if result.cancelled:
             raise RunCancelled()
         for event in errors:
@@ -894,7 +895,7 @@ class Runner:
             result = run_odoo(env, odoo_args(env, db=db, logfile=log, test_tags=tags,
                                              http_port=port, screenshots=rdir / "screenshots"),
                               rdir / f"worker-{i}.events", on_event=on_event, cancel=cancel,
-                              timeout=timeout, stdout=rdir / f"worker-{i}.out",
+                              timeout=timeout, stdout=rdir / f"worker-{i}.out", low_priority=lane.niced,
                               extra_env={"ODOOCI_TRACE_ROOTS": os.pathsep.join(trace_roots)} if trace_roots else None)
             if result.cancelled:
                 return
@@ -974,7 +975,7 @@ class Runner:
         run_odoo(env, odoo_args(env, db=db, logfile=rdir / "retry.log", test_tags=worker_tags(specs, exclude),
                                 http_port=port, screenshots=rdir / "screenshots"),
                  rdir / "retry.events", on_event=events.append, cancel=cancel,
-                 timeout=lane.timeout(self.cfg.run_timeout), stdout=rdir / "retry.out")
+                 timeout=lane.timeout(self.cfg.run_timeout), stdout=rdir / "retry.out", low_priority=lane.niced)
         retried = retry_statuses(events)
         ids = flaky_ids(results, retried)
         if ids:
@@ -1020,6 +1021,7 @@ class Runner:
                                          screenshots=rdir / "screenshots"),
                           rdir / "at_install.events", on_event=on_event, cancel=cancel,
                           timeout=lane.timeout(self.cfg.run_timeout), stdout=rdir / "at_install.out",
+                          low_priority=lane.niced,
                           extra_env={"ODOOCI_TRACE_ROOTS": os.pathsep.join(trace_roots)} if trace_roots else None)
         if result.cancelled:
             return

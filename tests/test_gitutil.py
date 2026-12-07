@@ -77,6 +77,25 @@ def test_export_tree_includes_initialized_submodules(tmp_path):
     assert (tmp_path / "out/internal/inner/__manifest__.py").exists()
 
 
+def test_a_low_priority_export_runs_niced(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path / "repo", {"a/__manifest__.py": manifest()})
+    sha = git(repo, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"  # a `git` that logs its niceness, then runs the real one
+    bin_dir.mkdir()
+    log = tmp_path / "nice.log"
+    wrapper = bin_dir / "git"
+    wrapper.write_text(f"#!/bin/sh\nnice >> {log}\nPATH={os.environ['PATH']} exec git \"$@\"\n")
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    export_tree(repo, sha, tmp_path / "out", low_priority=True)
+    export_tree(repo, sha, tmp_path / "out2")
+
+    niced = log.read_text().split()
+    assert niced[0] == "19" and niced[-1] == "0"
+    assert (tmp_path / "out/a/__manifest__.py").exists()
+
+
 def test_export_tree_warns_about_uninitialized_submodule(tmp_path):
     sub = make_repo(tmp_path / "sub", {"inner/__manifest__.py": manifest()})
     parent = make_repo(tmp_path / "parent", {"top/__manifest__.py": manifest()})

@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import threading
 import time
@@ -217,3 +218,43 @@ def test_pythons_header_right_after_a_traceback_starts_the_next_block(tmp_path):
 
     assert [b.splitlines()[0] for b in blocks] == ["Traceback (most recent call last):",
                                                    "Exception ignored in: <function C.__del__ at 0x7f>"]
+
+
+PRIORITY_BOOTSTRAP = r'''
+import os, subprocess, sys
+sys.path.insert(0, {bootstrap_dir!r})
+import bootstrap  # the real one: stdlib only
+bootstrap.apply_oom_score_adj()
+ionice = subprocess.run(["ionice", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
+with open("/proc/self/oom_score_adj") as f:
+    print(f"nice={{os.nice(0)}} ionice={{ionice}} oom={{f.read().strip()}}", flush=True)
+'''
+
+
+@pytest.mark.skipif(not Path("/proc/self/oom_score_adj").exists(), reason="Linux only")
+@pytest.mark.parametrize("low", [True, False])
+def test_a_low_priority_process_is_niced_idle_and_first_to_be_killed(tmp_path, low):
+    import shutil
+
+    from odoo_ci.worker import BOOTSTRAP
+
+    if not shutil.which("ionice"):
+        pytest.skip("no ionice")
+    stub = tmp_path / "priority_bootstrap.py"
+    stub.write_text(PRIORITY_BOOTSTRAP.format(bootstrap_dir=str(BOOTSTRAP.parent)))
+    run(tmp_path, stub, [], low_priority=low)
+
+    line = (tmp_path / "out").read_text().strip().splitlines()[-1]
+    before = Path("/proc/self/oom_score_adj").read_text().strip()
+    if low:
+        assert line == "nice=19 ionice=idle oom=1000"
+    else:
+        assert line.startswith(f"nice={os.nice(0)} ") and "idle" not in line and line.endswith(f"oom={before}")
+
+
+def test_low_priority_prefix_without_ionice():
+    from odoo_ci.worker import low_priority_prefix
+
+    assert low_priority_prefix(which=lambda tool: f"/usr/bin/{tool}") == ["nice", "-n", "19", "ionice", "-c3"]
+    assert low_priority_prefix(which=lambda tool: None if tool == "ionice" else f"/usr/bin/{tool}") == [
+        "nice", "-n", "19"]

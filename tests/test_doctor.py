@@ -371,6 +371,14 @@ def test_client_files_fix_never_force_adds_a_folder(tmp_path):
     assert "-f -- n/" not in check.fix and "n/ is ignored by .gitignore" in check.fix
 
 
+def test_doctor_warns_when_ionice_is_missing():
+    check = doctor.check_priority(which=lambda tool: None if tool == "ionice" else f"/usr/bin/{tool}")
+    assert check.name == "background priority" and check.status == doctor.WARN
+    assert "ionice" in check.detail and "nice 19" in check.detail and "util-linux" in check.fix
+    ok = doctor.check_priority(which=lambda tool: f"/usr/bin/{tool}")
+    assert ok.status == doctor.OK and "BFQ" in ok.detail  # ionice -c3 only acts under the BFQ I/O scheduler
+
+
 def test_missing_system_tools_warn():
     check = doctor.check_system_tools(which=lambda tool: None if tool == "ocrmypdf" else f"/usr/bin/{tool}")
     assert check.status == doctor.WARN and "ocrmypdf" in check.detail and "faketime" not in check.detail

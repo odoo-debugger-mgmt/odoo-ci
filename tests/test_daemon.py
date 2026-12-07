@@ -50,7 +50,7 @@ class FakeSources:
 
     exports = 0
 
-    def current(self, version):
+    def current(self, version, **kwargs):
         FakeSources.exports += 1  # the real one exports the sources (git archive)
         return SimpleNamespace(shas=lambda: {"odoo": "abc"})
 
@@ -307,6 +307,26 @@ def test_fetcher_ensures_a_baseline_for_each_active_project(tmp_path):
 
     [(project_id, root, snapshot, base, version)] = calls
     assert (project_id, root, snapshot, version) == (pid, str(repo), {"odoo": "abc"}, "18.0") and len(base) == 40
+
+
+def test_the_daily_fetch_exports_at_low_priority(tmp_path):
+    repo = make_repo(tmp_path / "psae-acme", {"a/__manifest__.py": manifest()}, branch="18.0-x")
+    add_origin(repo, tmp_path / "o.git", ["staging"])
+    cfg = make_config(tmp_path / "data", {"18.0": VersionConfig("18.0", tmp_path / "venv", {
+        "odoo": SourceRepo("odoo", tmp_path / "odoo", "origin/18.0")})})
+    store = Store(tmp_path / "s.sqlite")
+    store.upsert_project(repo, "psae-acme", "18.0")
+    exports = []
+
+    class Sources(FakeSources):
+        def current(self, version, **kwargs):
+            exports.append(kwargs)
+            return super().current(version)
+
+    scheduler = SimpleNamespace(ensure_baseline=lambda *a: None)
+    Fetcher(cfg, store, Sources(), FetchJobs(cfg, store, fetch=lambda *a, **k: None), scheduler=scheduler).tick(1e6)
+
+    assert exports == [{"low_priority": True}]  # a run of either lane may be going on
 
 
 def test_results_can_be_filtered_by_label(api):

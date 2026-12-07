@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from .errors import GitError, GitTimeout
+from .priority import low_priority_prefix
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
@@ -167,12 +168,14 @@ def submodules(repo: Path, sha: str) -> list[tuple[str, str]]:
     return subs
 
 
-def export_tree(repo: Path, sha: str, dest: Path) -> list[str]:
-    """Write the files of `repo` at `sha` (and its submodules) into `dest`. Returns warnings."""
+def export_tree(repo: Path, sha: str, dest: Path, low_priority: bool = False) -> list[str]:
+    """Write the files of `repo` at `sha` (and its submodules) into `dest`. Returns warnings.
+    `low_priority`: git and tar run niced (the background lane's and the fetcher's exports)."""
+    prefix = low_priority_prefix() if low_priority else []
     dest.mkdir(parents=True, exist_ok=True)
-    archive = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", sha],
+    archive = subprocess.Popen([*prefix, "git", "-C", str(repo), "archive", "--format=tar", sha],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    untar = subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout, capture_output=True)
+    untar = subprocess.run([*prefix, "tar", "-x", "-C", str(dest)], stdin=archive.stdout, capture_output=True)
     archive.stdout.close()
     err = archive.stderr.read().decode().strip()
     archive.wait()
@@ -190,7 +193,7 @@ def export_tree(repo: Path, sha: str, dest: Path) -> list[str]:
             warnings.append(f"submodule {path} commit {sub_sha[:12]} is missing locally "
                             f"(run `git submodule update` in {repo})")
             continue
-        warnings += export_tree(sub_repo, sub_sha, dest / path)
+        warnings += export_tree(sub_repo, sub_sha, dest / path, low_priority)
     return warnings
 
 

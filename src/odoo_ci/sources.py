@@ -57,14 +57,16 @@ class SourceManager:
         self.tree_root = cfg.data_dir / "trees"
         self._lock = threading.Lock()
 
-    def current(self, version: str) -> Snapshot:
+    def current(self, version: str, *, low_priority: bool = False) -> Snapshot:
+        """The configured sources' current commits, exported. `low_priority`: a missing export is written
+        niced (the background lane, the fetcher)."""
         revs: dict[str, SourceRev] = {}
         for name, src in self.cfg.versions[version].sources.items():
             sha = rev_parse(src.path, src.branch)
             if sha is None:
                 raise SourceError(f"{name} {version}: {src.branch} not found in {src.path}; run "
                                   "`odoo-ci sources fetch` (or fix the branch in your config)")
-            path, _ = self._export(src.path, sha, self.src_root / f"{name}@{sha[:12]}")
+            path, _ = self._export(src.path, sha, self.src_root / f"{name}@{sha[:12]}", low_priority=low_priority)
             revs[name] = SourceRev(name, sha, path)
         return Snapshot(version, revs)
 
@@ -79,12 +81,13 @@ class SourceManager:
             shas[name] = sha
         return dict(sorted(shas.items()))
 
-    def export_client_tree(self, project: Project, sha: str) -> tuple[Path, list[str]]:
+    def export_client_tree(self, project: Project, sha: str, *, low_priority: bool = False) -> tuple[Path, list[str]]:
         dest = self.tree_root / f"{project.name}@{sha[:12]}"
-        return self._export(project.root, sha, dest, still_valid=lambda: _submodules_exported(project.root, sha, dest))
+        return self._export(project.root, sha, dest, still_valid=lambda: _submodules_exported(project.root, sha, dest),
+                            low_priority=low_priority)
 
-    def _export(self, repo: Path, sha: str, dest: Path,
-                still_valid: Callable[[], bool] | None = None) -> tuple[Path, list[str]]:
+    def _export(self, repo: Path, sha: str, dest: Path, still_valid: Callable[[], bool] | None = None, *,
+                low_priority: bool = False) -> tuple[Path, list[str]]:
         with self._lock:
             marker = dest / MARKER
             if marker.exists() and (still_valid is None or still_valid()):
@@ -92,7 +95,7 @@ class SourceManager:
             partial = dest.with_name(dest.name + ".partial")
             shutil.rmtree(partial, ignore_errors=True)
             try:
-                warnings = export_tree(repo, sha, partial)
+                warnings = export_tree(repo, sha, partial, low_priority=low_priority)
             except GitError as e:
                 shutil.rmtree(partial, ignore_errors=True)
                 raise SourceError(str(e)) from e

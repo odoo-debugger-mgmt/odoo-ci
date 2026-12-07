@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .odoo_cmd import OdooEnv
+from .priority import OOM_SCORE_ADJ, low_priority_prefix
 
 BOOTSTRAP = Path(__file__).with_name("bootstrap.py")
 
@@ -41,15 +42,18 @@ def _kill(proc: subprocess.Popen) -> None:
 
 def run_odoo(env: OdooEnv, args: list[str], events: Path, *, on_event: Callable[[dict], None],
              cancel: threading.Event, timeout: float, stdout: Path,
-             bootstrap: Path = BOOTSTRAP, extra_env: dict[str, str] | None = None) -> WorkerResult:
-    cmd = [str(env.python), str(bootstrap), "--odoo-src", str(env.odoo_src),
-           "--events", str(events), "--", *args]
+             bootstrap: Path = BOOTSTRAP, extra_env: dict[str, str] | None = None,
+             low_priority: bool = False) -> WorkerResult:
+    """`low_priority`: the background lane's (low_priority_prefix, and bootstrap raises its oom_score_adj)."""
+    cmd = [*(low_priority_prefix() if low_priority else []), str(env.python), str(bootstrap),
+           "--odoo-src", str(env.odoo_src), "--events", str(events), "--", *args]
     events.parent.mkdir(parents=True, exist_ok=True)
     events.write_text("")
     with stdout.open("wb") as out:
         proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 cwd=env.odoo_src, start_new_session=True,
                                 env={**os.environ, "ODOO_RUNBOT": "1",  # set in every runbot container
+                                     **({"ODOOCI_OOM_SCORE_ADJ": OOM_SCORE_ADJ} if low_priority else {}),
                                      **(extra_env or {})})
     started: dict[str, None] = {}
     result = WorkerResult(returncode=None)

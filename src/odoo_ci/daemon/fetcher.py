@@ -55,7 +55,7 @@ class Fetcher:
                 continue
             try:  # its own result: a failure here is not the fetch's, and must not stop the tick
                 base = merge_base(resolved.root, "HEAD", resolved.base_ref)
-                snapshot = self.sources.current(resolved.version).shas()
+                snapshot = self.sources.current(resolved.version, low_priority=True).shas()  # beside runs
                 self.scheduler.ensure_baseline(project["id"], str(resolved.root), snapshot, base,
                                                resolved.version)
             except Exception as e:

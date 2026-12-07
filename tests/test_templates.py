@@ -204,7 +204,7 @@ def test_a_template_build_reports_its_warnings_and_printed_tracebacks(tmp_path, 
     from odoo_ci import templates
     from odoo_ci.worker import WorkerResult
 
-    def fake_run_odoo(env, args, events, *, on_event, cancel, timeout, stdout):
+    def fake_run_odoo(env, args, events, *, on_event, cancel, timeout, stdout, **kwargs):
         on_event(warning_event("odoo.fields", "Field a.b: unknown parameter 'tracking'"))
         stdout.write_text(STRAY + "\n")
         return WorkerResult(returncode=0)
@@ -306,7 +306,7 @@ def head_manager(tmp_path, monkeypatch, returncode=0):
 
     builds = []
 
-    def fake_run_odoo(env, args, events, *, on_event, cancel, timeout, stdout):
+    def fake_run_odoo(env, args, events, *, on_event, cancel, timeout, stdout, **kwargs):
         builds.append(args)
         on_event(warning_event("odoo.fields", "Field a.b: unknown parameter 'tracking'"))
         stdout.write_text(STRAY + "\n")
@@ -325,6 +325,25 @@ def head_manager(tmp_path, monkeypatch, returncode=0):
                   snapshot=SimpleNamespace(shas=lambda: {"odoo": "a"}, revs={}), tree=tree, roots=["m"],
                   scope=["base", "m"], index=scan_addons([tree]), logdir=tmp_path, cancel=threading.Event())
     return tm, store, kwargs, builds
+
+
+def test_a_background_build_is_niced_with_the_lanes_timeout(tmp_path, monkeypatch):
+    from odoo_ci import templates
+    from odoo_ci.lanes import make_lanes
+    from odoo_ci.worker import WorkerResult
+
+    tm, _, kwargs, _ = head_manager(tmp_path, monkeypatch)
+    seen = []
+    monkeypatch.setattr(templates, "run_odoo", lambda env, args, events, **kw: seen.append(kw)
+                        or WorkerResult(returncode=0))
+    lanes = make_lanes(tm.cfg)
+
+    tm.ensure_head(**kwargs, lane=lanes["background"])
+    (kwargs["tree"] / "m" / "models.py").write_text("x = 2")  # another key
+    tm.ensure_head(**kwargs, lane=lanes["foreground"])
+
+    assert [(kw["low_priority"], kw["timeout"]) for kw in seen] == [(True, 4 * tm.cfg.run_timeout),
+                                                                     (False, tm.cfg.run_timeout)]
 
 
 def test_ensure_head_builds_once_and_keeps_its_events(tmp_path, monkeypatch):

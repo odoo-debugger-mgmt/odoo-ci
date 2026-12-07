@@ -231,6 +231,16 @@ def check_system_tools(which=shutil.which) -> Check:
                                        "them fail or skip here)", f"sudo apt install {' '.join(missing)}")
 
 
+def check_priority(which=shutil.which) -> Check:
+    """The background lane's processes run under `nice -n 19 ionice -c3` (two-lanes spec)."""
+    if not which("ionice"):
+        return Check("background priority", WARN, "ionice not found: background runs get nice 19 but keep a "
+                                                  "normal I/O priority", "sudo apt install util-linux")
+    return Check("background priority", OK, "nice 19 and ionice -c3 (ionice only acts under the BFQ I/O "
+                                            "scheduler; with `none` or mq-deadline, nice and the low "
+                                            "background_workers do the work)")
+
+
 def check_data_dir(path: Path) -> Check:
     try:
         path.mkdir(parents=True, exist_ok=True)
@@ -478,6 +488,7 @@ def run_checks(config_path: Path, repo: Path | None, explicit: bool = True) -> l
     checks += _guarded("remotes", check_remotes, cfg)
     checks += _guarded("chrome", check_chrome)
     checks += _guarded("system tools", check_system_tools)
+    checks += _guarded("background priority", check_priority)
     checks += _guarded("data", check_data_dir, cfg.data_dir)
     checks += _guarded("daemon", check_daemon, cfg)
     if repo is not None:

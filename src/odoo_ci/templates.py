@@ -13,6 +13,7 @@ from .config import Config
 from .errors import RunCancelled, TemplateError
 from .fingerprint import last_line, result_fingerprint
 from .invalidation import affected
+from .lanes import Lane
 from .manifest import ModuleInfo
 from .odoo_cmd import OdooEnv, odoo_args
 from .pgdb import PgAdmin, namespace
@@ -142,7 +143,7 @@ class TemplateManager:
 
     def ensure(self, *, project_id: int, env: OdooEnv, snapshot: Snapshot, content_key: str,
                tree: Path, roots: list[str], scope: list[str], logdir: Path,
-               cancel: threading.Event, on_build=None) -> Template:
+               cancel: threading.Event, on_build=None, lane: Lane | None = None) -> Template:
         """The template for this key: reused when ready, else built (`on_build()` is called first)."""
         key = template_key(env.version, snapshot.shas(), content_key, scope, env.demo)
         row = self.store.get_template(key)
@@ -156,7 +157,7 @@ class TemplateManager:
             return carried
         if on_build is not None:
             on_build()
-        return self._build(key, project_id, env, snapshot, tree, roots, logdir, cancel, params)
+        return self._build(key, project_id, env, snapshot, tree, roots, logdir, cancel, params, lane)
 
     def _carry(self, key: str, project_id: int, params: dict, snapshot: Snapshot, tree: Path) -> Template | None:
         """A ready template of the same client tree, scope and demo on other Odoo sources, when the
@@ -183,7 +184,7 @@ class TemplateManager:
 
     def ensure_head(self, *, project_id: int, env: OdooEnv, snapshot: Snapshot, tree: Path,
                     roots: list[str], scope: list[str], index: dict[str, ModuleInfo], logdir: Path,
-                    cancel: threading.Event, on_build=None) -> HeadTemplate:
+                    cancel: threading.Event, on_build=None, lane: Lane | None = None) -> HeadTemplate:
         """A fresh install of `roots` from `tree` (no tests), reused while the files of the tree's
         modules in scope stay the same, roots and the in-tree modules they depend on (submodules,
         a `modules =` subset). `on_build()` is called before building. A failed install is not kept."""
@@ -198,7 +199,7 @@ class TemplateManager:
             on_build()
         tmp, final = self._names(key)
         started = time.monotonic()
-        result, events, strays = self._install(tmp, final, env, roots, logdir, cancel)
+        result, events, strays = self._install(tmp, final, env, roots, logdir, cancel, lane)
         stored = {"events": events, "strays": strays, "log": str(logdir / "template.log")}
         if result.timed_out or result.returncode != 0:
             self.pg.drop(tmp)
@@ -220,9 +221,10 @@ class TemplateManager:
         return f"odooci_tmp_{tag}_{key}", f"odooci_tpl_{tag}_{key}"
 
     def _install(self, tmp: str, final: str, env: OdooEnv, roots: list[str], logdir: Path,
-                 cancel: threading.Event) -> tuple:
+                 cancel: threading.Event, lane: Lane | None = None) -> tuple:
         """`-i roots` into a new `tmp` database, no tests: (result, error/warning events, printed
-        tracebacks). Cancelling drops `tmp` and raises RunCancelled."""
+        tracebacks). Cancelling drops `tmp` and raises RunCancelled. A background `lane` builds niced, with
+        its longer timeout."""
         self.pg.drop(tmp)
         self.pg.drop(final)
         events: list[dict] = []
@@ -230,17 +232,19 @@ class TemplateManager:
                           logdir / "template.events",
                           on_event=lambda ev: events.append(ev) if ev["event"] in ("log_error", "log_warning")
                           else None,
-                          cancel=cancel, timeout=self.cfg.run_timeout, stdout=logdir / "template.out")
+                          cancel=cancel, timeout=lane.timeout(self.cfg.run_timeout) if lane else self.cfg.run_timeout,
+                          stdout=logdir / "template.out", low_priority=bool(lane and lane.niced))
         if result.cancelled:
             self.pg.drop(tmp)
             raise RunCancelled()
         return result, events, [block for block, _ in stray_blocks(logdir / "template.out")]
 
-    def _build(self, key, project_id, env, snapshot, tree, roots, logdir, cancel, params=None) -> Template:
+    def _build(self, key, project_id, env, snapshot, tree, roots, logdir, cancel, params=None,
+               lane: Lane | None = None) -> Template:
         tmp, final = self._names(key)
         log = logdir / "template.log"
         started = time.monotonic()
-        result, events, strays = self._install(tmp, final, env, roots, logdir, cancel)
+        result, events, strays = self._install(tmp, final, env, roots, logdir, cancel, lane)
         if result.timed_out or result.returncode != 0:
             self.pg.drop(tmp)
             first = install_error([ev for ev in events if ev["event"] == "log_error"])

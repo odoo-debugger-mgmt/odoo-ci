@@ -320,7 +320,21 @@ class ErrorLogHandler(logging.Handler):
                           test=CURRENT[0])
 
 
+def apply_oom_score_adj() -> None:
+    """A background lane's process (ODOOCI_OOM_SCORE_ADJ=1000) is the first the kernel kills when memory runs
+    out, before the user's runs and PostgreSQL; Chrome inherits it. Unprivileged users may raise it."""
+    value = os.environ.get("ODOOCI_OOM_SCORE_ADJ")
+    if not value:
+        return
+    try:
+        with open("/proc/self/oom_score_adj", "w") as fh:
+            fh.write(value)
+    except OSError:  # not Linux, or not allowed: the memory gates still apply
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    apply_oom_score_adj()
     parser = argparse.ArgumentParser(prog="odoo-ci-bootstrap")
     parser.add_argument("--odoo-src", required=True)
     parser.add_argument("--events", required=True)
