@@ -610,7 +610,7 @@ class Runner:
         self.store.update_run(run_id, phase="prepare")
         prepared = self.run_db(run_id)
         dbs.append(prepared)
-        self.pg.clone(source_db, prepared)
+        self.pg.clone(source_db, prepared, low_priority=lane.niced)
         pins.release_template()  # the run reads its own copy now
         known = head_results(fresh.events, found) if fresh is not None else []
         for result in known:
@@ -912,7 +912,7 @@ class Runner:
             port = lane.port(i)
             if cancel.is_set():
                 return
-            self._clone_for_tests(prepared, db, port)
+            self._clone_for_tests(prepared, db, port, lane.niced)
             log = rdir / f"worker-{i}.log"
 
             def on_event(event: dict) -> None:
@@ -978,10 +978,10 @@ class Runner:
         counts = self.store.get_run(run_id)["counts"]
         return "failed" if counts.get("fail") or counts.get("error") else "passed"
 
-    def _clone_for_tests(self, prepared: str, db: str, port: int) -> None:
+    def _clone_for_tests(self, prepared: str, db: str, port: int, low_priority: bool = False) -> None:
         """Clone `prepared` for an Odoo testing on `port`, with the base URL runbot's database has
-        relative to its port (pgdb.set_base_url_port)."""
-        self.pg.clone(prepared, db)
+        relative to its port (pgdb.set_base_url_port). `low_priority`: the filestore is copied niced."""
+        self.pg.clone(prepared, db, low_priority=low_priority)
         self.pg.set_base_url_port(db, port)
 
     def _retry_browser_failures(self, run_id: int, env: OdooEnv, prepared: str, workers: int, rdir: Path,
@@ -1010,7 +1010,7 @@ class Runner:
         db = f"{prepared}_retry"
         dbs.append(db)
         port = lane.port(workers + 1)
-        self._clone_for_tests(prepared, db, port)
+        self._clone_for_tests(prepared, db, port, lane.niced)
         events: list[dict] = []
         run_odoo(env, odoo_args(env, db=db, logfile=rdir / "retry.log", test_tags=worker_tags(specs, exclude),
                                 http_port=port, screenshots=rdir / "screenshots"),

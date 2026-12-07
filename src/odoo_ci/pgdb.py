@@ -10,6 +10,7 @@ import psycopg
 from psycopg import sql
 
 from .config import PostgresConfig
+from .priority import low_priority_prefix
 
 PREFIX = "odooci_"
 
@@ -61,7 +62,8 @@ class PgAdmin:
             conn.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(db)))
         shutil.rmtree(self.filestore(db), ignore_errors=True)
 
-    def clone(self, src: str, dst: str) -> None:
+    def clone(self, src: str, dst: str, *, low_priority: bool = False) -> None:
+        """`dst` as a copy of `src`, its filestore too (`low_priority`: copied niced, the background lane's)."""
         self._guard(src, dst)
         self.drop(dst)
         with self._connect() as conn:
@@ -69,7 +71,8 @@ class PgAdmin:
                 sql.Identifier(dst), sql.Identifier(src)))
         if self.filestore(src).is_dir():
             self.filestore_root.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["cp", "-a", "--reflink=auto", str(self.filestore(src)), str(self.filestore(dst))],
+            prefix = low_priority_prefix() if low_priority else []
+            subprocess.run([*prefix, "cp", "-a", "--reflink=auto", str(self.filestore(src)), str(self.filestore(dst))],
                            check=True)
 
     def rename(self, src: str, dst: str) -> None:

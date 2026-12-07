@@ -396,12 +396,14 @@ def lane_runner(tmp_path, monkeypatch, failing: int = 1):
     store = Store(tmp_path / "s.sqlite")
     pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
     run_id = store.create_run(pid, "baseline", {"background": True})
-    pg = SimpleNamespace(clone=lambda a, b: None, set_base_url_port=lambda db, port: None, drop=lambda db: None)
+    clones = []
+    pg = SimpleNamespace(clone=lambda a, b, **kw: clones.append((b, kw)), set_base_url_port=lambda db, port: None,
+                         drop=lambda db: None)
     runner = Runner(make_config(tmp_path / "data", workers=5, background_workers=2, http_port_base=18069,
                                 run_timeout=100), store, None, None, pg)
     env = OdooEnv(python=Path("/py"), odoo_src=Path("/odoo"), addons_path=[Path("/a")], data_dir=tmp_path / "o",
                   pg=PostgresConfig(), version="18.0", demo=None)
-    return SimpleNamespace(runner=runner, store=store, run_id=run_id, env=env, calls=calls,
+    return SimpleNamespace(runner=runner, store=store, run_id=run_id, env=env, calls=calls, clones=clones,
                            cancel=threading.Event(), rdir=tmp_path / "run")
 
 
@@ -431,6 +433,7 @@ def test_a_background_run_uses_its_lanes_ports_and_holds(tmp_path, monkeypatch):
     # one start gate for the step's three processes (two workers, the at_install part: spec Q2 sizes the 6 GB
     # gate for such a step), so that they do not all pass on one reading; then the retry and its process
     assert holds == [(t.run_id, "process"), (t.run_id, "retry"), (t.run_id, "process")]
+    assert len(t.clones) == 3 and all(kw == {"low_priority": True} for _, kw in t.clones)  # workers, retry: niced cp
 
 
 def test_a_contended_run_retries_more_than_max_retried(tmp_path, monkeypatch):

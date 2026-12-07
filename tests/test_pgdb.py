@@ -36,6 +36,23 @@ def test_refuses_databases_odoo_ci_does_not_own(pg):
             call()
 
 
+def test_a_low_priority_clone_copies_the_filestore_niced(pg, monkeypatch):
+    from odoo_ci import pgdb
+
+    calls, real = [], pgdb.subprocess.run
+    monkeypatch.setattr(pgdb.subprocess, "run", lambda args, **kw: calls.append(args) or real(args, **kw))
+    pg.create_empty("odooci_pgtest_a")
+    (pg.filestore("odooci_pgtest_a") / "ab").mkdir(parents=True)
+    (pg.filestore("odooci_pgtest_a") / "ab" / "file").write_text("data")
+
+    pg.clone("odooci_pgtest_a", "odooci_pgtest_b", low_priority=True)
+    pg.clone("odooci_pgtest_a", "odooci_pgtest_c")
+
+    assert calls[0][:3] == ["nice", "-n", "19"] and "cp" in calls[0]  # the background lane's (spec)
+    assert calls[1][0] == "cp"
+    assert (pg.filestore("odooci_pgtest_b") / "ab" / "file").read_text() == "data"
+
+
 def test_create_clone_rename_drop_carry_the_filestore(pg):
     pg.create_empty("odooci_pgtest_a")
     with connect("odooci_pgtest_a") as conn:
