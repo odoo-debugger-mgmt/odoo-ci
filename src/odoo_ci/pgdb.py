@@ -81,6 +81,20 @@ class PgAdmin:
         if self.filestore(src).is_dir():
             self.filestore(src).rename(self.filestore(dst))
 
+    def set_base_url_port(self, db: str, port: int) -> None:
+        """Point `web.base.url` at the Odoo that tests `db` on `port`. Odoo writes
+        http://localhost:<its http_port> when it creates a database. Runbot installs and tests on
+        one port (8069), but odoo-ci installs templates on 8069 and runs each worker on its own
+        port, so tests building URLs from `config['http_port']` would fail only here. A URL a module
+        set on purpose (any other form) stays, as on runbot."""
+        self._guard(db)
+        with self._connect(db) as conn:
+            if conn.execute("SELECT to_regclass('ir_config_parameter')").fetchone()[0] is None:
+                return
+            conn.execute("UPDATE ir_config_parameter SET value = %s "
+                         "WHERE key = 'web.base.url' AND value ~ '^http://localhost:[0-9]+$'",
+                         (f"http://localhost:{port}",))
+
     def installed_modules(self, db: str) -> list[str]:
         with self._connect(db) as conn:
             rows = conn.execute("SELECT name FROM ir_module_module WHERE state = 'installed' "

@@ -65,3 +65,27 @@ def test_drop_disconnects_open_sessions(pg):
     assert not pg.exists("odooci_pgtest_busy")
     with contextlib.suppress(Exception):
         conn.close()
+
+
+def test_base_url_follows_the_port_of_the_odoo_that_tests_the_database(pg):
+    """Odoo writes `web.base.url` = http://localhost:<its http_port> when it creates a database; on
+    runbot the same port (8069) also runs the tests, so a worker's clone gets the worker's port."""
+    pg.create_empty("odooci_pgtest_url")
+    with connect("odooci_pgtest_url") as conn:
+        conn.execute("CREATE TABLE ir_config_parameter (key varchar, value text)")
+        conn.execute("INSERT INTO ir_config_parameter VALUES ('web.base.url', 'http://localhost:8069'), "
+                     "('report.url', 'http://localhost:8069')")
+    pg.set_base_url_port("odooci_pgtest_url", 18070)
+    with connect("odooci_pgtest_url") as conn:
+        rows = dict(conn.execute("SELECT key, value FROM ir_config_parameter").fetchall())
+        assert rows == {"web.base.url": "http://localhost:18070", "report.url": "http://localhost:8069"}
+        conn.execute("UPDATE ir_config_parameter SET value = 'https://client.example.com' "
+                     "WHERE key = 'web.base.url'")
+    pg.set_base_url_port("odooci_pgtest_url", 18071)  # a URL a module set on purpose stays, as on runbot
+    with connect("odooci_pgtest_url") as conn:
+        assert conn.execute("SELECT value FROM ir_config_parameter WHERE key = 'web.base.url'").fetchone() == \
+            ("https://client.example.com",)
+    pg.create_empty("odooci_pgtest_bare")
+    pg.set_base_url_port("odooci_pgtest_bare", 18070)  # no Odoo tables: nothing to do
+    with pytest.raises(ValueError, match="refusing"):
+        pg.set_base_url_port("prod", 18070)

@@ -854,7 +854,8 @@ class Runner:
         def work(i: int, specs: list[str]) -> None:
             db = f"{prepared}_w{i}"  # a clone even for one worker: `prepared` stays fresh for retries
             dbs.append(db)
-            self.pg.clone(prepared, db)
+            port = self.cfg.http_port_base + i
+            self._clone_for_tests(prepared, db, port)
             log = rdir / f"worker-{i}.log"
 
             def on_event(event: dict) -> None:
@@ -871,8 +872,7 @@ class Runner:
 
             tags = worker_tags(specs, exclude)
             result = run_odoo(env, odoo_args(env, db=db, logfile=log, test_tags=tags,
-                                             http_port=self.cfg.http_port_base + i,
-                                             screenshots=rdir / "screenshots"),
+                                             http_port=port, screenshots=rdir / "screenshots"),
                               rdir / f"worker-{i}.events", on_event=on_event, cancel=cancel,
                               timeout=self.cfg.run_timeout, stdout=rdir / f"worker-{i}.out",
                               extra_env={"ODOOCI_TRACE_ROOTS": os.pathsep.join(trace_roots)} if trace_roots else None)
@@ -916,6 +916,12 @@ class Runner:
         counts = self.store.get_run(run_id)["counts"]
         return "failed" if counts.get("fail") or counts.get("error") else "passed"
 
+    def _clone_for_tests(self, prepared: str, db: str, port: int) -> None:
+        """Clone `prepared` for an Odoo testing on `port`, with the base URL runbot's database has
+        relative to its port (pgdb.set_base_url_port)."""
+        self.pg.clone(prepared, db)
+        self.pg.set_base_url_port(db, port)
+
     def _retry_browser_failures(self, run_id: int, env: OdooEnv, prepared: str, workers: int, rdir: Path,
                                 cancel: threading.Event, dbs: list[str], exclude: tuple[str, ...],
                                 test_index) -> None:
@@ -935,10 +941,11 @@ class Runner:
             return
         db = f"{prepared}_retry"
         dbs.append(db)
-        self.pg.clone(prepared, db)
+        port = self.cfg.http_port_base + workers + 1
+        self._clone_for_tests(prepared, db, port)
         events: list[dict] = []
         run_odoo(env, odoo_args(env, db=db, logfile=rdir / "retry.log", test_tags=worker_tags(specs, exclude),
-                                http_port=self.cfg.http_port_base + workers + 1, screenshots=rdir / "screenshots"),
+                                http_port=port, screenshots=rdir / "screenshots"),
                  rdir / "retry.events", on_event=events.append, cancel=cancel, timeout=self.cfg.run_timeout,
                  stdout=rdir / "retry.out")
         retried = retry_statuses(events)

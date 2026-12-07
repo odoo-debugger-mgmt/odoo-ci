@@ -129,7 +129,9 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
    workers. LRU GC of `odooci_*`
    DBs/filestores/worktrees with a disk cap.
 7. **Worker pool** — N workers (default `min(cores/2, 5)`; Chrome for tours costs
-   ~300–500 MB each), each with its own DB clone and unique `--http-port`. Shards by
+   ~300–500 MB each), each with its own DB clone and unique `--http-port` (the clone's
+   `web.base.url` is moved from the template's `http://localhost:8069` to that port: runbot
+   installs and tests on one port, 8069 in its container). Shards by
    module using historical durations (longest-first); a module heavier than its share is
    split by class, and a class heavier than its share by method. Each runs
    `venv/python bootstrap.py <odoo args> --test-tags <spec> --stop-after-init`.

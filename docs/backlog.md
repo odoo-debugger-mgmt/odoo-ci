@@ -140,10 +140,13 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
 
 ## User feedback (2026-11-11, psae-algergawi-metals 18.0)
 - **Two lanes (foreground / background).** Designed separately: `docs/handoff/2026-11-11-two-lanes-brief.md`.
-- **`project:TestProjectSharingPortalAccess.test_wizard_confirm` fails on the base branch too.** The mail's
-  signup link is `http://localhost:8069/…`, and the test expects the worker's own port (`localhost:18070`):
-  `web.base.url` in odoo-ci's databases probably differs from runbot's. If so, every client gets this failure
-  for nothing. Check what runbot's database has, and whether the template or the workers should set it.
+- **`web.base.url` (done 2026-12-07).** `project:TestProjectSharingPortalAccess.test_wizard_confirm` (18.0,
+  19.0) failed for every client: Odoo writes `http://localhost:<http_port>` when it creates a database, the
+  template is installed on the default 8069, workers test on 18069+i, and the test expects
+  `config['http_port']`. Runbot never passes `--http-port`: install and tests both run on 8069 in its container.
+  Each worker (and retry) clone now gets `http://localhost:<its port>` (`PgAdmin.set_base_url_port`). Left: a
+  module that sets `web.base.url` to another `http://localhost:<N>` on purpose is moved to the worker's port
+  too (runbot would keep it); any other value is kept.
 - **A daemon stopped by a signal skips its cleanup.** uvicorn (0.54) catches SIGTERM, shuts down, then
   re-raises it, so the code after `server.run()` in `daemon/__main__.py` (stopping the executor, removing
   `daemon.json`) does not run on `kill`. `/shutdown` no longer uses a signal (2026-11-11). Left: the

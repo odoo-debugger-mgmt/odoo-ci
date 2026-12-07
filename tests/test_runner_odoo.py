@@ -277,6 +277,14 @@ def test_a_young_repo_installs_no_country_module_odoo_would_skip(stack, tmp_path
     assert run["tags_spec"] == "/psae_leave"
 
 
+def test_a_worker_database_has_the_base_url_of_the_worker_port(stack):
+    """The template is installed on Odoo's default port (8069), workers listen on their own: runbot
+    installs and tests on one port, so tests building URLs from `http_port` pass there."""
+    run = start(stack, "module", modules=["odooci_fixture_two"])
+    assert outcomes(stack, run["id"])[("TestFixtureTwo", "test_base_url_is_the_http_port")] == "pass"
+    assert run["status"] == "passed", run["error"]
+
+
 def test_two_workers_split_modules_and_clean_up(stack):
     run = start(stack, "module", modules=["odooci_fixture", "odooci_fixture_two"])
     assert run["workers"] == 2
