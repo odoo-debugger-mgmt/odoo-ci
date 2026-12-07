@@ -98,7 +98,7 @@ MIGRATIONS = [("runs", "selection_json", "TEXT"), ("results", "fingerprint", "TE
               ("runs", "inputs_key", "TEXT"), ("runs", "reused_from", "INTEGER"),
               ("templates", "params_json", "TEXT"), ("templates", "carried_from", "TEXT"),
               ("results", "odoo_update", "TEXT"), ("results", "queries", "INTEGER"),
-              ("results", "base_queries", "INTEGER")]
+              ("results", "base_queries", "INTEGER"), ("runs", "held", "TEXT")]
 # What a run reports. Bump it when runs start reporting errors older runs did not (2: tracebacks
 # logged at INFO; 3: WARNING records): a baseline recorded with another version is not reused
 # for labels.
@@ -112,8 +112,30 @@ BACKGROUND_SQL = (f"(mode IN ({', '.join(repr(m) for m in BACKGROUND_MODES)}) "
                   "AND COALESCE(json_extract(args_json, '$.background'), 0) = 1)")
 
 
+FOREGROUND, BACKGROUND = "foreground", "background"
+LANES = (FOREGROUND, BACKGROUND)  # the daemon's two lanes (spec 2026-11-11-two-lanes): one run each
+
+
 def is_background(run: dict) -> bool:
     return run["mode"] in BACKGROUND_MODES and bool((run.get("args") or {}).get("background"))
+
+
+def lane_of(run: dict) -> str:
+    """The lane a run goes to: the scheduler's baselines to the background one, every other run (a manual
+    `baseline run` and every basecheck included) to the foreground one."""
+    return BACKGROUND if is_background(run) else FOREGROUND
+
+
+def _lane_sql(lane: str, alias: str = "") -> str:
+    sql = BACKGROUND_SQL.replace("mode IN", f"{alias}mode IN").replace("json_extract(args_json",
+                                                                       f"json_extract({alias}args_json")
+    return sql if lane == BACKGROUND else f"NOT {sql}"
+
+
+# order within a lane: foreground basechecks first (short, and they label a run the user has), then by id
+_LANE_ORDER = "CASE WHEN mode = 'basecheck' THEN 0 ELSE 1 END, id"
+
+
 HISTORY_MODES = ("full", "changed", "module", "baseline")  # runs of whole modules: their durations feed sharding
 JSON_COLUMNS = {"args_json": "args", "snapshot_json": "snapshot", "warnings_json": "warnings",
                 "installed_json": "installed", "selection_json": "selection",
@@ -122,7 +144,7 @@ JSON_COLUMNS = {"args_json": "args", "snapshot_json": "snapshot", "warnings_json
 KEY_TO_COLUMN = {key: column for column, key in JSON_COLUMNS.items()}
 RUN_FIELDS = {"status", "phase", "head_sha", "base_sha", "dirty", "snapshot", "tags_spec",
               "workers", "error", "started_at", "finished_at", "warnings", "selection",
-              "uncommitted_files", "upstream", "inputs_key", "reused_from"}
+              "uncommitted_files", "upstream", "inputs_key", "reused_from", "held"}
 RESULT_COLUMNS = ("test_id", "module", "klass", "method", "status", "duration", "message",
                   "traceback", "log_tail", "label", "worker", "logfile", "fingerprint", "level",
                   "occurrences", "base_message", "odoo_update", "queries", "base_queries")
@@ -238,6 +260,7 @@ class Store:
                            "WHERE run_id = ? AND status = 'warn' GROUP BY 1", (run["id"],))
         run["log_warnings"] = {r["label"]: r["n"] for r in rows}
         run["slower"] = self.slower(run["id"])
+        run["lane"] = lane_of(run)
         run["queue"] = self.queue_info(run["id"]) if run["status"] == "queued" else None
         run["uncommitted_files"] = run.get("uncommitted_files") or []
         run["committed"] = bool((run.get("args") or {}).get("committed"))
@@ -255,10 +278,13 @@ class Store:
                                (str(project_root), limit))
         return [self._with_counts(r) for r in rows]
 
-    def next_queued(self, background: bool = True) -> int | None:
-        """Interactive runs first, a baseline the user asked for (`odoo-ci baseline run`) among
-        them; background runs (the baselines the scheduler queued, `args.background`) only when
-        nothing else waits, and not at all with `background=False` (outside the configured hours)."""
+    def next_queued(self, lane: str | None = None, background: bool = True) -> int | None:
+        """The next run of `lane` (store.LANES): foreground basechecks first, then by id. Without a lane (one
+        queue, before two lanes): interactive runs first, then background runs unless `background=False`."""
+        if lane is not None:
+            rows = self._query(f"SELECT id FROM runs WHERE status = 'queued' AND {_lane_sql(lane)} "
+                               f"ORDER BY {_LANE_ORDER} LIMIT 1")
+            return rows[0]["id"] if rows else None
         only = "" if background else f"AND NOT {BACKGROUND_SQL} "
         rows = self._query(f"SELECT id FROM runs WHERE status = 'queued' {only}ORDER BY "
                            f"CASE WHEN {BACKGROUND_SQL} THEN 1 ELSE 0 END, id LIMIT 1")
@@ -270,20 +296,53 @@ class Store:
                            f"WHERE mode NOT IN ({_IN(BACKGROUND_MODES)})")
         return rows[0]["t"] if rows else None
 
+    def foreground_last_active(self, now: float) -> float | None:
+        """The foreground lane's last activity (the idle gate counts from it): `now` while one of its runs is
+        queued or running, else when its latest run ended; None when it never had a run."""
+        fg = _lane_sql(FOREGROUND)
+        if self._query(f"SELECT 1 FROM runs WHERE status IN ('queued', 'running') AND {fg} LIMIT 1"):
+            return now
+        rows = self._query(f"SELECT MAX(COALESCE(finished_at, created_at)) AS t FROM runs WHERE {fg}")
+        return rows[0]["t"] if rows else None
+
     def queue_info(self, run_id: int) -> dict | None:
-        """For a queued run: how many queued runs start before it (same order as next_queued),
-        and the run in progress."""
-        rows = self._query(f"SELECT id, {BACKGROUND_SQL} AS background FROM runs WHERE status = 'queued'")
+        """For a queued run: its lane, how many queued runs of that lane start before it (next_queued's
+        order), the run in progress in that lane (the one it waits behind), and why it is held (`held`)."""
+        rows = self._query(f"SELECT id, mode, held, {BACKGROUND_SQL} AS background FROM runs "
+                           "WHERE status = 'queued'")
         me = next((r for r in rows if r["id"] == run_id), None)
         if me is None:
             return None
 
-        def order(r: dict) -> tuple[bool, int]:
-            return bool(r["background"]), r["id"]
+        def order(r: dict) -> tuple[int, int]:
+            return (0 if r["mode"] == "basecheck" and not r["background"] else 1), r["id"]
 
-        running = self._query("SELECT id FROM runs WHERE status = 'running' ORDER BY id LIMIT 1")
-        return {"ahead": sum(1 for r in rows if order(r) < order(me)),
-                "running": running[0]["id"] if running else None}
+        lane = BACKGROUND if me["background"] else FOREGROUND
+        running = self._query(f"SELECT id FROM runs WHERE status = 'running' AND {_lane_sql(lane)} "
+                              "ORDER BY id LIMIT 1")
+        return {"ahead": sum(1 for r in rows if bool(r["background"]) == bool(me["background"])
+                             and order(r) < order(me)),
+                "running": running[0]["id"] if running else None, "lane": lane, "held": me["held"]}
+
+    def set_held_queued(self, lane: str, held: str | None) -> None:
+        """Why the queued runs of `lane` do not start (a background gate), or None."""
+        self._exec(f"UPDATE runs SET held = ? WHERE status = 'queued' AND {_lane_sql(lane)}", (held,))
+
+    def lane_counts(self) -> dict[str, dict]:
+        """Per lane: the running run (lowest id) and how many runs are queued."""
+        counts = {}
+        for lane in LANES:
+            running = self._query(f"SELECT id FROM runs WHERE status = 'running' AND {_lane_sql(lane)} "
+                                  "ORDER BY id LIMIT 1")
+            queued = self._query(f"SELECT COUNT(*) AS n FROM runs WHERE status = 'queued' AND {_lane_sql(lane)}")
+            counts[lane] = {"running": running[0]["id"] if running else None, "queued": queued[0]["n"]}
+        return counts
+
+    def running_background_baseline(self, project_id: int) -> dict | None:
+        """The project's background baseline in progress (the scheduler's), if any."""
+        rows = self._query(f"{RUN_SELECT} WHERE r.project_id = ? AND r.status = 'running' AND "
+                           f"{_lane_sql(BACKGROUND, 'r.')} ORDER BY r.id DESC LIMIT 1", (project_id,))
+        return self._with_counts(rows[0]) if rows else None
 
     def has_queued_interactive(self) -> bool:
         return bool(self._query(f"SELECT 1 FROM runs WHERE status = 'queued' AND NOT {BACKGROUND_SQL} LIMIT 1"))

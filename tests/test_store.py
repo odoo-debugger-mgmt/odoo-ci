@@ -261,19 +261,20 @@ def test_queued_runs_know_how_many_start_before_them(store, tmp_path):
     _, first = new_run(store, root)
     _, second = new_run(store, root, mode="fast")
 
-    assert store.get_run(first)["queue"] == {"ahead": 0, "running": running}
-    assert store.get_run(second)["queue"] == {"ahead": 1, "running": running}
-    assert store.get_run(background)["queue"] == {"ahead": 2, "running": running}  # waits for interactive runs
+    fg = {"running": running, "lane": "foreground", "held": None}
+    assert store.get_run(first)["queue"] == {"ahead": 0, **fg}
+    assert store.get_run(second)["queue"] == {"ahead": 1, **fg}
+    assert store.get_run(background)["queue"] == {"ahead": 0, "running": None, "lane": "background",
+                                                  "held": None}  # its own lane: waits for no foreground run
     assert store.get_run(running)["queue"] is None
-    assert [r["queue"] for r in store.list_runs(root, 2)] == [{"ahead": 1, "running": running},
-                                                              {"ahead": 0, "running": running}]
+    assert [r["queue"] for r in store.list_runs(root, 2)] == [{"ahead": 1, **fg}, {"ahead": 0, **fg}]
 
 
 def test_a_pending_baseline_has_its_counts_and_queue_position(store, tmp_path):
     pid, baseline = new_run(store, tmp_path / "repo", mode="baseline")
     pending = store.pending_baseline(pid)
-    assert pending["id"] == baseline and pending["counts"] == {} and pending["queue"] == {"ahead": 0,
-                                                                                          "running": None}
+    assert pending["id"] == baseline and pending["counts"] == {} and pending["queue"] == {
+        "ahead": 0, "running": None, "lane": "foreground", "held": None}
 
 
 def test_old_databases_gain_the_level_column(tmp_path):
@@ -699,4 +700,83 @@ def test_a_baseline_the_user_asked_for_is_taken_before_background_baselines(stor
 
     assert store.has_queued_interactive()
     assert store.next_queued() == manual
-    assert store.queue_info(background)["ahead"] == 1 and store.queue_info(manual)["ahead"] == 0
+    assert store.queue_info(background)["ahead"] == 0 and store.queue_info(manual)["ahead"] == 0  # two lanes
+
+
+def test_next_queued_per_lane_puts_basechecks_first(store, tmp_path):
+    pid, background = new_run(store, tmp_path / "repo", "baseline", {"background": True})
+    fast = store.create_run(pid, "fast", {})
+    manual = store.create_run(pid, "baseline", {})  # `odoo-ci baseline run`: the user's, foreground
+    check = store.create_run(pid, "basecheck", {"from_run": fast})
+
+    assert store.next_queued(lane="foreground") == check  # short, and labels a run the user has
+    store.update_run(check, status="passed")
+    assert store.next_queued(lane="foreground") == fast
+    store.update_run(fast, status="passed")
+    assert store.next_queued(lane="foreground") == manual
+    assert store.next_queued(lane="background") == background
+    store.update_run(background, status="running")
+    assert store.next_queued(lane="background") is None
+
+
+def test_queue_info_counts_only_the_same_lane(store, tmp_path):
+    root = tmp_path / "repo"
+    pid, running = new_run(store, root)
+    store.update_run(running, status="running")
+    first_bg = store.create_run(pid, "baseline", {"background": True})
+    second_bg = store.create_run(pid, "baseline", {"background": True})
+    fast = store.create_run(pid, "fast", {})
+
+    assert store.queue_info(first_bg) == {"ahead": 0, "running": None, "lane": "background", "held": None}
+    assert store.queue_info(second_bg)["ahead"] == 1
+    assert store.queue_info(fast) == {"ahead": 0, "running": running, "lane": "foreground", "held": None}
+    store.update_run(first_bg, status="running")
+    assert store.queue_info(second_bg) == {"ahead": 0, "running": first_bg, "lane": "background", "held": None}
+    assert store.get_run(fast)["lane"] == "foreground" and store.get_run(first_bg)["lane"] == "background"
+
+
+def test_held_is_stored_and_listed(store, tmp_path):
+    pid, background = new_run(store, tmp_path / "repo", "baseline", {"background": True})
+    fast = store.create_run(pid, "fast", {})
+
+    store.set_held_queued("background", "memory")
+
+    assert store.get_run(background)["held"] == "memory"
+    assert store.get_run(background)["queue"]["held"] == "memory"
+    assert store.get_run(fast)["held"] is None
+    store.set_held_queued("background", None)
+    assert store.get_run(background)["held"] is None
+    store.update_run(background, held="foreground_busy")
+    assert store.get_run(background)["held"] == "foreground_busy"
+
+
+def test_foreground_last_active_while_a_long_run_runs(store, tmp_path):
+    now = time.time()
+    assert store.foreground_last_active(now) is None
+    pid, background = new_run(store, tmp_path / "repo", "baseline", {"background": True})
+    store.update_run(background, status="passed", finished_at=now + 500)
+    assert store.foreground_last_active(now) is None  # background runs are not the user's activity
+    fast = store.create_run(pid, "fast", {})
+    store._exec("UPDATE runs SET created_at = ? WHERE id = ?", (now - 3600, fast))
+    store.update_run(fast, status="running")
+    assert store.foreground_last_active(now) == now  # running for an hour: busy, not idle since its start
+    store.update_run(fast, status="passed", finished_at=now - 60)
+    assert store.foreground_last_active(now) == now - 60
+
+
+def test_lane_counts_and_running_background_baseline(store, tmp_path):
+    pid, background = new_run(store, tmp_path / "repo", "baseline", {"background": True})
+    other_pid, other = new_run(store, tmp_path / "other", "baseline", {"background": True})
+    fast = store.create_run(pid, "fast", {})
+    store.create_run(pid, "full", {})
+    store.update_run(fast, status="running")
+
+    assert store.lane_counts() == {"foreground": {"running": fast, "queued": 1},
+                                   "background": {"running": None, "queued": 2}}
+    assert store.running_background_baseline(pid) is None
+    store.update_run(background, status="running")
+    assert store.running_background_baseline(pid)["id"] == background
+    assert store.running_background_baseline(other_pid) is None
+    manual = store.create_run(pid, "baseline", {})
+    store.update_run(manual, status="running")
+    assert store.running_background_baseline(pid)["id"] == background  # a manual one is not background
