@@ -710,3 +710,20 @@ def test_a_reused_template_is_pinned_too(tmp_path, monkeypatch):
     tm.gc()
 
     assert len(builds) == 1 and reused.dbname == built.dbname and reused.dbname not in dropped
+
+
+def test_the_source_gc_runs_outside_the_template_guard(tmp_path):
+    """SourceManager.gc waits for an export in progress (a niced one in the background lane can take
+    minutes): the template guard, which every ensure() of the other lane needs, must not be held meanwhile."""
+    cfg, store, pg, _ = gc_store(tmp_path)
+    seen = []
+
+    class Sources:
+        def gc(self, keep):
+            seen.append(tm._guard.locked())
+            return []
+
+    tm = TemplateManager(cfg, store, pg, Sources())
+    tm.gc()
+
+    assert seen == [False]

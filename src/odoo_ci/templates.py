@@ -402,11 +402,14 @@ class TemplateManager:
         """Keep the `max_templates` most recently used base template databases and `MAX_HEAD_TEMPLATES`
         head ones per project (databases, not rows: a carried-over row shares its database); per kept
         database only its newest row. Failed rows go after a day (they only cache the failure). A pinned
-        database (a run has yet to clone it) stays, with its rows."""
+        database (a run has yet to clone it) stays, with its rows. The source exports no row names go too,
+        outside the guard: that gc waits for an export in progress, and a run's own exports are pinned."""
         with self._guard:
-            return self._gc()
+            dropped, keep = self._gc()
+        self.sources.gc(keep)
+        return dropped
 
-    def _gc(self) -> list[str]:
+    def _gc(self) -> tuple[list[str], set[Path]]:
         rows = self.store.list_templates()  # most recent first
         ready = [t for t in rows if t["status"] == "ready"]
         groups = [[t for t in ready if t["kind"] is None]] + [
@@ -438,5 +441,4 @@ class TemplateManager:
             keep |= {Path(p) for p in (template["snapshot"] or {}).values()}
             if template["tree"]:
                 keep.add(Path(template["tree"]))
-        self.sources.gc(keep)
-        return dropped
+        return dropped, keep
