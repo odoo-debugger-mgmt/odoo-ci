@@ -297,7 +297,8 @@ def test_background_gate_says_which_gate(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text('[general]\nbackground_hours = "20:00-07:00"\nbackground_idle_minutes = 30\n' + MINIMAL)
     cfg = load_config(path)
-    night, day = datetime(2026, 12, 7, 23, 0), datetime(2026, 12, 7, 12, 0)
+    night = datetime(2026, 12, 7, 23, 0)  # noqa: DTZ001 - the configured hours are local time
+    day = datetime(2026, 12, 7, 12, 0)  # noqa: DTZ001
     assert background_gate(cfg, day, None) == "background_hours"
     assert background_gate(cfg, day, day.timestamp()) == "background_hours"  # hours are checked first
     assert background_gate(cfg, night, night.timestamp() - 10 * 60) == "background_idle_minutes"

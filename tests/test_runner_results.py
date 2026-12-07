@@ -360,3 +360,87 @@ def test_run_databases_carry_the_data_dir_tag(tmp_path):
 
     runner = Runner(make_config(tmp_path / "data"), None, None, None, None)
     assert runner.run_db(7) == f"odooci_run_{namespace(tmp_path / 'data')}_7"
+
+
+def lane_runner(tmp_path, monkeypatch, failing: int = 1):
+    """A Runner whose Odoo processes and databases are faked: each worker fails `failing` browser tests."""
+    import threading
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from odoo_ci import runner as runner_module
+    from odoo_ci.config import PostgresConfig
+    from odoo_ci.odoo_cmd import OdooEnv
+    from odoo_ci.runner import Runner
+    from odoo_ci.store import Store
+    from odoo_ci.worker import WorkerResult
+    from tests.helpers import make_config
+
+    calls = []
+
+    def fake_run_odoo(env, args, events, *, on_event, cancel, timeout, stdout, extra_env=None, **kwargs):
+        calls.append({"args": args, "timeout": timeout, **kwargs})
+        if "--test-tags" in args and "-i" not in args and events.name.startswith("worker-"):
+            worker = int(events.name.split("-")[1].split(".")[0])
+            for n in range(failing):
+                test = f"odoo.addons.web.tests.t.TestTours.test_{worker}_{n}"
+                on_event({"event": "result", "test": test, "module": "web", "klass": "TestTours",
+                          "method": f"test_{worker}_{n}", "status": "fail", "message": "tour timed out"})
+        return WorkerResult(returncode=1)
+
+    monkeypatch.setattr(runner_module, "run_odoo", fake_run_odoo)
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path / "repo", "repo", "18.0")
+    run_id = store.create_run(pid, "baseline", {"background": True})
+    pg = SimpleNamespace(clone=lambda a, b: None, set_base_url_port=lambda db, port: None, drop=lambda db: None)
+    runner = Runner(make_config(tmp_path / "data", workers=5, background_workers=2, http_port_base=18069,
+                                run_timeout=100), store, None, None, pg)
+    env = OdooEnv(python=Path("/py"), odoo_src=Path("/odoo"), addons_path=[Path("/a")], data_dir=tmp_path / "o",
+                  pg=PostgresConfig(), version="18.0", demo=None)
+    return SimpleNamespace(runner=runner, store=store, run_id=run_id, env=env, calls=calls,
+                           cancel=threading.Event(), rdir=tmp_path / "run")
+
+
+def ports_of(calls):
+    return [int(c["args"][c["args"].index("--http-port") + 1]) for c in calls if "--http-port" in c["args"]]
+
+
+def test_a_background_run_uses_its_lanes_ports_and_holds(tmp_path, monkeypatch):
+    import dataclasses
+
+    from odoo_ci.lanes import make_lanes
+    from odoo_ci.runner import AtInstall, WarningCollector
+
+    t = lane_runner(tmp_path, monkeypatch)
+    holds = []
+    lane = dataclasses.replace(make_lanes(t.runner.cfg)["background"],
+                               hold=lambda run_id, cancel, step: holds.append((run_id, step)))
+
+    status = t.runner._run_tests(t.run_id, t.env, "odooci_run_x", [["/web"], ["/base"]], t.rdir, t.cancel, [],
+                                 at_install=AtInstall(["web"], None), found=WarningCollector(),
+                                 test_index=lambda modules: browser_index(), lane=lane)
+
+    assert status == "failed"
+    assert sorted(ports_of(t.calls)) == [18076, 18077, 18078, 18079]  # workers, at_install part, retry
+    assert all(c["timeout"] == 400 for c in t.calls)  # run_timeout × 4
+    assert holds.count((t.run_id, "process")) == 4 and holds[-2:] == [(t.run_id, "retry"), (t.run_id, "process")]
+
+
+def test_a_contended_run_retries_more_than_max_retried(tmp_path, monkeypatch):
+    import dataclasses
+
+    from odoo_ci.lanes import make_lanes
+    from odoo_ci.runner import MAX_RETRIED, WarningCollector
+
+    t = lane_runner(tmp_path, monkeypatch, failing=MAX_RETRIED)
+    background = make_lanes(t.runner.cfg)["background"]
+    args = {"found": WarningCollector(), "test_index": lambda modules: browser_index()}
+
+    t.runner._run_tests(t.run_id, t.env, "odooci_run_x", [["/web"], ["/base"]], t.rdir, t.cancel, [],
+                        lane=dataclasses.replace(background, contended=lambda run_id: True), **args)
+    assert len(ports_of(t.calls)) == 3  # 20 failed tours under CPU contention: retried anyway
+
+    t.calls.clear()
+    t.runner._run_tests(t.run_id, t.env, "odooci_run_x", [["/web"], ["/base"]], t.rdir, t.cancel, [],
+                        lane=background, **args)
+    assert len(ports_of(t.calls)) == 2  # not contended: more than MAX_RETRIED points to a shared cause

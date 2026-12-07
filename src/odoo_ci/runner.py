@@ -26,6 +26,7 @@ from .fingerprint import last_line, result_fingerprint
 from .gitutil import (changed_paths, content_key, export_tree, is_dirty, merge_base, rev_parse, show_file,
                       upstream_status)
 from .index import ModuleIndex, index_cache_dir, load_index, model_members, orm_members
+from .lanes import Lane, make_lanes
 from .manifest import ModuleInfo, scan_addons
 from .odoo_cmd import OdooEnv, build_odoo_env, odoo_args
 from .pgdb import PgAdmin, namespace
@@ -35,7 +36,7 @@ from .scope import (client_modules, compute_scope, dependents, explain_missing, 
 from .selector import drop_specs, select_tests
 from .sharding import plan_shards
 from .sources import Snapshot, SourceManager
-from .store import RESULTS_VERSION, Store
+from .store import FOREGROUND, RESULTS_VERSION, Store
 from .templates import HeadTemplate, TemplateManager, tree_key
 from .testspec import (at_install_specs, at_install_tags, changed_modules, spec_modules, specs_for_failures,
                        specs_for_modules, specs_within, specs_without_modules, runbot_invalid_tags,
@@ -419,14 +420,20 @@ class Runner:
         """The run's prepared database; its workers' databases take a suffix."""
         return f"odooci_run_{namespace(self.cfg.data_dir)}_{run_id}"
 
-    def execute(self, run_id: int, cancel: threading.Event) -> None:
+    def lane(self, lane: Lane | None) -> Lane:
+        """`lane`, or the foreground lane of this config (a run started outside the daemon's executor)."""
+        return lane if lane is not None else make_lanes(self.cfg)[FOREGROUND]
+
+    def execute(self, run_id: int, cancel: threading.Event, lane: Lane | None = None) -> None:
+        """Run `run_id` with `lane`'s workers, ports, priority and holds (lanes.Lane)."""
+        lane = self.lane(lane)
         run = self.store.get_run(run_id)
         if run is None or run["status"] != "queued":
             return
-        self.store.update_run(run_id, status="running", phase="resolve", started_at=time.time())
+        self.store.update_run(run_id, status="running", phase="resolve", started_at=time.time(), held=None)
         dbs: list[str] = []
         try:
-            status = self._execute(run, cancel, dbs)
+            status = self._execute(run, cancel, dbs, lane)
             self.store.update_run(run_id, status=status, phase=None, finished_at=time.time())
         except RunCancelled:
             self.store.update_run(run_id, status="cancelled", phase=None, finished_at=time.time())
@@ -449,17 +456,18 @@ class Runner:
         if cancel.is_set():
             raise RunCancelled()
 
-    def _execute(self, run: dict, cancel: threading.Event, dbs: list[str]) -> str:
+    def _execute(self, run: dict, cancel: threading.Event, dbs: list[str], lane: Lane) -> str:
         """The run; the warnings its Odoo processes logged are stored however it ends (an install
         that failed, nothing left to run, a cancel): runbot turns those builds yellow too."""
         found = WarningCollector()
         try:
-            return self._execute_run(run, cancel, dbs, found)
+            return self._execute_run(run, cancel, dbs, found, lane)
         finally:
             for result in found.results():  # one per distinct warning: install, prepare, workers, at_install
                 self.store.add_result(run["id"], result)
 
-    def _execute_run(self, run: dict, cancel: threading.Event, dbs: list[str], found: WarningCollector) -> str:
+    def _execute_run(self, run: dict, cancel: threading.Event, dbs: list[str], found: WarningCollector,
+                     lane: Lane) -> str:
         run_id, args, mode = run["id"], run["args"], run["mode"]
         rdir = self.cfg.data_dir / "runs" / str(run_id)
         rdir.mkdir(parents=True, exist_ok=True)
@@ -571,7 +579,7 @@ class Runner:
         for result in known:
             self.store.add_result(run_id, result)
         if (to_install or to_update) and not self._prepare(run_id, env, prepared, to_install,
-                                                            to_update, rdir, cancel, found):
+                                                            to_update, rdir, cancel, found, lane):
             return "error"
         self._check(cancel)
         skipped = set(may_install) - set(self.pg.installed_modules(prepared)) if may_install else set()
@@ -602,12 +610,14 @@ class Runner:
 
         self.store.update_run(run_id, phase="tests")
         shards = self._shards(run, specs, index,
-                              lambda modules: self._test_index(modules, index, project, snapshot, tree))
+                              lambda modules: self._test_index(modules, index, project, snapshot, tree),
+                              workers=lane.workers)
         traced = mode == "baseline" and self.cfg.trace
         status = self._run_tests(run_id, env, prepared, shards, rdir, cancel, dbs,
                                  exclude=exclude, at_install=at_install, found=found, known=known,
                                  test_index=lambda modules: self._test_index(modules, index, project, snapshot, tree),
-                                 trace_roots=[str(index[m].path) for m in roots if m in index] if traced else None)
+                                 trace_roots=[str(index[m].path) for m in roots if m in index] if traced else None,
+                                 lane=lane)
         if traced and status in ("passed", "failed"):
             self.store.prune_impact(run["project_id"], keep=run_id)
         return status
@@ -776,13 +786,15 @@ class Runner:
         return kept
 
     def _shards(self, run: dict, specs: list[str], index: dict[str, ModuleInfo],
-                test_index=None) -> list[list[str]]:
-        """`test_index(modules)`: the static test index, for the weights of modules without history."""
+                test_index=None, workers: int | None = None) -> list[list[str]]:
+        """`test_index(modules)`: the static test index, for the weights of modules without history;
+        `workers`: the lane's (cfg.workers by default)."""
         if run["mode"] == "tags":  # a raw tags spec cannot be split safely
             return [specs]
         history = self.store.module_durations(run["project_id"])
         unknown = {spec.lstrip("/").split(":")[0] for spec in specs} - set(history)
-        return plan_shards(specs, self.cfg.workers, history, index, self.store.test_durations(run["project_id"]),
+        return plan_shards(specs, workers or self.cfg.workers, history, index,
+                           self.store.test_durations(run["project_id"]),
                            test_index(unknown) if test_index is not None and unknown else None)
 
     def _test_index(self, modules: set[str], index: dict[str, ModuleInfo], project: Project,
@@ -794,9 +806,10 @@ class Runner:
 
     def _prepare(self, run_id: int, env: OdooEnv, db: str, to_install: list[str],
                  to_update: list[str], rdir: Path, cancel: threading.Event,
-                 found: WarningCollector) -> bool:
+                 found: WarningCollector, lane: Lane | None = None) -> bool:
         """Install the new modules and update the changed ones, running no test: at_install
         tests run on a fresh database (at_install_plan), post_install ones in the workers."""
+        lane = self.lane(lane)
         log = rdir / "prepare.log"
         errors: list[dict] = []
 
@@ -806,11 +819,13 @@ class Runner:
             elif event["event"] == "log_warning":
                 found.add(event, None, log)
 
+        lane.wait(run_id, cancel, "process")
+        self._check(cancel)
         result = run_odoo(env, odoo_args(env, db=db, logfile=log, install=to_install, update=to_update,
-                                         http_port=self.cfg.http_port_base,
+                                         http_port=lane.port(0),
                                          screenshots=rdir / "screenshots"),
                           rdir / "prepare.events", on_event=on_event,
-                          cancel=cancel, timeout=self.cfg.run_timeout, stdout=rdir / "prepare.out")
+                          cancel=cancel, timeout=lane.timeout(self.cfg.run_timeout), stdout=rdir / "prepare.out")
         if result.cancelled:
             raise RunCancelled()
         for event in errors:
@@ -833,9 +848,11 @@ class Runner:
                    rdir: Path, cancel: threading.Event, dbs: list[str], *,
                    exclude: tuple[str, ...] = (), at_install: AtInstall | None = None,
                    found: WarningCollector, known: list[dict] = (), test_index=None,
-                   trace_roots: list[str] | None = None) -> str:
+                   trace_roots: list[str] | None = None, lane: Lane | None = None) -> str:
         """`known`: install errors and printed tracebacks the run already has (the head install of a
         `--full` run), which its at_install part, installing the same tree, would report again."""
+        lane = self.lane(lane)
+        timeout = lane.timeout(self.cfg.run_timeout)
         self.store.update_run(run_id, workers=len(shards))
         if not any(shutil.which(b) for b in CHROME_BINARIES):
             self.store.add_warning(run_id, "Chrome not found: browser tours are skipped here, "
@@ -854,7 +871,10 @@ class Runner:
         def work(i: int, specs: list[str]) -> None:
             db = f"{prepared}_w{i}"  # a clone even for one worker: `prepared` stays fresh for retries
             dbs.append(db)
-            port = self.cfg.http_port_base + i
+            port = lane.port(i)
+            lane.wait(run_id, cancel, "process")
+            if cancel.is_set():
+                return
             self._clone_for_tests(prepared, db, port)
             log = rdir / f"worker-{i}.log"
 
@@ -874,7 +894,7 @@ class Runner:
             result = run_odoo(env, odoo_args(env, db=db, logfile=log, test_tags=tags,
                                              http_port=port, screenshots=rdir / "screenshots"),
                               rdir / f"worker-{i}.events", on_event=on_event, cancel=cancel,
-                              timeout=self.cfg.run_timeout, stdout=rdir / f"worker-{i}.out",
+                              timeout=timeout, stdout=rdir / f"worker-{i}.out",
                               extra_env={"ODOOCI_TRACE_ROOTS": os.pathsep.join(trace_roots)} if trace_roots else None)
             if result.cancelled:
                 return
@@ -887,7 +907,7 @@ class Runner:
                                                "log_tail": tail_lines(log, 60), "worker": i,
                                                "logfile": str(log)})
             if result.timed_out:
-                problems.append(f"worker {i} timed out after {self.cfg.run_timeout}s")
+                problems.append(f"worker {i} timed out after {timeout}s")
             elif result.returncode not in (0, 1):
                 problems.append(f"worker {i} exited with code {result.returncode}; see {log}")
 
@@ -895,7 +915,7 @@ class Runner:
         if at_install is not None:
             jobs.append((self._at_install_part,
                          (run_id, env, at_install, exclude, len(shards), rdir, cancel, dbs, problems, found,
-                          list(known), trace_roots, notice),
+                          list(known), trace_roots, notice, lane),
                          "odoo-ci-at-install"))
         if len(jobs) == 1:
             target, job_args, _ = jobs[0]
@@ -908,7 +928,8 @@ class Runner:
                 t.join()
         self._check(cancel)
         if not problems and test_index is not None:
-            self._retry_browser_failures(run_id, env, prepared, len(shards), rdir, cancel, dbs, exclude, test_index)
+            self._retry_browser_failures(run_id, env, prepared, len(shards), rdir, cancel, dbs, exclude, test_index,
+                                         lane)
         self._check(cancel)
         if problems:
             self.store.update_run(run_id, error="; ".join(problems))
@@ -924,30 +945,36 @@ class Runner:
 
     def _retry_browser_failures(self, run_id: int, env: OdooEnv, prepared: str, workers: int, rdir: Path,
                                 cancel: threading.Event, dbs: list[str], exclude: tuple[str, ...],
-                                test_index) -> None:
+                                test_index, lane: Lane | None = None) -> None:
         """Retry the failed browser tests once, in one process on a fresh clone of the prepared
         database (spec "Tours"): a test that passes then is labelled `flaky`, with what it logged.
-        The retry's own results are not stored."""
+        The retry's own results are not stored. A run that ran beside a foreground run (lane.contended)
+        retries however many failed: their shared cause is known (CPU), not one to give up on."""
+        lane = self.lane(lane)
         results = self.store.results(run_id, ["fail", "error"])
         modules = {r["module"] for r in results if r.get("module")}
         if not modules:
             return
         specs = retry_candidates(results, test_index(modules), workers, limit=None)
-        if len(specs) > MAX_RETRIED:
+        if len(specs) > MAX_RETRIED and not lane.is_contended(run_id):
             self.store.add_warning(run_id, f"{len(specs)} browser tests failed: not retried (more than "
                                            f"{MAX_RETRIED} points to a shared cause, not flakiness)")
             return
         if not specs:
             return
+        lane.wait(run_id, cancel, "retry")  # background: once the foreground lane is idle (two-lanes spec)
+        lane.wait(run_id, cancel, "process")
+        if cancel.is_set():
+            return
         db = f"{prepared}_retry"
         dbs.append(db)
-        port = self.cfg.http_port_base + workers + 1
+        port = lane.port(workers + 1)
         self._clone_for_tests(prepared, db, port)
         events: list[dict] = []
         run_odoo(env, odoo_args(env, db=db, logfile=rdir / "retry.log", test_tags=worker_tags(specs, exclude),
                                 http_port=port, screenshots=rdir / "screenshots"),
-                 rdir / "retry.events", on_event=events.append, cancel=cancel, timeout=self.cfg.run_timeout,
-                 stdout=rdir / "retry.out")
+                 rdir / "retry.events", on_event=events.append, cancel=cancel,
+                 timeout=lane.timeout(self.cfg.run_timeout), stdout=rdir / "retry.out")
         retried = retry_statuses(events)
         ids = flaky_ids(results, retried)
         if ids:
@@ -959,9 +986,14 @@ class Runner:
     def _at_install_part(self, run_id: int, env: OdooEnv, plan: AtInstall, exclude: tuple[str, ...],
                          worker: int, rdir: Path, cancel: threading.Event, dbs: list[str],
                          problems: list[str], found: WarningCollector, known: list[dict] = (),
-                         trace_roots: list[str] | None = None, notice=lambda event: None) -> None:
+                         trace_roots: list[str] | None = None, notice=lambda event: None,
+                         lane: Lane | None = None) -> None:
         """Mirror runbot's at_install build: install `plan.install` on a fresh DB, running the
         planned at_install tests in install order."""
+        lane = self.lane(lane)
+        lane.wait(run_id, cancel, "process")
+        if cancel.is_set():
+            return
         db = f"{self.run_db(run_id)}_ati"
         dbs.append(db)
         self.pg.drop(db)
@@ -984,10 +1016,10 @@ class Runner:
 
         result = run_odoo(env, odoo_args(env, db=db, logfile=log, install=plan.install,
                                          test_tags=at_install_tags(plan.specs, exclude),
-                                         http_port=self.cfg.http_port_base + worker,
+                                         http_port=lane.port(worker),
                                          screenshots=rdir / "screenshots"),
                           rdir / "at_install.events", on_event=on_event, cancel=cancel,
-                          timeout=self.cfg.run_timeout, stdout=rdir / "at_install.out",
+                          timeout=lane.timeout(self.cfg.run_timeout), stdout=rdir / "at_install.out",
                           extra_env={"ODOOCI_TRACE_ROOTS": os.pathsep.join(trace_roots)} if trace_roots else None)
         if result.cancelled:
             return

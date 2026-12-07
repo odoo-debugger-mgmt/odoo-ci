@@ -766,7 +766,7 @@ def test_foreground_last_active_while_a_long_run_runs(store, tmp_path):
 
 def test_lane_counts_and_running_background_baseline(store, tmp_path):
     pid, background = new_run(store, tmp_path / "repo", "baseline", {"background": True})
-    other_pid, other = new_run(store, tmp_path / "other", "baseline", {"background": True})
+    other_pid, _ = new_run(store, tmp_path / "other", "baseline", {"background": True})
     fast = store.create_run(pid, "fast", {})
     store.create_run(pid, "full", {})
     store.update_run(fast, status="running")
