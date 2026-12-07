@@ -1113,6 +1113,30 @@ def test_the_retry_waits_for_an_idle_foreground(tmp_path):
     t.executor.stop()
 
 
+def test_while_stopping_when_idle_the_retry_does_not_wait_for_queued_foreground_runs(tmp_path):
+    steps = {}
+    t = lanes_setup(tmp_path, steps=steps)  # retry_wait: 30 min
+    fg = t.store.create_run(t.pid, "full", {})
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(fg)
+    bg = background(t)
+    steps[bg] = ["retry"]
+    t.executor.wake()
+    assert until(lambda: t.store.get_run(bg)["held"] == "foreground_busy")
+    later = t.store.create_run(t.pid, "fast", {})  # stays queued: no run starts any more
+    done = threading.Event()
+    t.executor.stop_when_idle(lambda: True, done.set)
+
+    t.runner.finish(fg)
+
+    assert t.runner._event(t.runner.holds_done, bg).wait(5)  # not 30 min behind a run that never starts
+    t.runner.finish(bg)
+    assert done.wait(5)
+    t.executor.stop()
+    assert t.store.get_run(later)["status"] == "queued"
+
+
 def test_the_retry_waits_at_most_retry_wait(tmp_path):
     steps = {}
     t = lanes_setup(tmp_path, steps=steps, retry_wait=0.3)

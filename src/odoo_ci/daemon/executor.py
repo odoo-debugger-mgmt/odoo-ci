@@ -219,9 +219,12 @@ class Executor:
             return bool(state.current and state.current[0] == run_id and state.contended)
 
     def _foreground_idle(self) -> bool:
+        """Nothing runs in the foreground lane and nothing will start there: none queued, or the daemon
+        stops when idle (its queued runs wait for the next daemon)."""
         with self._lock:
             busy = self._lanes[FOREGROUND].current is not None
-        return not busy and self.store.next_queued(FOREGROUND) is None
+            held = self._held
+        return not busy and (held or self.store.next_queued(FOREGROUND) is None)
 
     def _hold(self, run_id: int, cancel: threading.Event, step: str) -> None:
         """Before a step of a background run: "retry" waits up to `retry_wait` for an idle foreground lane,
