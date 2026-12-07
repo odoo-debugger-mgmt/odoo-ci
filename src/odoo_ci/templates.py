@@ -6,7 +6,7 @@ import json
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Config
@@ -18,7 +18,7 @@ from .manifest import ModuleInfo
 from .odoo_cmd import OdooEnv, odoo_args
 from .pgdb import PgAdmin, namespace
 from .sources import Snapshot, SourceManager
-from .store import Store
+from .store import BACKGROUND, FOREGROUND, Store
 from .worker import run_odoo, stray_blocks
 
 
@@ -134,30 +134,131 @@ def tree_key(tree: Path, roots: list[str], index: dict[str, ModuleInfo]) -> str:
     return digest.hexdigest()[:16]
 
 
+class BuildYielded(Exception):
+    """A background build stopped for a foreground run that needs the same key (never leaves TemplateManager)."""
+
+
+class BuildStop:
+    """What stops a template build: the run's cancel, or a foreground run taking the build over (`yield_`)."""
+
+    def __init__(self, cancel: threading.Event, yield_: threading.Event):
+        self.cancel = cancel
+        self.yield_ = yield_
+
+    def is_set(self) -> bool:
+        return self.cancel.is_set() or self.yield_.is_set()
+
+    def yielded(self) -> bool:
+        return self.yield_.is_set() and not self.cancel.is_set()
+
+
+@dataclass
+class _Build:
+    """A key being built, by `lane`. `reserved`: its background build stopped for the foreground run that
+    asked (`yield_`), which builds it next; `taker_gone`: that run was cancelled before it could."""
+    lane: str
+    done: threading.Event = field(default_factory=threading.Event)
+    yield_: threading.Event = field(default_factory=threading.Event)
+    reserved: bool = False
+    taker_gone: bool = False
+
+
 class TemplateManager:
     def __init__(self, cfg: Config, store: Store, pg: PgAdmin, sources: SourceManager):
         self.cfg = cfg
         self.store = store
         self.pg = pg
         self.sources = sources
+        self._guard = threading.Lock()
+        self._builds: dict[str, _Build] = {}  # one build per key at a time (two lanes)
+
+    def _one_build(self, key: str, lane: Lane | None, cancel: threading.Event, ready, build):
+        """`ready()`: the template when it is there, else None; `build(stop)` builds it. A run that finds its
+        key being built waits, then looks again. A foreground run finding a background build of its key
+        stops it (a niced process cannot be un-niced) and builds it itself; the background run waits."""
+        name = lane.name if lane is not None else FOREGROUND
+        while True:
+            found = ready()
+            if found is not None:
+                return found
+            claim = self._claim(key, name, cancel)
+            if claim is None:
+                continue
+            yielded = False
+            try:
+                found = ready()
+                if found is not None:
+                    return found
+                try:
+                    return build(BuildStop(cancel, claim.yield_))
+                except BuildYielded:
+                    yielded = True
+            finally:
+                self._release(key, claim, yielded)
+
+    def _claim(self, key: str, lane: str, cancel: threading.Event) -> _Build | None:
+        """The key's build for this run to make, or None once the build it waited for ended."""
+        took_over = False
+        with self._guard:
+            build = self._builds.get(key)
+            if build is None:
+                build = self._builds[key] = _Build(lane)
+                return build
+            if build.reserved and lane == FOREGROUND:
+                build.reserved, build.lane, build.yield_ = False, FOREGROUND, threading.Event()
+                return build
+            if lane == FOREGROUND and build.lane == BACKGROUND and not build.reserved:
+                build.yield_.set()
+                build.taker_gone = False
+                took_over = True
+            done = build.done
+        while not done.wait(0.2):
+            if cancel.is_set():
+                with self._guard:
+                    if took_over:
+                        build.taker_gone = True
+                        if build.reserved:  # reserved for this run: free it for the waiting background run
+                            self._builds.pop(key, None)
+                            build.done.set()
+                raise RunCancelled()
+        return None
+
+    def _release(self, key: str, build: _Build, yielded: bool) -> None:
+        with self._guard:
+            if yielded and not build.taker_gone:
+                build.reserved = True
+                done, build.done = build.done, threading.Event()
+                done.set()  # wakes the foreground run that asked; the background one waits for the new event
+            else:
+                self._builds.pop(key, None)
+                build.done.set()
 
     def ensure(self, *, project_id: int, env: OdooEnv, snapshot: Snapshot, content_key: str,
                tree: Path, roots: list[str], scope: list[str], logdir: Path,
                cancel: threading.Event, on_build=None, lane: Lane | None = None) -> Template:
-        """The template for this key: reused when ready, else built (`on_build()` is called first)."""
+        """The template for this key: reused when ready, else built (`on_build()` is called first), once
+        per key whichever lanes need it (_one_build)."""
         key = template_key(env.version, snapshot.shas(), content_key, scope, env.demo)
-        row = self.store.get_template(key)
-        if row and row["status"] == "ready" and self.pg.exists(row["dbname"]):
-            self.store.touch_template(key)
-            return Template(key, row["dbname"], row["installed"], [])
+
+        def ready() -> Template | None:
+            row = self.store.get_template(key)
+            if row and row["status"] == "ready" and self.pg.exists(row["dbname"]):
+                self.store.touch_template(key)
+                return Template(key, row["dbname"], row["installed"], [])
+            return None
+
         params = {"version": env.version, "shas": snapshot.shas(), "client": content_key, "scope": sorted(scope),
                   "demo": env.demo}
-        carried = self._carry(key, project_id, params, snapshot, tree)
-        if carried is not None:
-            return carried
-        if on_build is not None:
-            on_build()
-        return self._build(key, project_id, env, snapshot, tree, roots, logdir, cancel, params, lane)
+
+        def build(stop: BuildStop) -> Template:
+            carried = self._carry(key, project_id, params, snapshot, tree)
+            if carried is not None:
+                return carried
+            if on_build is not None:
+                on_build()
+            return self._build(key, project_id, env, snapshot, tree, roots, logdir, stop, params, lane)
+
+        return self._one_build(key, lane, cancel, ready, build)
 
     def _carry(self, key: str, project_id: int, params: dict, snapshot: Snapshot, tree: Path) -> Template | None:
         """A ready template of the same client tree, scope and demo on other Odoo sources, when the
@@ -191,12 +292,22 @@ class TemplateManager:
         in_tree = sorted(m for m in set(roots) | set(scope) if m in index and index[m].path.is_relative_to(tree))
         key = template_key(env.version, snapshot.shas(), tree_key(tree, in_tree, index), scope, env.demo,
                            kind="head")
-        row = self.store.get_template(key)
-        if row and row["status"] == "ready" and self.pg.exists(row["dbname"]):
-            self.store.touch_template(key)
-            return HeadTemplate(key, row["dbname"], row["installed"], row["events"])
-        if on_build is not None:
-            on_build()
+
+        def ready() -> HeadTemplate | None:
+            row = self.store.get_template(key)
+            if row and row["status"] == "ready" and self.pg.exists(row["dbname"]):
+                self.store.touch_template(key)
+                return HeadTemplate(key, row["dbname"], row["installed"], row["events"])
+            return None
+
+        def build(stop: BuildStop) -> HeadTemplate:
+            if on_build is not None:
+                on_build()
+            return self._build_head(key, project_id, env, snapshot, tree, roots, logdir, stop, lane)
+
+        return self._one_build(key, lane, cancel, ready, build)
+
+    def _build_head(self, key, project_id, env, snapshot, tree, roots, logdir, cancel, lane) -> HeadTemplate:
         tmp, final = self._names(key)
         started = time.monotonic()
         result, events, strays = self._install(tmp, final, env, roots, logdir, cancel, lane)
@@ -236,6 +347,8 @@ class TemplateManager:
                           stdout=logdir / "template.out", low_priority=bool(lane and lane.niced))
         if result.cancelled:
             self.pg.drop(tmp)
+            if isinstance(cancel, BuildStop) and cancel.yielded():
+                raise BuildYielded()
             raise RunCancelled()
         return result, events, [block for block, _ in stray_blocks(logdir / "template.out")]
 

@@ -457,6 +457,131 @@ def test_a_template_is_rebuilt_when_the_update_touches_a_module_it_installed_out
     assert len(builds) == 1
 
 
+def build_manager(tmp_path, monkeypatch, odoo):
+    """base_manager with `odoo(kw)` in place of the Odoo run (kw: run_odoo's keywords), no carry-over."""
+    from odoo_ci import templates
+
+    tm, store, kwargs, *_ = base_manager(tmp_path, monkeypatch, ["odoo: m (x.py)"])
+    monkeypatch.setattr(templates, "run_odoo", lambda env, args, events, **kw: odoo(kw))
+    return tm, store, kwargs
+
+
+def in_thread(target, **kwargs):
+    out = {}
+
+    def run():
+        try:
+            out["value"] = target(**kwargs)
+        except BaseException as e:  # noqa: BLE001 - handed to the test
+            out["error"] = e
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, out
+
+
+def test_two_threads_build_one_key_once(tmp_path, monkeypatch):
+    from odoo_ci.worker import WorkerResult
+
+    calls = []
+
+    def odoo(kw):
+        calls.append(kw)
+        time.sleep(0.3)
+        return WorkerResult(returncode=0)
+
+    tm, _, kwargs = build_manager(tmp_path, monkeypatch, odoo)
+    first, a = in_thread(tm.ensure, **{**kwargs, "cancel": threading.Event()})
+    second, b = in_thread(tm.ensure, **{**kwargs, "cancel": threading.Event()})
+    first.join(5)
+    second.join(5)
+
+    assert len(calls) == 1
+    assert a["value"].dbname == b["value"].dbname
+
+
+def test_different_keys_build_at_the_same_time(tmp_path, monkeypatch):
+    from odoo_ci.worker import WorkerResult
+
+    running, peak, lock = [0], [0], threading.Lock()
+
+    def odoo(kw):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.3)
+        with lock:
+            running[0] -= 1
+        return WorkerResult(returncode=0)
+
+    tm, _, kwargs = build_manager(tmp_path, monkeypatch, odoo)
+    first, _ = in_thread(tm.ensure, **{**kwargs, "content_key": "c1"})
+    second, _ = in_thread(tm.ensure, **{**kwargs, "content_key": "c2"})
+    first.join(5)
+    second.join(5)
+
+    assert peak[0] == 2
+
+
+def blocking_background_odoo(calls, started, release=None):
+    """A background build runs until stopped (then waits for `release`, if given); a foreground one at once."""
+    from odoo_ci.worker import WorkerResult
+
+    def odoo(kw):
+        calls.append(kw["low_priority"])
+        if not kw["low_priority"] or len(calls) > 1:  # only the first background build blocks
+            return WorkerResult(returncode=0)
+        started.set()
+        deadline = time.monotonic() + 5
+        while not kw["cancel"].is_set() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if release is not None:
+            release.wait(5)
+        return WorkerResult(returncode=None, cancelled=kw["cancel"].is_set())
+    return odoo
+
+
+def test_the_foreground_takes_a_background_build_over(tmp_path, monkeypatch):
+    from odoo_ci.lanes import make_lanes
+
+    calls, started = [], threading.Event()
+    tm, _, kwargs = build_manager(tmp_path, monkeypatch, blocking_background_odoo(calls, started))
+    lanes = make_lanes(tm.cfg)
+    background_cancel = threading.Event()
+    thread, out = in_thread(tm.ensure, **{**kwargs, "cancel": background_cancel, "lane": lanes["background"]})
+    assert started.wait(5)
+
+    mine = tm.ensure(**{**kwargs, "cancel": threading.Event()}, lane=lanes["foreground"])
+    thread.join(5)
+
+    assert calls == [True, False]  # the niced build stopped; the foreground built at normal priority
+    assert "error" not in out and out["value"].dbname == mine.dbname  # the background run goes on with it
+    assert not background_cancel.is_set()
+
+
+def test_a_cancelled_taker_releases_the_key(tmp_path, monkeypatch):
+    from odoo_ci.errors import RunCancelled
+    from odoo_ci.lanes import make_lanes
+
+    calls, started, release = [], threading.Event(), threading.Event()
+    tm, _, kwargs = build_manager(tmp_path, monkeypatch, blocking_background_odoo(calls, started, release))
+    lanes = make_lanes(tm.cfg)
+    background, bg_out = in_thread(tm.ensure, **{**kwargs, "cancel": threading.Event(), "lane": lanes["background"]})
+    assert started.wait(5)
+    taker_cancel = threading.Event()
+    taker, taker_out = in_thread(tm.ensure, **{**kwargs, "cancel": taker_cancel, "lane": lanes["foreground"]})
+    time.sleep(0.3)  # it asked the background build to stop, and waits for it
+
+    taker_cancel.set()  # the user cancels the foreground run before the build stopped
+    taker.join(5)
+    release.set()
+    background.join(5)
+
+    assert isinstance(taker_out.get("error"), RunCancelled)
+    assert not background.is_alive() and "error" not in bg_out, bg_out  # it built the key itself
+    assert calls == [True, True]
+
+
 def test_tree_key_ignores_editor_and_hidden_files(tmp_path):
     tree = tmp_path / "repo"
     module(tree, "a", {"models.py": "x = 1"})
