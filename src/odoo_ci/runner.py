@@ -910,7 +910,6 @@ class Runner:
             db = f"{prepared}_w{i}"  # a clone even for one worker: `prepared` stays fresh for retries
             dbs.append(db)
             port = lane.port(i)
-            lane.wait(run_id, cancel, "process")
             if cancel.is_set():
                 return
             self._clone_for_tests(prepared, db, port)
@@ -955,6 +954,10 @@ class Runner:
                          (run_id, env, at_install, exclude, len(shards), rdir, cancel, dbs, problems, found,
                           list(known), trace_roots, notice, lane),
                          "odoo-ci-at-install"))
+        # one start gate for the whole step (workers and at_install part start together): each process
+        # checking it would pass on the same reading (spec Q2 sizes the 6 GB gate for such a step)
+        lane.wait(run_id, cancel, "process")
+        self._check(cancel)
         if len(jobs) == 1:
             target, job_args, _ = jobs[0]
             target(*job_args)
@@ -1029,7 +1032,6 @@ class Runner:
         """Mirror runbot's at_install build: install `plan.install` on a fresh DB, running the
         planned at_install tests in install order."""
         lane = self.lane(lane)
-        lane.wait(run_id, cancel, "process")
         if cancel.is_set():
             return
         db = f"{self.run_db(run_id)}_ati"

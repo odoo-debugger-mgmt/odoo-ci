@@ -428,7 +428,9 @@ def test_a_background_run_uses_its_lanes_ports_and_holds(tmp_path, monkeypatch):
     assert sorted(ports_of(t.calls)) == [18076, 18077, 18078, 18079]  # workers, at_install part, retry
     assert all(c["timeout"] == 400 for c in t.calls)  # run_timeout × 4
     assert all(c["low_priority"] for c in t.calls)
-    assert holds.count((t.run_id, "process")) == 4 and holds[-2:] == [(t.run_id, "retry"), (t.run_id, "process")]
+    # one start gate for the step's three processes (two workers, the at_install part: spec Q2 sizes the 6 GB
+    # gate for such a step), so that they do not all pass on one reading; then the retry and its process
+    assert holds == [(t.run_id, "process"), (t.run_id, "retry"), (t.run_id, "process")]
 
 
 def test_a_contended_run_retries_more_than_max_retried(tmp_path, monkeypatch):
