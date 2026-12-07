@@ -120,12 +120,36 @@ class Executor:
         """`odoo-ci baseline run --replace`: cancel the running background baseline `run_id`; `by_run`
         does the same work in the foreground lane. It is not queued again."""
         with self._lock:
+            return self._replace(run_id, by_run)
+
+    def _replace(self, run_id: int, by_run: int) -> bool:
+        state = self._lanes[BACKGROUND]
+        if not state.current or state.current[0] != run_id:
+            return False
+        self.store.add_warning(run_id, f"replaced by run {by_run} (odoo-ci baseline run)")
+        state.current[1].set()
+        return True
+
+    def ask_baseline(self, project_id: int, on_running: str | None, create: Callable[[], int]) -> dict:
+        """A baseline the user asks for (POST /runs): in one step, which the background lane cannot start
+        a run in the middle of, the project's background baseline in progress (taken by its lane, even
+        if its runner has not marked it running yet) is kept (no `create()`; the default) or replaced
+        (`on_running` "replace"), and the project's queued background baselines are cancelled."""
+        with self._lock:
             state = self._lanes[BACKGROUND]
-            if not state.current or state.current[0] != run_id:
-                return False
-            self.store.add_warning(run_id, f"replaced by run {by_run} (odoo-ci baseline run)")
-            state.current[1].set()
-            return True
+            running = None
+            if state.current is not None:
+                run = self.store.get_run(state.current[0])
+                running = run["id"] if run and run["project_id"] == project_id else None
+            if running is not None and on_running != "replace":
+                return {"run_id": running, "kept": running}
+            run_id = create()
+            self.store.replace_background_baselines(project_id, run_id, started=running)
+            reply = {"run_id": run_id, "kept": None}
+            if running is not None:
+                reply["replaced"] = [running] if self._replace(running, run_id) else []
+        self.wake()
+        return reply
 
     def stop(self, timeout: float = 30) -> None:
         """Cancel both lanes' runs and join both threads, within one shared deadline."""
@@ -164,6 +188,9 @@ class Executor:
             cancel = threading.Event()
             with self._lock:
                 if self._held or self._stopping.is_set():
+                    continue
+                run = self.store.get_run(run_id)
+                if run is None or run["status"] != "queued":  # cancelled or replaced since it was picked
                     continue
                 state.current = (run_id, cancel)
                 if name == BACKGROUND:

@@ -332,14 +332,14 @@ class Store:
                            f"{_lane_sql(BACKGROUND, 'r.')} ORDER BY r.id DESC LIMIT 1", (project_id,))
         return self._with_counts(rows[0]) if rows else None
 
-    def replace_background_baselines(self, project_id: int, by_run: int) -> list[int]:
+    def replace_background_baselines(self, project_id: int, by_run: int, started: int | None = None) -> list[int]:
         """Cancel the project's queued background baselines: `by_run`, a baseline the user asked
         for, does the same work first. One already running is the user's choice (Executor.replace, or
-        kept: then no `by_run`)."""
+        kept: then no `by_run`); `started`: the one its lane has taken, still marked queued."""
         with self._lock:
             ids = [r["id"] for r in self._db.execute(
-                f"SELECT id FROM runs WHERE project_id = ? AND status = 'queued' AND id != ? AND {BACKGROUND_SQL}",
-                (project_id, by_run)).fetchall()]
+                f"SELECT id FROM runs WHERE project_id = ? AND status = 'queued' AND id NOT IN (?, ?) "
+                f"AND {BACKGROUND_SQL}", (project_id, by_run, -1 if started is None else started)).fetchall()]
             for run_id in ids:
                 self._db.execute("UPDATE runs SET status = 'cancelled', finished_at = ? "
                                  "WHERE id = ? AND status = 'queued'", (time.time(), run_id))

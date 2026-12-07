@@ -1230,6 +1230,55 @@ def test_a_manual_baseline_replaces_a_running_background_one_when_asked(api):
     assert sorted(r["id"] for r in api.store.list_runs() if r["mode"] == "baseline") == [bg, reply["run_id"]]
 
 
+def starting_background_baseline(api):
+    """A background baseline its lane has taken but that is not marked running yet (its runner starts)."""
+    gate, entered, real = threading.Event(), threading.Event(), api.runner.execute
+    pid = api.store.upsert_project(api.repo, api.repo.name, "18.0")
+    bg = api.store.create_run(pid, "baseline", {"background": True})  # the scheduler's
+
+    def execute(run_id, cancel, lane=None):
+        if run_id != bg:
+            return real(run_id, cancel, lane)
+        entered.set()
+        assert gate.wait(5)
+        api.store.update_run(run_id, status="running")
+        api.runner.started.set()
+        cancel.wait(10)
+        api.store.update_run(run_id, status="cancelled", finished_at=time.time())
+        return None
+
+    api.runner.execute = execute
+    api.executor.wake()
+    assert entered.wait(5)
+    assert api.store.get_run(bg)["status"] == "queued"
+    return bg, gate
+
+
+@pytest.mark.parametrize("on_running", [None, "keep"])
+def test_a_manual_baseline_keeps_a_background_one_its_lane_is_starting(api, on_running):
+    bg, gate = starting_background_baseline(api)
+
+    reply = create(api, mode="baseline", **({"on_running": on_running} if on_running else {})).json()
+
+    assert reply == {"run_id": bg, "kept": bg}
+    gate.set()
+    assert api.runner.started.wait(5)
+    assert api.store.get_run(bg)["status"] == "running"
+    assert [r["id"] for r in api.store.list_runs() if r["mode"] == "baseline"] == [bg]  # nothing else queued
+    api.executor.cancel(bg)
+
+
+def test_a_manual_baseline_replaces_a_background_one_its_lane_is_starting(api):
+    bg, gate = starting_background_baseline(api)
+
+    reply = create(api, mode="baseline", on_running="replace").json()
+
+    assert reply["replaced"] == [bg] and reply["run_id"] != bg
+    gate.set()
+    assert wait_for(api, bg, {"cancelled"})["warnings"] == [f"replaced by run {reply['run_id']} (odoo-ci baseline run)"]
+    assert wait_for(api, reply["run_id"], {"failed"})["lane"] == "foreground"
+
+
 def test_on_running_only_concerns_the_same_project(api, tmp_path):
     _, bg = running_background_baseline(api)
     other = make_repo(tmp_path / "psae-other", {"b/__manifest__.py": manifest()}, branch="18.0-y")

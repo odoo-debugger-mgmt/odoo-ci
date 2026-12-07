@@ -95,19 +95,12 @@ def create_app(cfg: Config, store: Store, executor, sources, jobs) -> FastAPI:
         project_id = store.upsert_project(project.root, project.name, project.version)
         args = body.model_dump(exclude={"on_running"})
         args["repo"] = str(project.root)
-        running = store.running_background_baseline(project_id) if body.mode == "baseline" else None
-        if running is not None and body.on_running != "replace":
-            return {"run_id": running["id"], "kept": running["id"]}
+        if body.mode == "baseline":
+            return executor.ask_baseline(project_id, body.on_running,
+                                         lambda: store.create_run(project_id, body.mode, args))
         run_id = store.create_run(project_id, body.mode, args)
-        if body.mode != "baseline":
-            executor.wake()
-            return {"run_id": run_id}
-        store.replace_background_baselines(project_id, run_id)
-        reply = {"run_id": run_id, "kept": None}
-        if running is not None:
-            reply["replaced"] = [running["id"]] if executor.replace(running["id"], run_id) else []
         executor.wake()
-        return reply
+        return {"run_id": run_id}
 
     @app.get("/", response_class=HTMLResponse)
     def dashboard():
