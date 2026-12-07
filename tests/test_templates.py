@@ -713,8 +713,8 @@ def test_a_reused_template_is_pinned_too(tmp_path, monkeypatch):
 
 
 def test_the_source_gc_runs_outside_the_template_guard(tmp_path):
-    """SourceManager.gc waits for an export in progress (a niced one in the background lane can take
-    minutes): the template guard, which every ensure() of the other lane needs, must not be held meanwhile."""
+    """SourceManager.gc deletes folders (and used to wait for an export in progress): the template guard,
+    which every ensure() of the other lane needs, is not held meanwhile."""
     cfg, store, pg, _ = gc_store(tmp_path)
     seen = []
 
@@ -727,3 +727,37 @@ def test_the_source_gc_runs_outside_the_template_guard(tmp_path):
     tm.gc()
 
     assert seen == [False]
+
+
+def test_the_other_lanes_gc_cannot_drop_a_template_being_carried_over(tmp_path, monkeypatch):
+    """The carry-over picks a ready row, reuses its database under the new key and pins it: a gc of the
+    other lane (a build that just finished; max_templates is 1 and a newer template exists) that runs
+    in between must not leave the run with a dropped database."""
+    from odoo_ci import templates
+
+    tm, store, kwargs, builds, dropped, old_key = base_manager(tmp_path, monkeypatch, [])
+    time.sleep(0.01)
+    store.put_template("newer", "odooci_tpl_newer", kwargs["project_id"], "ready", installed=["base"],
+                       snapshot={}, tree="/t")
+    alive = {f"odooci_tpl_{old_key}", "odooci_tpl_newer"}
+    tm.pg.drop = lambda name: (dropped.append(name), alive.discard(name))
+    tm.pg.rename = lambda a, b: alive.add(b)
+    tm.pg.exists = lambda name: name in alive
+    real_put = store.put_template
+
+    def put_then_gc(key, dbname, *args, **kw):  # the other lane's gc, as soon as the carry writes its row
+        result = real_put(key, dbname, *args, **kw)
+        if kw.get("carried_from"):
+            gc, _ = in_thread(tm.gc)
+            gc.join(0.3)
+        return result
+
+    monkeypatch.setattr(store, "put_template", put_then_gc)
+    monkeypatch.setattr(templates, "affected", lambda *a: (in_thread(tm.gc)[0].join(0.3), [])[1])
+
+    template = tm.ensure(**kwargs, pin=True)
+
+    assert template.dbname in alive, "the run got a template database the other lane's gc dropped"
+    assert store.get_template(template.key)["dbname"] == template.dbname
+    tm.gc()
+    assert template.dbname in alive  # pinned until the run has cloned it

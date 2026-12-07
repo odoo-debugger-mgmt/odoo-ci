@@ -192,7 +192,8 @@ class TemplateManager:
         """`ready()`: the template when it is there, else None; `build(stop)` builds it. A run that finds its
         key being built waits, then looks again. A foreground run finding a background build of its key
         stops it (a niced process cannot be un-niced) and builds it itself; the background run waits.
-        `pin`: the template returned is pinned against gc (unpin it)."""
+        `pin`: the template returned is pinned against gc (unpin it); `build` returns (template, already
+        pinned) — a carry-over pins in the step that picks its database."""
         name = lane.name if lane is not None else FOREGROUND
         while True:
             found = self._ready(ready, pin)
@@ -207,7 +208,8 @@ class TemplateManager:
                 if found is not None:
                     return found
                 try:
-                    return self._pinned(build(BuildStop(cancel, claim.yield_)), pin)
+                    template, pinned = build(BuildStop(cancel, claim.yield_))
+                    return template if pinned else self._pinned(template, pin)
                 except BuildYielded:
                     yielded = True
             finally:
@@ -273,20 +275,22 @@ class TemplateManager:
         params = {"version": env.version, "shas": snapshot.shas(), "client": content_key, "scope": sorted(scope),
                   "demo": env.demo}
 
-        def build(stop: BuildStop) -> Template:
-            carried = self._carry(key, project_id, params, snapshot, tree)
+        def build(stop: BuildStop) -> tuple[Template, bool]:
+            carried = self._carry(key, project_id, params, snapshot, tree, pin)
             if carried is not None:
-                return carried
+                return carried, True
             if on_build is not None:
                 on_build()
-            return self._build(key, project_id, env, snapshot, tree, roots, logdir, stop, params, lane)
+            return self._build(key, project_id, env, snapshot, tree, roots, logdir, stop, params, lane), False
 
         return self._one_build(key, lane, cancel, ready, build, pin)
 
-    def _carry(self, key: str, project_id: int, params: dict, snapshot: Snapshot, tree: Path) -> Template | None:
+    def _carry(self, key: str, project_id: int, params: dict, snapshot: Snapshot, tree: Path,
+               pin: bool = False) -> Template | None:
         """A ready template of the same client tree, scope and demo on other Odoo sources, when the
         update between them touches neither the framework nor a module in scope (spec §9): reused
-        under this key, same database."""
+        under this key, same database. The row is checked again, written and (`pin`) pinned under the
+        guard, which gc holds too: the other lane's gc cannot drop the database in between."""
         same = {k: v for k, v in params.items() if k != "shas"}
         for row in self.store.list_templates():  # most recently used first
             old = row["params"] or {}
@@ -297,9 +301,16 @@ class TemplateManager:
             if affected(self.cfg, params["version"], old["shas"], params["shas"],
                         set(params["scope"]) | set(row["installed"] or ())):
                 continue
-            self.store.put_template(key, row["dbname"], project_id, "ready", installed=row["installed"],
-                                    snapshot={name: str(rev.path) for name, rev in snapshot.revs.items()},
-                                    tree=str(tree), params=params, carried_from=row["key"])
+            with self._guard:
+                now = self.store.get_template(row["key"])
+                if (now is None or now["status"] != "ready" or now["dbname"] != row["dbname"]
+                        or not self.pg.exists(row["dbname"])):  # gone meanwhile (the other lane's gc)
+                    continue
+                self.store.put_template(key, row["dbname"], project_id, "ready", installed=row["installed"],
+                                        snapshot={name: str(rev.path) for name, rev in snapshot.revs.items()},
+                                        tree=str(tree), params=params, carried_from=row["key"])
+                if pin:
+                    self._pins[row["dbname"]] += 1
             moved = ", ".join(f"{name}@{sha[:8]}" for name, sha in sorted(old["shas"].items())
                               if params["shas"].get(name) != sha)
             return Template(key, row["dbname"], row["installed"],
@@ -324,10 +335,10 @@ class TemplateManager:
                 return HeadTemplate(key, row["dbname"], row["installed"], row["events"])
             return None
 
-        def build(stop: BuildStop) -> HeadTemplate:
+        def build(stop: BuildStop) -> tuple[HeadTemplate, bool]:
             if on_build is not None:
                 on_build()
-            return self._build_head(key, project_id, env, snapshot, tree, roots, logdir, stop, lane)
+            return self._build_head(key, project_id, env, snapshot, tree, roots, logdir, stop, lane), False
 
         return self._one_build(key, lane, cancel, ready, build, pin)
 
