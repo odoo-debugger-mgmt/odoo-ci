@@ -96,7 +96,8 @@ uv tool uninstall odoo-ci
   out.
 
 ## Feedback
-Send feedback to: **FEEDBACK_CHANNEL**. Please include:
+Open an issue at <https://github.com/odoo-debugger-mgmt/odoo-ci/issues>, one per problem or
+suggestion. Please include:
 1. `odoo-ci --version`;
 2. the output of `odoo-ci doctor --json` right after `config init`, even if everything is green;
 3. anything that surprised you or failed: the command and its output;
