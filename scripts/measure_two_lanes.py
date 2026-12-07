@@ -15,9 +15,14 @@ row to a Markdown table (default: docs/measurements/two-lanes.md of this repo):
 
 Before the first phase: run `odoo-ci run --full` once in that repo, so the template exists and no phase
 pays for a build. Each phase takes as long as a full run (and a baseline): run it when the machine is
-otherwise quiet. `--phase beside` queues a background baseline itself, as the scheduler would (a row in
-the daemon's store with `background: true`); the daemon's background lane picks it up within 5 s. Gates
+otherwise quiet. `--phase beside` asks the daemon to queue a background baseline, as the scheduler would
+(`POST /runs` with `"background": true`, an internal field), and starts the full run only once that
+baseline runs its tests (its template build and prepare are not what is measured). Gates
 (`background_hours`, `background_idle_minutes`) would hold it: leave them unset while you measure.
+
+The script only talks to the daemon over its API (it never opens the daemon's store), and refuses to run
+when the daemon's version differs from this checkout's (`odoo-ci daemon restart --when-idle` after
+`uv tool install`), or when a baseline is already queued or running for the project.
 
 Sampled every --interval seconds: the load average (1 min), MemAvailable and the number of PostgreSQL
 connections (pg_stat_activity). Recorded per phase: the wall time of the full run (and of the baseline),
@@ -67,44 +72,71 @@ def took(run: dict | None) -> str:
     return duration(run["finished_at"] - run["started_at"])
 
 
+FINISHED = ("passed", "failed", "error", "cancelled", "aborted")
+
+
+def preflight(client, root: Path, local_version: str) -> tuple[dict | None, dict | None, str | None]:
+    """(the daemon's /health, the project, None), or a reason not to measure. Only the daemon's API is used."""
+    health = client.call("GET", "/health")
+    if health.get("version") != local_version:
+        return None, None, (f"the daemon runs odoo-ci {health.get('version')}, this checkout is {local_version}: "
+                            "install this checkout (uv tool install) and `odoo-ci daemon restart --when-idle`")
+    if not health.get("lanes"):
+        return None, None, "this daemon has one lane (an older odoo-ci): odoo-ci daemon restart --when-idle"
+    project = next((p for p in client.call("GET", "/projects")["projects"] if Path(p["root"]) == root), None)
+    if project is None:
+        return None, None, f"the daemon does not know {root} yet: run `odoo-ci run --full` there once first"
+    pending = [r for r in client.call("GET", "/runs", params={"repo": str(root), "limit": 50})["runs"]
+               if r["mode"] == "baseline" and r["status"] in ("queued", "running")]
+    if pending:
+        return None, None, (f"a baseline is already {pending[0]['status']} for {root.name} (run {pending[0]['id']}): "
+                            "wait for it or `odoo-ci cancel` it, then measure")
+    return health, project, None
+
+
+def wait_for_tests(client, run_id: int, timeout: float, poll: float = 5.0) -> str | None:
+    """None once run `run_id` runs its tests; else why the measurement cannot go on."""
+    deadline = time.monotonic() + timeout
+    while True:
+        run = client.call("GET", f"/runs/{run_id}")
+        if run["status"] == "running" and run.get("phase") == "tests":
+            return None
+        if run["status"] in FINISHED:
+            return f"baseline run {run_id} ended ({run['status']}) before its tests: odoo-ci status {run_id}"
+        if time.monotonic() > deadline:
+            return f"baseline run {run_id} did not reach its tests in time (a gate? odoo-ci status {run_id})"
+        time.sleep(poll)
+
+
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    from odoo_ci import __version__
     from odoo_ci.client import DaemonClient
     from odoo_ci.config import load_config
     from odoo_ci.gitutil import repo_root
     from odoo_ci.memory import available_gb
-    from odoo_ci.store import Store
 
     cfg = load_config()
     client = DaemonClient(cfg)
     if not client.healthy():
         print("the daemon is not running: odoo-ci daemon start", file=sys.stderr)
         return 2
-    health = client.call("GET", "/health")
-    lanes = health.get("lanes")
-    if not lanes:
-        print("this daemon has one lane (an older odoo-ci): odoo-ci daemon restart --when-idle", file=sys.stderr)
-        return 2
     root = repo_root(args.repo.resolve())
-    store = Store(cfg.data_dir / "odoo-ci.sqlite")
-    project = store.find_project(root)
-    if project is None:
-        print(f"the daemon does not know {args.repo} yet: run `odoo-ci run --full` there once first", file=sys.stderr)
+    health, project, refused = preflight(client, root, __version__)
+    if refused:
+        print(refused, file=sys.stderr)
         return 2
+    lanes = health["lanes"]
 
     baseline_id = None
     if args.phase == "beside":
-        baseline_id = store.create_run(project["id"], "baseline", {
-            "repo": project["root"], "mode": "baseline", "modules": [], "tags": None, "from_run": None,
-            "committed": False, "reuse": False, "background": True})  # as the scheduler queues one
-        print(f"queued background baseline run {baseline_id}; waiting for the background lane to start it")
-        deadline = time.monotonic() + 600
-        while client.call("GET", f"/runs/{baseline_id}")["status"] == "queued":
-            if time.monotonic() > deadline:
-                print(f"run {baseline_id} did not start in 10 min (a gate? odoo-ci status {baseline_id})",
-                      file=sys.stderr)
-                return 2
-            time.sleep(2)
+        baseline_id = client.call("POST", "/runs", json={"repo": project["root"], "mode": "baseline",
+                                                         "background": True})["run_id"]
+        print(f"queued background baseline run {baseline_id}; the full run starts once it runs its tests")
+        why = wait_for_tests(client, baseline_id, args.timeout)
+        if why:
+            print(why, file=sys.stderr)
+            return 2
     full_id = client.call("POST", "/runs", json={"repo": project["root"], "mode": "full", "modules": [],
                                                   "tags": None, "from_run": None, "reuse": False})["run_id"]
     print(f"full run {full_id} queued; sampling every {args.interval:g} s")
@@ -121,7 +153,7 @@ def main(argv: list[str]) -> int:
         if count is not None:
             conns.append(count)
         runs = {r: client.call("GET", f"/runs/{r}") for r in watched}
-        if all(run["status"] in ("passed", "failed", "error", "cancelled", "aborted") for run in runs.values()):
+        if all(run["status"] in FINISHED for run in runs.values()):
             break
         if time.monotonic() > deadline:
             print("timed out; the runs go on (odoo-ci status)", file=sys.stderr)

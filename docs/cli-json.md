@@ -214,6 +214,11 @@ prints only `run_id`). When the project's background baseline is running (since 
 `POST /runs` takes `"on_running": "replace" | "keep"` for a `baseline` (since 2026-12-07); without it (an older
 CLI) the daemon keeps. It only concerns the same project's running background baseline.
 
+Internal, not for the CLI (since 2026-12-07, for `scripts/measure_two_lanes.py`): `POST /runs` with
+`"mode": "baseline", "background": true` queues a baseline as the scheduler does (background lane, gates
+apply) and answers `{"run_id": N}`; 409 when a baseline is already queued or running for the project, 400
+for another mode.
+
 ## Sources (`odoo-ci sources status --json`)
 
 ```json

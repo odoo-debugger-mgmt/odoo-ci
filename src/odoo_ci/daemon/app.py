@@ -37,6 +37,8 @@ class RunCreate(BaseModel):
     # a baseline while the project's background baseline runs (two-lanes spec): "replace" cancels it,
     # "keep" (and no value: an older CLI) queues nothing, the running one gives the labels
     on_running: Literal["replace", "keep"] | None = None
+    # internal (scripts/measure_two_lanes.py): queue a baseline as the scheduler does, in the background lane
+    background: bool = False
 
 
 class Shutdown(BaseModel):
@@ -91,10 +93,20 @@ def create_app(cfg: Config, store: Store, executor, sources, jobs) -> FastAPI:
             raise HTTPException(400, f"mode '{body.mode}' needs an existing from_run")
         if body.committed and body.mode in ON_BASE_MODES:
             raise HTTPException(400, "--committed does not apply to base-branch runs")
+        if body.background and body.mode != "baseline":
+            raise HTTPException(400, "only a baseline runs in the background lane")
         project = resolve_project(Path(body.repo), cfg)
         project_id = store.upsert_project(project.root, project.name, project.version)
-        args = body.model_dump(exclude={"on_running"})
+        args = body.model_dump(exclude={"on_running", "background"})
         args["repo"] = str(project.root)
+        if body.background:
+            pending = store.pending_baseline(project_id)
+            if pending is not None:
+                raise HTTPException(409, f"a baseline is already {pending['status']} for this project: run {pending['id']}")
+            args["background"] = True
+            run_id = store.create_run(project_id, body.mode, args)
+            executor.wake()
+            return {"run_id": run_id}
         if body.mode == "baseline":
             return executor.ask_baseline(project_id, body.on_running,
                                          lambda: store.create_run(project_id, body.mode, args))

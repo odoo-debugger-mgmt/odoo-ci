@@ -1306,6 +1306,22 @@ def running_background_baseline(api):
     return pid, bg
 
 
+def test_post_runs_queues_a_background_baseline_as_the_scheduler_does(api):
+    """Internal (scripts/measure_two_lanes.py): `"background": true` queues the scheduler's kind of baseline,
+    once per project; a client never writes to the daemon's store itself."""
+    api.executor.background_gate = lambda: "background_hours"  # it stays queued
+
+    reply = create(api, mode="baseline", background=True)
+
+    assert reply.status_code == 200
+    run = api.store.get_run(reply.json()["run_id"])
+    assert run["args"]["background"] is True and run["lane"] == "background" and run["status"] == "queued"
+    again = create(api, mode="baseline", background=True)
+    assert again.status_code == 409 and f"run {run['id']}" in again.json()["detail"]
+    assert create(api, mode="full", background=True).status_code == 400
+    assert "background" not in api.store.get_run(create(api, mode="full").json()["run_id"])["args"]
+
+
 def test_a_manual_baseline_keeps_a_running_background_one_by_default(api):
     _, bg = running_background_baseline(api)
     before = len(api.store.list_runs())
