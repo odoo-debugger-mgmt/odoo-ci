@@ -588,6 +588,7 @@ def test_health_says_whether_the_daemon_has_an_ssh_agent(api, monkeypatch):
 
 
 def test_a_baseline_the_user_asks_for_replaces_a_queued_background_one(api):
+    api.executor.background_gate = lambda: "background_hours"  # it stays queued
     api.runner.block = True
     blocker = create(api, mode="full").json()["run_id"]
     assert api.runner.started.wait(5)
@@ -1054,6 +1055,106 @@ def test_a_background_process_waits_for_the_start_gate(tmp_path):
     t.executor.stop()
 
 
+def held_for_memory(tmp_path, **executor_kw):
+    """A background run that started, then waits for memory before a process (4 GB available, needs 6)."""
+    from odoo_ci.memory import MemoryGuard
+
+    reads = []
+
+    def read():
+        reads.append(1)
+        return 8.0 if len(reads) == 1 else 4.0
+
+    steps = {}
+    t = lanes_setup(tmp_path, steps=steps, memory=MemoryGuard(6, 2, read=read, check_every=0.05, sample_every=0.05),
+                    **executor_kw)
+    bg = background(t)
+    steps[bg] = ["process"]
+    t.executor.start()
+    t.executor.wake()
+    t.runner.wait_started(bg)
+    assert until(lambda: t.store.get_run(bg)["held"] == "memory")
+    return t, bg
+
+
+def test_a_run_waits_for_memory_at_most_memory_wait(tmp_path):
+    t, bg = held_for_memory(tmp_path, memory_wait=0.3)
+
+    assert until(lambda: bg in t.seen) and bg in t.runner.cancelled  # it held its prepared database all along
+    assert t.store.get_run(bg)["error"] == ("stopped: memory low for 0 min (4.0 GB available; "
+                                            "needs 6 GB to start an Odoo process)")
+    t.executor.stop()
+    assert [r["id"] for r in t.store.list_runs() if r["mode"] == "baseline"] == [bg]  # not queued again
+
+
+def test_stop_when_idle_does_not_wait_for_a_run_held_for_memory(tmp_path):
+    t, bg = held_for_memory(tmp_path)  # memory_wait: 30 min
+    done = threading.Event()
+
+    t.executor.stop_when_idle(lambda: True, done.set)
+
+    assert done.wait(5)
+    assert bg in t.runner.cancelled
+    assert t.store.get_run(bg)["error"] == "stopped: the daemon stopped while this run waited for memory"
+    t.executor.stop()
+
+
+def test_held_stays_while_another_step_of_the_run_still_waits(tmp_path):
+    """Two steps of the run waiting at once: the first that leaves does not clear `held` for the other."""
+    from odoo_ci.memory import MemoryGuard
+
+    memory = [4.0]
+    t = lanes_setup(tmp_path, memory=MemoryGuard(6, 2, read=lambda: memory[0], check_every=2, sample_every=0.05))
+    bg = background(t)
+    hold = t.executor._lanes["background"].lane.hold
+    t.executor._lanes["background"].current = (bg, threading.Event())
+    one, two = threading.Event(), threading.Event()
+    first = threading.Thread(target=hold, args=(bg, one, "process"), daemon=True)
+    second = threading.Thread(target=hold, args=(bg, two, "process"), daemon=True)
+    first.start()
+    second.start()
+    assert until(lambda: t.store.get_run(bg)["held"] == "memory")
+
+    one.set()
+    first.join(5)
+
+    assert t.store.get_run(bg)["held"] == "memory" and t.executor.lanes_status()["background"]["held"] == "memory"
+    two.set()
+    second.join(5)
+    assert t.store.get_run(bg)["held"] is None
+
+
+class FinishesAtTheCancel(LaneRunner):
+    """A run whose last test ends just as the executor cancels it: it ends passed all the same."""
+
+    def execute(self, run_id, cancel, lane=None):
+        self.store.update_run(run_id, status="running")
+        self._event(self.started, run_id).set()
+        cancel.wait(5)
+        self.store.update_run(run_id, status="passed", finished_at=time.time())
+
+
+def test_the_memory_floor_leaves_no_error_on_a_run_that_ended_passed(tmp_path):
+    from odoo_ci.lanes import make_lanes
+
+    memory = [8.0]
+    store = Store(tmp_path / "s.sqlite")
+    pid = store.upsert_project(tmp_path, "p", "18.0")
+    runner, seen = FinishesAtTheCancel(store), []
+    executor = Executor(store, runner, on_finished=seen.append, memory=memory_guard(memory),
+                        lanes=make_lanes(make_config(tmp_path / "data", workers=5, background_workers=2)))
+    bg = store.create_run(pid, "baseline", {"background": True})
+    executor.start()
+    executor.wake()
+    runner.wait_started(bg)
+
+    memory[0] = 1.6
+
+    assert until(lambda: bg in seen)
+    executor.stop()
+    assert store.get_run(bg)["status"] == "passed" and store.get_run(bg)["error"] is None
+
+
 def test_low_memory_for_the_grace_period_cancels_the_background_run(tmp_path):
     memory = [8.0]
     t = lanes_setup(tmp_path, memory=memory_guard(memory))
@@ -1066,7 +1167,7 @@ def test_low_memory_for_the_grace_period_cancels_the_background_run(tmp_path):
 
     memory[0] = 1.6
 
-    assert until(lambda: bg in t.runner.cancelled)
+    assert until(lambda: bg in t.seen) and bg in t.runner.cancelled
     assert t.store.get_run(bg)["error"] == "stopped: memory low (1.6 GB available; needs 2 GB)"
     assert t.store.get_run(fg)["status"] == "running" and fg not in t.runner.cancelled
     t.executor.stop()
@@ -1187,7 +1288,7 @@ def test_replace_cancels_a_running_background_baseline_without_requeueing(tmp_pa
     t.executor.wake()
 
     t.runner.wait_started(manual)
-    assert until(lambda: bg in t.runner.cancelled)
+    assert until(lambda: bg in t.seen) and bg in t.runner.cancelled
     run = t.store.get_run(bg)
     assert run["status"] == "cancelled" and run["warnings"] == [f"replaced by run {manual} (odoo-ci baseline run)"]
     assert t.runner.lanes[manual] == "foreground"
