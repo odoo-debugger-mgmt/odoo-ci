@@ -1222,7 +1222,7 @@ def test_with_an_older_daemon_the_hook_reads_the_gates_from_the_config(fake, tmp
     fake.final = run_obj("failed", labels={"unlabelled": 1}, counts={"fail": 1})
     fake.responses[("GET", "/runs/7")] = fake.final
     fake.responses[("GET", "/baseline")] = {"pending": {"id": 9, "status": "queued", "args": {"background": True}}}
-    now = dt.datetime.now()
+    now = dt.datetime.now()  # noqa: DTZ005 - background_hours are local time
     later = (now.hour * 60 + now.minute + 120) % 1440
     fake.cfg = hook_cfg(tmp_path, hook="block", hook_timeout=30, background_hours=(later, (later + 60) % 1440))
 

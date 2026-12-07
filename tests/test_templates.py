@@ -528,7 +528,7 @@ def test_a_run_waiting_for_a_build_that_fails_gets_the_failure(tmp_path, monkeyp
 
 
 def test_a_run_waiting_for_a_head_install_that_fails_gets_the_failure(tmp_path, monkeypatch):
-    tm, store, kwargs, builds = head_manager(tmp_path, monkeypatch, returncode=255)
+    tm, _, kwargs, builds = head_manager(tmp_path, monkeypatch, returncode=255)
     from odoo_ci import templates
 
     real = templates.run_odoo
@@ -778,7 +778,7 @@ def test_the_other_lanes_gc_cannot_drop_a_template_being_carried_over(tmp_path, 
     in between must not leave the run with a dropped database."""
     from odoo_ci import templates
 
-    tm, store, kwargs, builds, dropped, old_key = base_manager(tmp_path, monkeypatch, [])
+    tm, store, kwargs, _, dropped, old_key = base_manager(tmp_path, monkeypatch, [])
     time.sleep(0.01)
     store.put_template("newer", "odooci_tpl_newer", kwargs["project_id"], "ready", installed=["base"],
                        snapshot={}, tree="/t")
