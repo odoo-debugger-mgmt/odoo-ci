@@ -1,9 +1,9 @@
 # Two lanes: foreground and background runs (design)
 
-Status: draft, 2026-12-07. Written from `docs/handoff/2026-11-11-two-lanes-brief.md` without a
-session with the user. What the user said is quoted under *Decided by the user*. My answers to the brief's
-seven open questions are each marked **Proposed (not yet confirmed by the user)**. Every other decision is
-mine and marked *(my call)*. The last section lists the few questions the user still has to answer.
+Status: approved, 2026-12-07. Written from `docs/handoff/2026-11-11-two-lanes-brief.md`; the user then
+answered the questions in the last section (answers recorded there and under *Decided by the user*).
+Answers to the brief's seven open questions that the user did not change keep their reasoning below, now
+marked **Confirmed**; Q4 was changed by the user. Every other decision is marked *(my call)*.
 
 ## Intent
 
@@ -25,6 +25,11 @@ lane is kept small and low priority, so it slows the user's runs a little and ne
 - No SIGSTOP pausing: tours and wall-clock timeouts fail after a resume and turn into false flaky labels.
 - No more preempt-and-restart.
 - `background_hours` / `background_idle_minutes` stay as optional gates on when a baseline *starts*.
+- (2026-12-07) `background_workers = 2`; memory gates 6 GB to start, cancel below 2 GB for 30 s;
+  `background_idle_minutes` counts from the foreground lane's last activity; `daemon restart --when-idle`
+  waits for a running background baseline.
+- (2026-12-07) A manual `odoo-ci baseline run` meeting a *running* background baseline of the same project
+  lets the user choose: replace it now, or keep it and let it finish (see *A manual baseline*).
 - Machine: 12 cores, 30 GB RAM. One 5-worker run already gives a load of 10.7–14.6, with 9 GB available.
 
 ## Goals
@@ -76,10 +81,21 @@ lane is kept small and low priority, so it slows the user's runs a little and ne
 - **Gates** (Q7) apply only to *starting* a background run: `background_hours`,
   `background_idle_minutes`, and the memory gate. A background run that has started is never stopped
   because a gate closes.
-- **A manual baseline** cancels the project's queued background baselines, as today
-  (`replace_background_baselines`). It also cancels a *running* one (Q4), with the warning `replaced by
-  run N (odoo-ci baseline run)`. That run is not queued again; the scheduler does not queue another
-  baseline while the manual one is pending (`pending_baseline`).
+- **A manual baseline** runs in the foreground lane with all workers and ignores the gates. It cancels
+  the project's *queued* background baselines, as today (`replace_background_baselines`); nothing is lost.
+  When a background baseline of the project is already *running*, the user chooses (user's decision,
+  2026-12-07; the mechanism is my call):
+  - `--replace`: cancel it (warning `replaced by run N (odoo-ci baseline run)`, not queued again) and
+    queue the foreground baseline now.
+  - `--keep`: queue nothing; the running background baseline gives the labels. The command prints its id
+    and progress, and `--follow` (if given) follows that run.
+  - Neither flag, in a terminal: the CLI asks, showing the running baseline's id, progress and an estimate
+    of what is left (`r` replace / `k` keep; Enter = keep). Neither flag without a terminal, or with
+    `--json`: keep, and say so with the `--replace` hint (`--json`: `"kept": <run id>` and a `next` line).
+    Keeping is the default because replacing throws away work.
+  - The daemon decides nothing itself: `POST /runs` (mode `baseline`) gets `on_running: "replace" | "keep"`; without it
+    (an older CLI) it keeps. The scheduler does not queue another baseline while a manual one is pending
+    (`pending_baseline`).
 
 ## Resource controls
 
@@ -309,8 +325,7 @@ Nice 19 and `ionice -c3` are fixed, with no config key. *(my call: the user chos
 
 ## The brief's seven open questions
 
-**Q1. Acceptable slowdown, and the `background_workers` default.** **Proposed (not yet confirmed by the
-user).** Target: a foreground run at most about 15% slower while a baseline runs. Default
+**Q1. Acceptable slowdown, and the `background_workers` default.** **Confirmed (2026-12-07).** Target: a foreground run at most about 15% slower while a baseline runs. Default
 `background_workers = 2`, with nice 19 and no further back-off when the foreground is busy. A nice-19
 process gets about 1.5% of a CPU against a nice-0 one, so the CPU already goes to the foreground. More
 back-off would mostly save memory, and the memory guard covers that. Back-off inside a run would need
@@ -318,7 +333,7 @@ shards pulled from a queue; today each worker runs one fixed shard. Two workers 
 about 1–1.5 h, one in 2–3 h. The measurement above confirms the choice, and the default becomes 1 if the
 slowdown is over 15%. A user who gates baselines to the night can set it to 5.
 
-**Q2. The memory guard.** **Proposed (not yet confirmed by the user).** A start gate at
+**Q2. The memory guard.** **Confirmed (2026-12-07).** A start gate at
 `background_min_available_gb = 6`, applied before the run and before each background Odoo process. A
 stop floor at `background_stop_available_gb = 2` held for 30 s: it *cancels* the background run (not
 queued again at once; the start gate then holds the next one). "Pause before the next shard" does not
@@ -328,21 +343,23 @@ available during a 5-worker run, and one Odoo worker with Chrome takes about 1�
 baseline (3 processes) needs 3–4.5 GB. A 6 GB start gate lets it start next to such a run, and a 2 GB
 floor stops it well before the OOM killer. The `oom_score_adj` of 1000 is the last line of defence.
 
-**Q3. Template builds.** **Proposed (not yet confirmed by the user).** One build per key at a time;
+**Q3. Template builds.** *(my call; not one of the user's questions.)* One build per key at a time;
 different keys may build in parallel in both lanes. A run that needs a key being built waits for it. If
 the foreground needs a key the background lane is building, it takes the build over: the niced build
 stops, and the foreground builds at normal priority. The background run waits for that build and goes on;
 it is not restarted. Builds take 1–3 min on these projects, but a niced build under load can take many
 times longer, and an unprivileged process cannot be un-niced.
 
-**Q4. Which lane runs a manual baseline and a basecheck.** **Proposed (not yet confirmed by the user).**
+**Q4. Which lane runs a manual baseline and a basecheck.** **Changed by the user (2026-12-07):** lane and
+workers as below, but replacing a *running* background baseline is the user's choice, not automatic (see
+*A manual baseline* in the lane model). The original proposal follows.
 Both go to the foreground lane. A manual `baseline run` is the user asking for labels now. It uses all
 workers and ignores the gates (as it does today since 6525778). It replaces the project's background
 baseline, queued or running: a running one is cancelled, not queued again. A `basecheck` also goes ahead
 of other queued foreground runs: it takes 0.6–2.4 min and labels a run the user already has (run 184
 waited 39 min behind a full run).
 
-**Q5. What `status` / `--json` show with two runs.** **Proposed (not yet confirmed by the user).**
+**Q5. What `status` / `--json` show with two runs.** **Confirmed (2026-12-07, with the design).**
 - Each run has `lane` and `held`.
 - `queue.ahead` and `queue.running` are per lane, so their meaning stays "runs before it" and "the run
   it waits behind".
@@ -350,27 +367,24 @@ waited 39 min behind a full run).
 - `/shutdown` keeps `running` (the foreground run, else the background one) and adds `running_runs`.
 - Human output marks background runs and says why a held one waits and when it may start.
 
-**Q6. Does preemption go completely?** **Proposed (not yet confirmed by the user).** Yes. No interactive
+**Q6. Does preemption go completely?** **Confirmed (2026-12-07, with the design).** Yes. No interactive
 run stops a background run. A running background run ends early only through the memory floor (Q2), a
 manual baseline of the same project (Q4), `odoo-ci cancel`, or a daemon stop without `--when-idle`. In
 none of these is it queued again at once.
 
-**Q7. Do the gates still apply?** **Proposed (not yet confirmed by the user).** Yes, as the user said:
+**Q7. Do the gates still apply?** **Confirmed (2026-12-07, with the design).** Yes, as the user said:
 both stay optional, off by default, and only decide when a background run *starts*. With two lanes, the
 idle gate counts from the foreground lane's last activity: nothing queued or running in the foreground
 for `background_idle_minutes`. Today it counts from when the last interactive run was queued or finished,
 which would let a baseline start in the middle of a long foreground run. Gates never apply to the
 foreground lane. Memory is a third start gate and is always on.
 
-## Questions for the user
+## Questions for the user (answered 2026-12-07)
 
-1. Is `background_workers = 2` the right default (your run at most ~15% slower while a baseline runs,
-   checked with one measurement on your machine, falling back to 1 if it is slower)? Recommended: yes.
-2. Should the background lane start a process only with at least 6 GB available, and cancel (not pause)
-   its run when less than 2 GB stays available for 30 s? Recommended: yes.
-3. Should `odoo-ci baseline run` use the foreground lane with all workers, and cancel a background
-   baseline of the same project even when that one is already running? Recommended: yes.
-4. Should `background_idle_minutes = 30` mean "30 minutes with nothing queued or running in the
-   foreground", so that no baseline starts in the middle of your own long run? Recommended: yes.
-5. Should `odoo-ci daemon restart --when-idle` also wait for a running background baseline (up to 1–2 h)
-   rather than cancel it and lose its work? Recommended: wait for it.
+1. `background_workers = 2` by default, measured once, 1 if the foreground slows by more than 15%: **yes**.
+2. Memory: start a background process only with ≥ 6 GB available; cancel (not pause) below 2 GB for 30 s: **yes**.
+3. A manual `baseline run` and a running background baseline of the same project: **the user chooses**
+   (`--replace` / `--keep`, asked in a terminal; keep by default). Lane: foreground, all workers.
+4. `background_idle_minutes = 30` means 30 minutes with nothing queued or running in the foreground (and,
+   when `background_hours` is set, inside those hours too): **yes**.
+5. `daemon restart --when-idle` waits for a running background baseline: **yes**.
