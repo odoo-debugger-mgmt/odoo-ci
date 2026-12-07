@@ -146,7 +146,10 @@ def _config_from(raw: dict, path: Path) -> Config:
                           *(src.path for v in versions.values() for src in v.sources.values())])
     workers = int(general.get("workers", _default_workers()))
     min_gb = _gigabytes(general.get("background_min_available_gb", 6), "background_min_available_gb", path)
-    stop_gb = _gigabytes(general.get("background_stop_available_gb", 2), "background_stop_available_gb", path)
+    if "background_stop_available_gb" in general:
+        stop_gb = _gigabytes(general["background_stop_available_gb"], "background_stop_available_gb", path)
+    else:  # the default floor, below a start gate set at or under it
+        stop_gb = 2 if min_gb > 2 else min_gb / 2
     if stop_gb >= min_gb:
         raise ConfigError(f"{path}: background_stop_available_gb ({stop_gb:g}) must be below "
                           f"background_min_available_gb ({min_gb:g})",
@@ -278,7 +281,7 @@ def _hook_mode(value, where) -> str:
     return value
 
 
-CONFIG_HEADER = ("[general]", "# workers = 5", "# background_workers = 2", "","[postgres]", '# host = "localhost"', "")
+CONFIG_HEADER = ("[general]", "# workers = 5", "# background_workers = 2", "", "[postgres]", '# host = "localhost"', "")
 
 
 def odools_versions(odools_path: Path) -> dict[str, dict]:

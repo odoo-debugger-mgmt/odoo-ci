@@ -289,6 +289,19 @@ def test_the_stop_floor_must_be_below_the_start_gate(tmp_path):
         load_config(path)
 
 
+def test_a_low_start_gate_alone_lowers_the_default_floor(tmp_path):
+    """Only the start gate set, at or below the default floor (2): the floor follows it (half), the config
+    stays valid; a floor set too is checked as given."""
+    path = tmp_path / "config.toml"
+    path.write_text("[general]\nbackground_min_available_gb = 1.5\n" + MINIMAL)
+
+    cfg = load_config(path)
+
+    assert (cfg.background_min_available_gb, cfg.background_stop_available_gb) == (1.5, 0.75)
+    path.write_text("[general]\nbackground_min_available_gb = 8\n" + MINIMAL)
+    assert load_config(path).background_stop_available_gb == 2
+
+
 def test_background_gate_says_which_gate(tmp_path):
     from datetime import datetime
 

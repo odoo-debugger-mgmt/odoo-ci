@@ -250,7 +250,8 @@ The config keys, in `[general]`:
 ```toml
 background_workers = 2              # background lane workers; 1 or more, at most `workers`
 background_min_available_gb = 6     # start a background run or process only with this much MemAvailable
-background_stop_available_gb = 2    # below this for 30 s, cancel the running background run (< the start gate)
+background_stop_available_gb = 2    # below this for 30 s, cancel the running background run (< the start gate;
+                                    # unset with a start gate of 2 or less: half the start gate)
 background_hours = "20:00-07:00"    # optional: start background baselines only within these hours
 background_idle_minutes = 30        # optional: ... only after 30 min with nothing in the foreground lane
 ```
