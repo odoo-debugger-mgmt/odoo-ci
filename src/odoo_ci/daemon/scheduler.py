@@ -169,7 +169,7 @@ class Scheduler:
             if last["status"] == "error" and (last["snapshot"], last["base_sha"]) == (snapshot, base_sha):
                 return None  # it just failed on these sources: no queue loop after every run and fetch
             if last["status"] == "cancelled" and last["error"] == USER_CANCELLED:
-                return None  # the user stopped it (a daemon stop or a preemption is not the user's choice)
+                return None  # the user stopped it (a daemon stop or the memory floor is not the user's choice)
         return self._queue(project_id, "baseline", root)
 
     def _label_waiting(self, baseline: dict) -> None:

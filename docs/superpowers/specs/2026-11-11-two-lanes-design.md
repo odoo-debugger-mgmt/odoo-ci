@@ -1,6 +1,11 @@
 # Two lanes: foreground and background runs (design)
 
-Status: approved, 2026-12-07. Written from `docs/handoff/2026-11-11-two-lanes-brief.md`; the user then
+Status: approved, 2026-12-07; **built 2026-12-07** (plan `docs/superpowers/plans/2026-12-07-two-lanes.md`,
+handoff `docs/handoff/2026-12-07-two-lanes-done.md`). Deviations, each the builder's call: the memory floor is
+sampled during the whole background run, not only its tests (a template build or a prepare is an Odoo process
+as large as a shard, and the floor is there to stop before the OOM killer); "GB" is GiB (`MemAvailable` / 1024²,
+as `free` shows it); the measurement (Q1) is a script for the user, `scripts/measure_two_lanes.py`, not run yet.
+Written from `docs/handoff/2026-11-11-two-lanes-brief.md`; the user then
 answered the questions in the last section (answers recorded there and under *Decided by the user*).
 Answers to the brief's seven open questions that the user did not change keep their reasoning below, now
 marked **Confirmed**; Q4 was changed by the user. Every other decision is marked *(my call)*.

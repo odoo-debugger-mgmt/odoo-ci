@@ -1098,6 +1098,7 @@ KEEP_HINT = "odoo-ci baseline run --replace starts one in the foreground now"
 
 
 def baseline_client(post_reply):
+    BG_RUNNING["started_at"] = time.time() - 1200  # 20 min in: a third of the reference baseline's results
     client = FakeClient({("GET", "/baseline"): {"project": "psae-acme", "base_ref": "origin/staging",
                                                  "base_sha": "a" * 40, "snapshot": {}, "baseline": None,
                                                  "pending": BG_RUNNING},

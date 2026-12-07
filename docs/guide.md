@@ -194,22 +194,66 @@ odoo-ci run --committed          # test what you committed (HEAD), as runbot wil
 
 ## Baselines
 To label failures, odoo-ci runs the full test suite of your base branch (e.g. `origin/staging`) in
-the background whenever the Odoo sources or the base commit change; your own runs always go first
-(a running baseline is cancelled and queued again; it restarts from the beginning). A baseline that
+the background whenever the Odoo sources or the base commit change. A baseline that
 ended in error, or that you cancelled, is not queued again for 6 hours (`odoo-ci status` lists it, mode
 `baseline`, with its error): `odoo-ci baseline run` starts one now.
+
+### Two lanes: your runs and background baselines at the same time
+The daemon has two lanes, one run each, and they run at the same time:
+- the **foreground** lane runs your runs (`odoo-ci run`, the hook's runs, a manual `odoo-ci baseline run`,
+  and the quick base-branch checks of your failures, which go first) with `workers` workers;
+- the **background** lane runs the baselines odoo-ci queues itself, with `background_workers` workers
+  (default 2), at the lowest priority (`nice 19`, `ionice -c3`, and the kernel's out-of-memory killer picks
+  them first). A background baseline starts at once, beside your runs; it does not stop when you start a run,
+  and your run does not wait for it. `odoo-ci status` marks its runs `bg`.
+
+The background lane starts a run (and each of its Odoo processes) only with
+`background_min_available_gb` (default 6) of memory available (`MemAvailable`); until then the run waits,
+`waiting · memory: 4.1 GB available, needs 6 GB`. If available memory stays below
+`background_stop_available_gb` (default 2) for 30 s, the background run is cancelled (`stopped: memory low
+…`) and queued again at the next trigger. Its browser retry waits (up to 30 min) until the foreground lane is
+idle, so a tour starved of CPU is not stored as a base-branch failure. `ionice` only matters under the BFQ
+I/O scheduler; `odoo-ci doctor` warns when `ionice` is missing (`sudo apt install util-linux`).
+`odoo-ci daemon status` shows both lanes: `daemon running (pid 123, version …) · foreground: run 183
+(tests), 1 queued · background: run 182 (tests, 2 workers), 2 queued`. `odoo-ci daemon restart
+--when-idle` waits for both lanes (a running background baseline too).
+
+A background baseline next to a run of yours slows it a little: its processes get almost no CPU while yours
+need it, but they take memory. To keep baselines to quiet times, use `background_hours` and
+`background_idle_minutes` below; with baselines only at night you can raise `background_workers` up to
+`workers`. `scripts/measure_two_lanes.py` measures the slowdown on your machine (see its `--help`).
+
 Until it exists, a quick check reruns just your failures on the base branch.
 When the daily fetch moves the Odoo sources, the template and the baseline carry over when the
 update touches neither the framework (`odoo/`, outside `addons`) nor a module of your project's
 scope: no 10–30 min rebuild for an update of modules you do not use. The run then says "template
 carried over from …", and `baseline status` shows `carried_from_snapshot`.
-`odoo-ci baseline status` shows it; `odoo-ci baseline run` queues one now. Turn background
-baselines off with `background_baselines = false` in `[general]`, or keep them to quiet times:
-`background_hours = "20:00-07:00"` (local time; a queued baseline waits for that window) and
-`background_idle_minutes = 30` (it starts only 30 minutes after your last run). `odoo-ci baseline run`
-is yours: it ignores those windows, waits only for your runs queued before it (never for a
-background baseline), and replaces a background baseline that has not started yet. Your runs always
-go first and stop a running background baseline.
+`odoo-ci baseline status` shows it (and, for a pending one, its lane and why it waits); `odoo-ci baseline
+run` queues one now. Turn background baselines off with `background_baselines = false` in `[general]`, or
+keep them to quiet times: `background_hours = "20:00-07:00"` (local time; a queued baseline waits for that
+window) and `background_idle_minutes = 30` (it starts only once the foreground lane has had nothing queued or
+running for 30 minutes). Both only decide when a background baseline *starts*: one that has started is not
+stopped when the window closes.
+
+`odoo-ci baseline run` is yours: it runs in the foreground lane with all workers, ignores those windows,
+waits only for your runs queued before it, and replaces a background baseline that has not started yet.
+When the project's background baseline is already running, you choose:
+- `odoo-ci baseline run --keep` (the default): queue nothing; the running baseline gives the labels.
+  `--follow` follows it.
+- `odoo-ci baseline run --replace`: cancel it (its work so far is lost) and run one in the foreground now.
+- Without a flag, in a terminal, it asks (`r replace / k keep [k]`), showing the running baseline's
+  progress and about how long it has left; without a terminal (or with `--json`) it keeps, and says how to
+  replace it.
+
+The config keys, in `[general]`:
+
+```toml
+background_workers = 2              # background lane workers; 1 or more, at most `workers`
+background_min_available_gb = 6     # start a background run or process only with this much MemAvailable
+background_stop_available_gb = 2    # below this for 30 s, cancel the running background run (< the start gate)
+background_hours = "20:00-07:00"    # optional: start background baselines only within these hours
+background_idle_minutes = 30        # optional: ... only after 30 min with nothing in the foreground lane
+```
 A baseline failure that the base branch did not have before the last Odoo update (same base commit,
 older sources) says "red on the base branch since the Odoo update (odoo a → b)": not yours, but a
 standard change broke the client code (or a standard bug).

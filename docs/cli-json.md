@@ -50,6 +50,17 @@ meaning.
   while a template database is built (the first run on these sources and modules: 10–30 min; for
   `full`, the first run of this tree's files, which `full` installs fresh).
 - `failed`: at least one `fail` or `error` result. `error`: the run could not complete (see `error`).
+- `lane` (since 2026-12-07): `"foreground"` | `"background"`, the daemon lane that runs it. The background
+  lane takes only the baselines the scheduler queued (`args.background`); every other run, a manual
+  `odoo-ci baseline run` and every `basecheck` included, goes to the foreground lane. The two lanes run at the
+  same time, one run each; nothing preempts.
+- `held` (since 2026-12-07): `null`, or why a background run waits: `"background_hours"`,
+  `"background_idle_minutes"` (both while it is queued), `"memory"` (queued, or running before one of its Odoo
+  processes: less than `background_min_available_gb` available) or `"foreground_busy"` (running: its browser
+  retry waits up to 30 min for an idle foreground lane). Foreground runs are never held. A background run
+  cancelled by the memory floor ends `cancelled` with `error` `stopped: memory low (1.6 GB available; needs
+  2 GB)`; one replaced by a manual baseline ends `cancelled` with the warning `replaced by run N (odoo-ci
+  baseline run)`. Neither is queued again at once.
 - `mode`: `fast` (default: the tests the change can affect), `full`, `changed`, `module`, `tags`,
   `failed`, `baseline` (a full run of the base branch, queued in the background), `basecheck`
   (the failures of another run, rerun on the base branch).
@@ -104,8 +115,10 @@ meaning.
   or `@{u}` only when it has that name (a branch cut with `git checkout -b feat origin/18.0` tracks
   the base branch, which says nothing about `feat`).
 - `queue`: `null` unless the run is `queued`; then `{"ahead": N, "running": <run id> | null}`: how many
-  queued runs start before it (interactive runs before background baselines, then oldest first) and
-  the run in progress.
+  queued runs start before it and the run it waits behind. Since 2026-12-07 both count in the run's own lane
+  (two lanes run at once): `ahead` counts the queued runs of its lane that start first (foreground: basechecks,
+  then oldest first; background: oldest first), `running` is the run in progress in its lane. The queue also
+  has `lane` and `held` (as on the run) since 2026-12-07.
 
 `odoo-ci run --json` without `--wait` prints `{"run_id": 12}`. `odoo-ci status --json` without an
 id prints `{"runs": [<run>, …]}` (newest first).
@@ -189,7 +202,17 @@ for a traceback logged below WARNING; null otherwise) and `screenshots` (PNG pat
 sources when the update since touches neither the framework nor a module the baseline ran; it then
 has `carried_from_snapshot` (the sources it ran on). Both are `null` for a repo odoo-ci never ran;
 reading the status changes nothing (no project row, no source export).
-`odoo-ci baseline run --json` prints `{"run_id": N}`.
+`odoo-ci baseline run --json` prints `{"run_id": N, "kept": null}` (`kept` since 2026-12-07; an older daemon
+prints only `run_id`). When the project's background baseline is running (since 2026-12-07):
+- `--replace`: it is cancelled and a foreground baseline queued: `{"run_id": <new>, "kept": null,
+  "replaced": [<cancelled run id>]}`.
+- `--keep`, and no flag with `--json` or without a terminal: nothing is queued; the running one gives the
+  labels: `{"run_id": <running id>, "kept": <running id>, "next": "odoo-ci baseline run --replace starts one
+  in the foreground now"}`.
+- No flag in a terminal: the CLI asks (Enter keeps).
+
+`POST /runs` takes `"on_running": "replace" | "keep"` for a `baseline` (since 2026-12-07); without it (an older
+CLI) the daemon keeps. It only concerns the same project's running background baseline.
 
 ## Sources (`odoo-ci sources status --json`)
 
@@ -232,6 +255,26 @@ daemon restarts: one that was running at a restart shows `"interrupted"` (the jo
 "ssh_agent": true}`. `ssh_agent` (since 2026-11-02) is whether the daemon's environment has an SSH agent
 (`SSH_AUTH_SOCK` is set); it is `false` when the shell that started the daemon had none. A daemon started
 before this field existed omits it.
+
+Since 2026-12-07 it adds the two lanes and the memory reading:
+
+```json
+"lanes": {"foreground": {"workers": 5, "running": 183, "queued": 1, "last_active": 1790000000.0},
+          "background": {"workers": 2, "running": 182, "queued": 2, "held": null}},
+"memory": {"available_gb": 8.9, "min_gb": 6, "stop_gb": 2}
+```
+
+`running` is the lane's run in progress (or `null`), `queued` how many runs wait for that lane,
+`background.held` why the background lane does not start its next run or step (as the run's `held`).
+`foreground.last_active` is when the foreground lane was last busy (now while a run is queued or running;
+the idle gate counts from it). `memory.available_gb` is `MemAvailable` in GiB (`null` when unreadable);
+`min_gb` and `stop_gb` are `background_min_available_gb` and `background_stop_available_gb`. A daemon from
+before 2026-12-07 has neither key.
+
+`POST /shutdown` (`daemon stop`, `daemon restart`) replies `{"ok": true, "when_idle": …, "restart": …,
+"running": <run id> | null, "fetching": …, "pid": …}`; `running` is the foreground run, else the background
+one. `running_runs` (since 2026-12-07) lists every run in progress, foreground first: `--when-idle` waits for
+all of them (a running background baseline too), a plain stop cancels them.
 
 ## Doctor (`odoo-ci doctor --json`)
 
@@ -289,7 +332,9 @@ written (the JSON is still printed, with `action` `none`), when no version has a
 ```
 
 `decision`: `pass` | `warn` | `block` | `skip` (nothing pushed, e.g. a deletion). `run_id` is null
-when no run was queued. Exit code 1 for `block`, else 0. The pushed refs are read on stdin, as git
+when no run was queued. The hook stops waiting for labels with `warn` when the pending background baseline
+is `held` by `background_hours` or `memory`, or by `background_idle_minutes` that cannot pass within its
+timeout (since 2026-12-07 it reads the baseline's `held`; its reason names it). Exit code 1 for `block`, else 0. The pushed refs are read on stdin, as git
 gives them to a pre-push hook.
 
 ## Projects (`GET /projects` on the daemon)

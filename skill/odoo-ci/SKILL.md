@@ -74,7 +74,8 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 - Never say tests pass without a run whose `status` is `passed`; quote its run id.
 - Do not edit Odoo or enterprise source to make a test pass. If a failure looks like a bug in
   standard Odoo, tell the user instead of working around it.
-- Do not start several runs at once; runs are queued one at a time.
+- Do not start several runs at once; your runs are queued one at a time (a background baseline may run
+  beside them: it does not slow the queue).
 - A run with `reused_from` set copied the results of an identical earlier run: they are as valid as a
   fresh run's. To check a failure you think is flaky, use `odoo-ci run --no-reuse` or `rerun-failed`.
 - Do not install or remove the pre-push hook (`odoo-ci hook install`) yourself: it changes how
@@ -87,7 +88,11 @@ parse the output; the shapes are in `docs/cli-json.md` of the odoo-ci repo.
 - `odoo-ci run --tags "/module:Class.test_method" --json`: an exact Odoo test-tags spec.
 - `odoo-ci run --failed --json`: rerun the failures of this repo's latest finished run.
 - `odoo-ci cancel N`, `odoo-ci sources status --json`, `odoo-ci daemon status`.
-- `odoo-ci baseline status --json`: is there a baseline for the current sources; `odoo-ci baseline run`: queue one
-  (it goes ahead of background baselines, after the runs queued before it).
+- `odoo-ci baseline status --json`: is there a baseline for the current sources; a pending one has `lane` and
+  `held` (why a background baseline waits: `background_hours`, `background_idle_minutes`, `memory`,
+  `foreground_busy`; null when it does not). Labels wait for it: tell the user why rather than waiting hours.
+- `odoo-ci baseline run --json`: run one now in the foreground. If the project's background baseline is
+  already running, it is kept (`"kept": <id>`: it gives the labels; follow that run) unless you pass
+  `--replace`, which throws its work away: only with the user's go-ahead.
 - `odoo-ci doctor --json`: when a run fails with a setup error (no config, PostgreSQL, a venv, the
   daemon): each failing check has a `fix`; tell the user, do not change their machine yourself.

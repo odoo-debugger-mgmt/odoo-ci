@@ -138,7 +138,17 @@ Read from a local clone of `odoo/runbot` (`~/Dev/.other/runbot`, branch 19.0 at 
   to see whether past psxrunbot-wide failures appear that way, before building on it.
 
 ## User feedback (2026-11-11, psae-algergawi-metals 18.0)
-- **Two lanes (foreground / background).** Designed (2026-12-07): `docs/superpowers/specs/2026-11-11-two-lanes-design.md`; its "Questions for the user" are open, not built.
+- **Two lanes (foreground / background) (done 2026-12-07).** `docs/superpowers/specs/2026-11-11-two-lanes-design.md`,
+  handoff `docs/handoff/2026-12-07-two-lanes-done.md`. Left:
+  - **The Q1 measurement**: `scripts/measure_two_lanes.py` on a real client repo (alone, beside a 2-worker and a
+    1-worker baseline), results in `docs/measurements/two-lanes.md`; the default becomes `background_workers = 1`
+    if the foreground run is more than 15% slower. Not run: the machine was shared while this was built.
+  - **`--db_maxconn` for background processes**: only if the measurement's peak of `pg_stat_activity` nears
+    `max_connections` (then `doctor` warns too).
+  - `odoo-ci status N` / `watch` of a single held background run shows `queued`, not why it waits (the run
+    list, `baseline status`, the dashboard and the hook do).
+  - Later (spec, "Left to the builder"): `baseline run --background`, more background workers at night,
+    shards pulled from a queue, a quick lane for short foreground runs.
 - **`web.base.url` (done 2026-12-07).** `project:TestProjectSharingPortalAccess.test_wizard_confirm` (18.0,
   19.0) failed for every client: Odoo writes `http://localhost:<http_port>` when it creates a database, the
   template is installed on the default 8069, workers test on 18069+i, and the test expects

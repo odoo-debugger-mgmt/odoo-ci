@@ -135,7 +135,8 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
    module using historical durations (longest-first); a module heavier than its share is
    split by class, and a class heavier than its share by method. Each runs
    `venv/python bootstrap.py <odoo args> --test-tags <spec> --stop-after-init`.
-   Interactive runs preempt background ones.
+   Interactive runs preempt background ones. *(Replaced 2026-12-07: two lanes, a foreground and a
+   background one, run at the same time and nothing preempts; see `2026-11-11-two-lanes-design.md`.)*
 8. **bootstrap.py** — runs in the project venv's python; patches Odoo's test result class
    to stream NDJSON events (start/pass/fail/error/skip, duration, traceback, captured log
    tail, tour screenshot paths) and, when tracing is on, records per test: executed code
@@ -143,7 +144,8 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
    near-zero cost), models accessed via an `Environment.__getitem__` hook, and views
    rendered. HttpCase servers run in the test process, so tours' server-side code is
    traced too. No log parsing.
-9. **Scheduler & invalidation** — priority queue (interactive > background).
+9. **Scheduler & invalidation** — priority queue (interactive > background). *(Since 2026-12-07 one queue
+   per lane, see `2026-11-11-two-lanes-design.md`.)*
    - A project's baseline is valid for exactly one (odoo, enterprise, themes, client
      base-branch) commit tuple.
    - When the source snapshot moves, the source manager diffs old..new: if any changed
@@ -158,7 +160,9 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
    - No blocking: until the new template + baseline are ready, fast runs keep using the
      previous consistent snapshot; the switch is atomic. Status shows e.g.
      `18.0 @ 840e84e (update → abc123 building, 40%)`.
-   - Background runs can be limited to idle time / configured hours.
+   - Background runs can be limited to idle time / configured hours. *(Since 2026-12-07 these gates only
+     decide when a background run starts; idle time counts from the foreground lane, and a memory gate is
+     added: `2026-11-11-two-lanes-design.md`.)*
    - Each full run also refreshes the impact map and duration history.
 10. **Classifier** — every failure is labelled:
     - `new` — yours.
