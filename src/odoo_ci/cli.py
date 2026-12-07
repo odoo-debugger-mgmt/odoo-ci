@@ -97,6 +97,19 @@ hook_app = typer.Typer(no_args_is_help=True, context_settings=HELP,
                        help="The git pre-push hook: test the commit you push.")
 app.add_typer(hook_app, name="hook")
 
+
+def _print_version(value: bool) -> None:
+    if value:
+        from . import __version__
+        typer.echo(f"odoo-ci {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _main(version: bool = typer.Option(False, "--version", callback=_print_version, is_eager=True,
+                                       help="Print the odoo-ci build and exit.")) -> None:
+    """Local, change-aware runbot for Odoo PS client repos."""
+
 EXIT_BY_STATUS = {"passed": 0, "failed": 1}
 FINISHED = ("passed", "failed", "error")
 ON_BASE_MODES = ("baseline", "basecheck")  # runs of the base branch, not of your working tree

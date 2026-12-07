@@ -12,7 +12,9 @@ odoo-ci doctor --repo . # in a client repo: checks the setup; its last line says
 odoo-ci run             # once doctor's next line says so
 ```
 
-First run, step by step: `docs/guide.md`, section "First run".
+First run, step by step: `docs/guide.md`, section "First run". Beta testers: `docs/beta.md` (install from
+a tag or a bundle, upgrade, remove, known issues, where to send feedback); `scripts/build_beta.sh <dir>`
+builds the bundle from a clean commit.
 
 ## Use
 
