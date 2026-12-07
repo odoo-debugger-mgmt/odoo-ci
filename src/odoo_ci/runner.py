@@ -407,6 +407,33 @@ def screenshots_for(cfg: Config, result: dict) -> list[str]:
     return sorted(str(p) for p in shots.rglob("*.png") if result["method"] in p.name)
 
 
+class RunPins:
+    """What a run holds against the gcs a run in the other lane may start: its source exports (until it
+    ends) and its template database (until it has cloned it)."""
+
+    def __init__(self, sources, templates):
+        self._sources, self._templates = sources, templates
+        self.paths: list[Path] = []
+        self.template: str | None = None
+
+    def add_paths(self, paths) -> None:
+        self.paths.extend(paths)
+
+    def set_template(self, dbname: str | None) -> None:
+        self.template = dbname
+
+    def release_template(self) -> None:
+        if self.template is not None:
+            dbname, self.template = self.template, None
+            self._templates.unpin(dbname)
+
+    def release(self) -> None:
+        self.release_template()
+        if self.paths:
+            paths, self.paths = self.paths, []
+            self._sources.unpin(paths)
+
+
 class Runner:
     def __init__(self, cfg: Config, store: Store, sources: SourceManager,
                  templates: TemplateManager, pg: PgAdmin):
@@ -432,8 +459,9 @@ class Runner:
             return
         self.store.update_run(run_id, status="running", phase="resolve", started_at=time.time(), held=None)
         dbs: list[str] = []
+        pins = RunPins(self.sources, self.templates)
         try:
-            status = self._execute(run, cancel, dbs, lane)
+            status = self._execute(run, cancel, dbs, lane, pins)
             self.store.update_run(run_id, status=status, phase=None, finished_at=time.time())
         except RunCancelled:
             self.store.update_run(run_id, status="cancelled", phase=None, finished_at=time.time())
@@ -444,6 +472,10 @@ class Runner:
             self.store.update_run(run_id, status="error", phase=None, error=f"internal error: {e!r}",
                                   finished_at=time.time())
         finally:
+            try:
+                pins.release()
+            except Exception:
+                _logger.exception("could not release the pins of run %s", run_id)
             for db in dbs:
                 try:
                     self.pg.drop(db)
@@ -456,18 +488,18 @@ class Runner:
         if cancel.is_set():
             raise RunCancelled()
 
-    def _execute(self, run: dict, cancel: threading.Event, dbs: list[str], lane: Lane) -> str:
+    def _execute(self, run: dict, cancel: threading.Event, dbs: list[str], lane: Lane, pins: RunPins) -> str:
         """The run; the warnings its Odoo processes logged are stored however it ends (an install
         that failed, nothing left to run, a cancel): runbot turns those builds yellow too."""
         found = WarningCollector()
         try:
-            return self._execute_run(run, cancel, dbs, found, lane)
+            return self._execute_run(run, cancel, dbs, found, lane, pins)
         finally:
             for result in found.results():  # one per distinct warning: install, prepare, workers, at_install
                 self.store.add_result(run["id"], result)
 
     def _execute_run(self, run: dict, cancel: threading.Event, dbs: list[str], found: WarningCollector,
-                     lane: Lane) -> str:
+                     lane: Lane, pins: RunPins) -> str:
         run_id, args, mode = run["id"], run["args"], run["mode"]
         rdir = self.cfg.data_dir / "runs" / str(run_id)
         rdir.mkdir(parents=True, exist_ok=True)
@@ -480,8 +512,10 @@ class Runner:
         self.store.update_run(run_id, head_sha=base if on_base else head, base_sha=base,
                               dirty=0 if on_base else int(is_dirty(root)),
                               upstream=None if on_base else upstream_status(root), phase="sources")
-        snapshot = self.sources.current(project.version, low_priority=lane.niced)
-        base_tree, warnings = self.sources.export_client_tree(project, base, low_priority=lane.niced)
+        snapshot = self.sources.current(project.version, low_priority=lane.niced, pin=True)
+        pins.add_paths(rev.path for rev in snapshot.revs.values())
+        base_tree, warnings = self.sources.export_client_tree(project, base, low_priority=lane.niced, pin=True)
+        pins.add_paths([base_tree])
         self.store.update_run(run_id, snapshot=snapshot.shas())
         for warning in warnings:
             self.store.add_warning(run_id, warning)
@@ -513,8 +547,9 @@ class Runner:
             # `--full` run too: `-u` on the base template would keep what a fresh install changes)
             fresh = self.templates.ensure_head(
                 project_id=run["project_id"], env=env, snapshot=snapshot, tree=tree, roots=roots,
-                scope=scope, index=index, logdir=rdir, cancel=cancel, lane=lane,
+                scope=scope, index=index, logdir=rdir, cancel=cancel, lane=lane, pin=True,
                 on_build=lambda: self.store.update_run(run_id, phase="template"))  # only when building
+            pins.set_template(fresh.dbname)
             self._check(cancel)
             if fresh.dbname is None:
                 return self._head_install_failed(run_id, fresh, roots, found)
@@ -528,8 +563,9 @@ class Runner:
                 project_id=run["project_id"], env=base_env, snapshot=snapshot,
                 content_key=content_key(root, base), tree=base_tree, roots=base_roots,
                 scope=base_scope,
-                logdir=rdir, cancel=cancel, lane=lane,
+                logdir=rdir, cancel=cancel, lane=lane, pin=True,
                 on_build=lambda: self.store.update_run(run_id, phase="template"))  # only when building
+            pins.set_template(template.dbname)
             for warning in template.warnings:
                 self.store.add_warning(run_id, warning)
             self._check(cancel)
@@ -575,6 +611,7 @@ class Runner:
         prepared = self.run_db(run_id)
         dbs.append(prepared)
         self.pg.clone(source_db, prepared)
+        pins.release_template()  # the run reads its own copy now
         known = head_results(fresh.events, found) if fresh is not None else []
         for result in known:
             self.store.add_result(run_id, result)

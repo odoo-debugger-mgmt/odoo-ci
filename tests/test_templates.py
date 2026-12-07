@@ -678,3 +678,35 @@ def test_tree_key_hashes_a_link_out_of_the_tree_by_its_target(tmp_path):
     before = tree_key(tmp_path / "repo", ["m"], index)
     (outside / "big.bin").write_text("v2")  # outside the repo: not read
     assert tree_key(tmp_path / "repo", ["m"], index) == before
+
+
+
+def test_gc_skips_a_pinned_template(tmp_path, monkeypatch):
+    """A run pins the template it got until it has cloned it: a build in the other lane (max_templates
+    is 1 here) must not drop it in between; once unpinned, the next gc does."""
+    from types import SimpleNamespace
+
+    tm, store, kwargs, _, dropped, _ = base_manager(tmp_path, monkeypatch, ["odoo: m (x.py)"])
+    mine = tm.ensure(**kwargs, pin=True)
+    other = {**kwargs, "snapshot": SimpleNamespace(shas=lambda: {"odoo": "c"}, revs={})}
+    dropped.clear()  # the build drops its own names first
+
+    tm.ensure(**other)
+
+    assert mine.dbname not in dropped and store.get_template(mine.key) is not None
+    tm.unpin(mine.dbname)
+    tm.gc()
+    assert mine.dbname in dropped and store.get_template(mine.key) is None
+
+
+def test_a_reused_template_is_pinned_too(tmp_path, monkeypatch):
+    tm, store, kwargs, builds, dropped, _ = base_manager(tmp_path, monkeypatch, ["odoo: m (x.py)"])
+    built = tm.ensure(**kwargs)
+    reused = tm.ensure(**kwargs, pin=True)
+    dropped.clear()  # the build drops its own names first
+    store.put_template("newer", "odooci_tpl_newer", kwargs["project_id"], "ready", installed=["base"],
+                       snapshot={}, tree="/t")
+
+    tm.gc()
+
+    assert len(builds) == 1 and reused.dbname == built.dbname and reused.dbname not in dropped

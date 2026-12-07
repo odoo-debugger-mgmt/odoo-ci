@@ -135,3 +135,40 @@ def test_status_reports_tracked_commits(setup):
     status = SourceManager(cfg).status()
     assert status["18.0"]["odoo"]["branch"] == "origin/18.0"
     assert status["18.0"]["odoo"]["sha"] == git(odoo, "rev-parse", "origin/18.0")
+
+
+
+def test_source_gc_keeps_pinned_exports(setup):
+    cfg, _, _ = setup
+    sm = SourceManager(cfg)
+    snap = sm.current("18.0", pin=True)
+    paths = [rev.path for rev in snap.revs.values()]
+
+    assert sm.gc(keep=set()) == []
+    assert snap.odoo_src.exists()
+    sm.unpin(paths)
+    assert sorted(sm.gc(keep=set())) == sorted(paths)
+
+
+def test_a_pinned_tree_is_reexported_to_a_new_folder(setup, tmp_path):
+    """A run uses the export of its commit; when the export must be redone meanwhile (its submodule was
+    initialized), the new one goes beside it, never over the folder the run reads."""
+    cfg, _, _ = setup
+    sub = make_repo(tmp_path / "sub", {"inner/__manifest__.py": manifest()})
+    parent = make_repo(tmp_path / "parent", {"top/__manifest__.py": manifest()})
+    git(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "internal")
+    commit_all(parent, "add submodule")
+    git(tmp_path, "clone", "-q", str(parent), "client")
+    client = tmp_path / "client"
+    project = Project(client, "client", "18.0", "origin/main", RepoSettings())
+    sha = git(client, "rev-parse", "HEAD")
+    sm = SourceManager(cfg)
+    pinned, _ = sm.export_client_tree(project, sha, pin=True)
+    git(client, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init", "internal")
+
+    again, warnings = sm.export_client_tree(project, sha)
+
+    assert again == pinned.with_name(pinned.name + "-2") and warnings == []
+    assert (again / "internal/inner/__manifest__.py").exists()
+    assert not (pinned / "internal/inner/__manifest__.py").exists() and (pinned / "top").exists()
+    assert sm.export_client_tree(project, sha) == (again, [])  # the valid -2 export is reused

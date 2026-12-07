@@ -6,6 +6,7 @@ import json
 import os
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -171,14 +172,30 @@ class TemplateManager:
         self.sources = sources
         self._guard = threading.Lock()
         self._builds: dict[str, _Build] = {}  # one build per key at a time (two lanes)
+        self._pins: Counter[str] = Counter()  # template databases a run has yet to clone: gc keeps them
 
-    def _one_build(self, key: str, lane: Lane | None, cancel: threading.Event, ready, build):
+    def unpin(self, dbname: str) -> None:
+        with self._guard:
+            self._pins[dbname] -= 1
+            if self._pins[dbname] <= 0:
+                del self._pins[dbname]
+
+    def _ready(self, ready, pin: bool):
+        """`ready()`, pinned in the same step when asked (gc holds the guard too)."""
+        with self._guard:
+            found = ready()
+            if found is not None and pin and found.dbname is not None:
+                self._pins[found.dbname] += 1
+            return found
+
+    def _one_build(self, key: str, lane: Lane | None, cancel: threading.Event, ready, build, pin: bool = False):
         """`ready()`: the template when it is there, else None; `build(stop)` builds it. A run that finds its
         key being built waits, then looks again. A foreground run finding a background build of its key
-        stops it (a niced process cannot be un-niced) and builds it itself; the background run waits."""
+        stops it (a niced process cannot be un-niced) and builds it itself; the background run waits.
+        `pin`: the template returned is pinned against gc (unpin it)."""
         name = lane.name if lane is not None else FOREGROUND
         while True:
-            found = ready()
+            found = self._ready(ready, pin)
             if found is not None:
                 return found
             claim = self._claim(key, name, cancel)
@@ -186,15 +203,21 @@ class TemplateManager:
                 continue
             yielded = False
             try:
-                found = ready()
+                found = self._ready(ready, pin)
                 if found is not None:
                     return found
                 try:
-                    return build(BuildStop(cancel, claim.yield_))
+                    return self._pinned(build(BuildStop(cancel, claim.yield_)), pin)
                 except BuildYielded:
                     yielded = True
             finally:
                 self._release(key, claim, yielded)
+
+    def _pinned(self, template, pin: bool):
+        if pin and template.dbname is not None:
+            with self._guard:
+                self._pins[template.dbname] += 1
+        return template
 
     def _claim(self, key: str, lane: str, cancel: threading.Event) -> _Build | None:
         """The key's build for this run to make, or None once the build it waited for ended."""
@@ -235,7 +258,7 @@ class TemplateManager:
 
     def ensure(self, *, project_id: int, env: OdooEnv, snapshot: Snapshot, content_key: str,
                tree: Path, roots: list[str], scope: list[str], logdir: Path,
-               cancel: threading.Event, on_build=None, lane: Lane | None = None) -> Template:
+               cancel: threading.Event, on_build=None, lane: Lane | None = None, pin: bool = False) -> Template:
         """The template for this key: reused when ready, else built (`on_build()` is called first), once
         per key whichever lanes need it (_one_build)."""
         key = template_key(env.version, snapshot.shas(), content_key, scope, env.demo)
@@ -258,7 +281,7 @@ class TemplateManager:
                 on_build()
             return self._build(key, project_id, env, snapshot, tree, roots, logdir, stop, params, lane)
 
-        return self._one_build(key, lane, cancel, ready, build)
+        return self._one_build(key, lane, cancel, ready, build, pin)
 
     def _carry(self, key: str, project_id: int, params: dict, snapshot: Snapshot, tree: Path) -> Template | None:
         """A ready template of the same client tree, scope and demo on other Odoo sources, when the
@@ -285,7 +308,8 @@ class TemplateManager:
 
     def ensure_head(self, *, project_id: int, env: OdooEnv, snapshot: Snapshot, tree: Path,
                     roots: list[str], scope: list[str], index: dict[str, ModuleInfo], logdir: Path,
-                    cancel: threading.Event, on_build=None, lane: Lane | None = None) -> HeadTemplate:
+                    cancel: threading.Event, on_build=None, lane: Lane | None = None,
+                    pin: bool = False) -> HeadTemplate:
         """A fresh install of `roots` from `tree` (no tests), reused while the files of the tree's
         modules in scope stay the same, roots and the in-tree modules they depend on (submodules,
         a `modules =` subset). `on_build()` is called before building. A failed install is not kept."""
@@ -305,7 +329,7 @@ class TemplateManager:
                 on_build()
             return self._build_head(key, project_id, env, snapshot, tree, roots, logdir, stop, lane)
 
-        return self._one_build(key, lane, cancel, ready, build)
+        return self._one_build(key, lane, cancel, ready, build, pin)
 
     def _build_head(self, key, project_id, env, snapshot, tree, roots, logdir, cancel, lane) -> HeadTemplate:
         tmp, final = self._names(key)
@@ -377,7 +401,12 @@ class TemplateManager:
     def gc(self) -> list[str]:
         """Keep the `max_templates` most recently used base template databases and `MAX_HEAD_TEMPLATES`
         head ones per project (databases, not rows: a carried-over row shares its database); per kept
-        database only its newest row. Failed rows go after a day (they only cache the failure)."""
+        database only its newest row. Failed rows go after a day (they only cache the failure). A pinned
+        database (a run has yet to clone it) stays, with its rows."""
+        with self._guard:
+            return self._gc()
+
+    def _gc(self) -> list[str]:
         rows = self.store.list_templates()  # most recent first
         ready = [t for t in rows if t["status"] == "ready"]
         groups = [[t for t in ready if t["kind"] is None]] + [
@@ -394,7 +423,7 @@ class TemplateManager:
                 keep_rows.add(newest[dbname])
         dropped = []
         for template in ready:
-            if template["key"] in keep_rows:
+            if template["key"] in keep_rows or template["dbname"] in self._pins:
                 continue
             self.store.delete_template(template["key"])
             if template["dbname"] not in keep_dbs and template["dbname"] not in dropped:

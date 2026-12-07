@@ -1,3 +1,7 @@
+import threading
+
+import pytest
+
 from odoo_ci.fingerprint import fingerprint
 from odoo_ci.runner import (WarningCollector, head_results, log_error_result, result_from_event, stray_results,
                             stray_traceback_results)
@@ -445,3 +449,59 @@ def test_a_contended_run_retries_more_than_max_retried(tmp_path, monkeypatch):
     t.runner._run_tests(t.run_id, t.env, "odooci_run_x", [["/web"], ["/base"]], t.rdir, t.cancel, [],
                         lane=background, **args)
     assert len(ports_of(t.calls)) == 2  # not contended: more than MAX_RETRIED points to a shared cause
+
+
+
+class PinRecorder:
+    """Sources and templates that record what a run pins and unpins."""
+
+    def __init__(self):
+        self.pinned, self.unpinned = [], []
+
+    def unpin(self, what):
+        self.unpinned.extend(what if isinstance(what, list) else [what])
+
+
+@pytest.mark.parametrize("ending", ["passed", "cancelled", "error", "crash"])
+def test_a_run_releases_its_pins_however_it_ends(tmp_path, ending):
+    from pathlib import Path
+
+    from odoo_ci.errors import RunCancelled, SourceError
+    from odoo_ci.runner import Runner
+    from odoo_ci.store import Store
+    from tests.helpers import make_config
+
+    store = Store(tmp_path / "s.sqlite")
+    run_id = store.create_run(store.upsert_project(tmp_path / "repo", "repo", "18.0"), "fast", {})
+    sources, templates = PinRecorder(), PinRecorder()
+    runner = Runner(make_config(tmp_path / "data"), store, sources, templates, None)
+
+    def body(run, cancel, dbs, lane, pins):
+        pins.add_paths([Path("/src/odoo@1"), Path("/trees/repo@1")])
+        pins.set_template("odooci_tpl_x")
+        if ending == "cancelled":
+            raise RunCancelled()
+        if ending == "error":
+            raise SourceError("no")
+        if ending == "crash":
+            raise KeyError("boom")
+        return "passed"
+
+    runner._execute = body
+    runner.execute(run_id, threading.Event())
+
+    assert sorted(sources.unpinned) == [Path("/src/odoo@1"), Path("/trees/repo@1")]
+    assert templates.unpinned == ["odooci_tpl_x"]
+
+
+def test_a_run_unpins_its_template_once_it_is_cloned(tmp_path):
+    from odoo_ci.runner import RunPins
+
+    templates = PinRecorder()
+    pins = RunPins(PinRecorder(), templates)
+    pins.set_template("odooci_tpl_x")
+
+    pins.release_template()
+    pins.release()
+
+    assert templates.unpinned == ["odooci_tpl_x"]
