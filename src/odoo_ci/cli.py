@@ -827,7 +827,13 @@ def _baseline_held(client, cfg, root: Path, run: dict, remaining: float) -> str 
     if any(r["mode"] == "basecheck" and r["status"] in ("queued", "running")
            and (r.get("args") or {}).get("from_run") in sources for r in runs):
         return None  # a basecheck labels the run first
-    held = pending.get("held")
+    if "held" not in pending:  # a daemon from before two lanes: the gates as this config sets them
+        from datetime import datetime
+
+        held = config_mod.background_gate(cfg, datetime.now(), None)  # noqa: DTZ005 - the hours are local
+        held = held or ("background_idle_minutes" if cfg.background_idle_minutes else None)
+    else:
+        held = pending.get("held")
     if held in ("background_hours", "memory"):
         return held
     if held == "background_idle_minutes":

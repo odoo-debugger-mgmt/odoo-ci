@@ -1212,3 +1212,23 @@ def test_hook_reads_the_pending_baselines_held(fake, tmp_path):
     assert time.monotonic() - started < 10
     out = json.loads(result.stdout)
     assert result.exit_code == 0 and out["decision"] == "warn" and "memory" in out["reason"]
+
+
+def test_with_an_older_daemon_the_hook_reads_the_gates_from_the_config(fake, tmp_path):
+    """A daemon from before two lanes sends no `held`: the hook checks the hours itself, as it used to."""
+    import datetime as dt
+
+    repo, refs = hook_repo(tmp_path)
+    fake.final = run_obj("failed", labels={"unlabelled": 1}, counts={"fail": 1})
+    fake.responses[("GET", "/runs/7")] = fake.final
+    fake.responses[("GET", "/baseline")] = {"pending": {"id": 9, "status": "queued", "args": {"background": True}}}
+    now = dt.datetime.now()
+    later = (now.hour * 60 + now.minute + 120) % 1440
+    fake.cfg = hook_cfg(tmp_path, hook="block", hook_timeout=30, background_hours=(later, (later + 60) % 1440))
+
+    started = time.monotonic()
+    result = runner.invoke(cli.app, ["hook", "run", "--repo", str(repo), "--json"], input=refs)
+
+    assert time.monotonic() - started < 10
+    out = json.loads(result.stdout)
+    assert result.exit_code == 0 and out["decision"] == "warn" and "background" in out["reason"]
