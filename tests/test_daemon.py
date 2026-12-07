@@ -644,7 +644,7 @@ def test_shutdown_when_idle_and_restart(api, monkeypatch):
     body = api.http.post("/shutdown", json={"when_idle": True, "restart": True}).json()
 
     assert body == {"ok": True, "when_idle": True, "restart": True, "running": None, "fetching": False,
-                    "pid": os.getpid()}
+                    "pid": os.getpid(), "running_runs": []}
     assert terminated.wait(5)
     assert api.http.app.state.restart is True
 
@@ -1170,3 +1170,78 @@ def test_replace_cancels_a_running_background_baseline_without_requeueing(tmp_pa
     assert not t.executor.replace(manual, manual)  # only a running background run is replaced
     t.executor.stop()
     assert sorted(r["id"] for r in t.store.list_runs() if r["mode"] == "baseline") == [bg, manual]
+
+
+def running_background_baseline(api):
+    api.runner.block = True
+    pid = api.store.upsert_project(api.repo, api.repo.name, "18.0")
+    bg = api.store.create_run(pid, "baseline", {"background": True})  # the scheduler's
+    api.executor.wake()
+    assert api.runner.started.wait(5)
+    return pid, bg
+
+
+def test_a_manual_baseline_keeps_a_running_background_one_by_default(api):
+    _, bg = running_background_baseline(api)
+    before = len(api.store.list_runs())
+
+    reply = create(api, mode="baseline").json()
+
+    assert reply == {"run_id": bg, "kept": bg}
+    assert len(api.store.list_runs()) == before and api.store.get_run(bg)["status"] == "running"
+    assert create(api, mode="baseline", on_running="keep").json() == {"run_id": bg, "kept": bg}
+    api.runner.block = False
+
+
+def test_a_manual_baseline_replaces_a_running_background_one_when_asked(api):
+    _, bg = running_background_baseline(api)
+    api.runner.block = False  # for the next run: the background one blocks until it is cancelled
+
+    reply = create(api, mode="baseline", on_running="replace").json()
+
+    assert reply["kept"] is None and reply["replaced"] == [bg] and reply["run_id"] != bg
+    run = wait_for(api, bg, {"cancelled"})
+    assert run["warnings"] == [f"replaced by run {reply['run_id']} (odoo-ci baseline run)"]
+    assert wait_for(api, reply["run_id"], {"failed"})["lane"] == "foreground"
+    assert sorted(r["id"] for r in api.store.list_runs() if r["mode"] == "baseline") == [bg, reply["run_id"]]
+
+
+def test_on_running_only_concerns_the_same_project(api, tmp_path):
+    _, bg = running_background_baseline(api)
+    other = make_repo(tmp_path / "psae-other", {"b/__manifest__.py": manifest()}, branch="18.0-y")
+    add_origin(other, tmp_path / "other.git", ["staging"])
+
+    reply = create(api, repo=str(other / "b"), mode="baseline", on_running="replace").json()
+
+    assert reply["kept"] is None and reply.get("replaced") in (None, []) and reply["run_id"] != bg
+    assert api.store.get_run(bg)["status"] == "running"
+    assert create(api, mode="full").json().get("kept") is None  # another mode never keeps anything
+    api.runner.block = False
+
+
+def test_health_reports_lanes_and_memory(api):
+    _, bg = running_background_baseline(api)
+    queued = create(api, mode="full").json()["run_id"]
+
+    health = api.http.get("/health").json()
+
+    assert health["lanes"]["background"]["running"] == bg
+    assert health["lanes"]["background"]["queued"] == 0 and "held" in health["lanes"]["background"]
+    assert health["lanes"]["foreground"]["queued"] + (health["lanes"]["foreground"]["running"] == queued) == 1
+    assert {"workers", "running", "queued", "last_active"} <= set(health["lanes"]["foreground"])
+    assert set(health["memory"]) == {"available_gb", "min_gb", "stop_gb"}
+    assert health["memory"]["min_gb"] == 6 and health["memory"]["stop_gb"] == 2
+    api.runner.block = False
+
+
+def test_shutdown_lists_every_running_run(api):
+    terminated = threading.Event()
+    api.http.app.state.stop = terminated.set
+    _, bg = running_background_baseline(api)
+
+    body = api.http.post("/shutdown", json={"when_idle": True}).json()
+
+    assert body["running"] == bg and body["running_runs"] == [bg]
+    assert not terminated.wait(0.5)  # waits for the background baseline
+    api.executor.cancel(bg)
+    assert terminated.wait(5)

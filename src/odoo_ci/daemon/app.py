@@ -7,6 +7,7 @@ import signal
 import threading
 import time
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -16,9 +17,10 @@ from .. import __version__
 from ..config import Config
 from ..errors import OdooCiError
 from ..gitutil import merge_base, repo_root
+from ..memory import available_gb
 from ..project import resolve_project
 from ..runner import MODES, ON_BASE_MODES, screenshots_for
-from ..store import Store
+from ..store import FOREGROUND, Store
 from .scheduler import find_reference
 
 DASHBOARD = Path(__file__).parent.parent / "dashboard.html"  # served at /: odoo-ci dashboard
@@ -32,6 +34,9 @@ class RunCreate(BaseModel):
     from_run: int | None = None
     committed: bool = False
     reuse: bool = True  # False: run even when an earlier run had the same inputs
+    # a baseline while the project's background baseline runs (two-lanes spec): "replace" cancels it,
+    # "keep" (and no value: an older CLI) queues nothing, the running one gives the labels
+    on_running: Literal["replace", "keep"] | None = None
 
 
 class Shutdown(BaseModel):
@@ -66,8 +71,12 @@ def create_app(cfg: Config, store: Store, executor, sources, jobs) -> FastAPI:
 
     @app.get("/health")
     def health():
+        lanes = executor.lanes_status()
+        lanes[FOREGROUND]["last_active"] = store.foreground_last_active(time.time())
         return {"ok": True, "version": __version__, "pid": os.getpid(), "started_at": started_at,
-                "ssh_agent": "SSH_AUTH_SOCK" in os.environ}
+                "ssh_agent": "SSH_AUTH_SOCK" in os.environ, "lanes": lanes,
+                "memory": {"available_gb": available_gb(), "min_gb": cfg.background_min_available_gb,
+                           "stop_gb": cfg.background_stop_available_gb}}
 
     @app.post("/runs")
     def create_run(body: RunCreate):
@@ -84,13 +93,21 @@ def create_app(cfg: Config, store: Store, executor, sources, jobs) -> FastAPI:
             raise HTTPException(400, "--committed does not apply to base-branch runs")
         project = resolve_project(Path(body.repo), cfg)
         project_id = store.upsert_project(project.root, project.name, project.version)
-        args = body.model_dump()
+        args = body.model_dump(exclude={"on_running"})
         args["repo"] = str(project.root)
+        running = store.running_background_baseline(project_id) if body.mode == "baseline" else None
+        if running is not None and body.on_running != "replace":
+            return {"run_id": running["id"], "kept": running["id"]}
         run_id = store.create_run(project_id, body.mode, args)
-        if body.mode == "baseline":
-            store.replace_background_baselines(project_id, run_id)
+        if body.mode != "baseline":
+            executor.wake()
+            return {"run_id": run_id}
+        store.replace_background_baselines(project_id, run_id)
+        reply = {"run_id": run_id, "kept": None}
+        if running is not None:
+            reply["replaced"] = [running["id"]] if executor.replace(running["id"], run_id) else []
         executor.wake()
-        return {"run_id": run_id}
+        return reply
 
     @app.get("/", response_class=HTMLResponse)
     def dashboard():
@@ -186,6 +203,6 @@ def create_app(cfg: Config, store: Store, executor, sources, jobs) -> FastAPI:
             threading.Timer(0.2, app.state.stop).start()
         fetching = (jobs.current() or {}).get("state") == "running"
         return {"ok": True, "when_idle": body.when_idle, "restart": body.restart, "running": running,
-                "fetching": fetching, "pid": os.getpid()}
+                "fetching": fetching, "pid": os.getpid(), "running_runs": executor.running_all()}
 
     return app
