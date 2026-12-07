@@ -9,7 +9,9 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import re
+import threading
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -463,7 +465,7 @@ def load_index(modules: dict[str, ModuleInfo], cache_dir: Path | None,
         index = index_module(info)
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")  # two lanes at once
             tmp.write_text(json.dumps(asdict(index)))
             tmp.replace(path)
         out[name] = index

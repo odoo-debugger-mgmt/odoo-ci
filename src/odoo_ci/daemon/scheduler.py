@@ -125,8 +125,13 @@ class Scheduler:
         self.sources = sources
         self.wake = wake
         self._baseline_lock = threading.Lock()  # the executor and the fetcher both ensure baselines
+        self._after_lock = threading.Lock()  # both lanes finish runs
 
     def after_run(self, run_id: int) -> None:
+        with self._after_lock:
+            self._after_run(run_id)
+
+    def _after_run(self, run_id: int) -> None:
         run = self.store.get_run(run_id)
         if run is None or run["status"] not in FINISHED:
             return

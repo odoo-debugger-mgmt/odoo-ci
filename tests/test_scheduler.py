@@ -706,3 +706,32 @@ def test_a_baseline_finishing_later_compares_runs_a_basecheck_already_labelled(e
     scheduler.after_run(baseline)
 
     assert [s["method"] for s in store.get_run(source)["slower"]] == ["test_a"]
+
+
+
+def test_after_run_is_serialised(tmp_path):
+    """Two lanes finish runs at the same time: labelling and queueing baselines must not interleave."""
+    import threading
+
+    class SlowStore:
+        def __init__(self):
+            self.inside, self.most = 0, 0
+            self.lock = threading.Lock()
+
+        def get_run(self, run_id):
+            with self.lock:
+                self.inside += 1
+                self.most = max(self.most, self.inside)
+            time.sleep(0.2)
+            with self.lock:
+                self.inside -= 1
+
+    store = SlowStore()
+    scheduler = Scheduler(make_config(tmp_path / "data"), store, sources=None)
+    threads = [threading.Thread(target=scheduler.after_run, args=(n,)) for n in (1, 2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+
+    assert store.most == 1

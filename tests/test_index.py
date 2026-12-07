@@ -409,3 +409,25 @@ def test_index_lists_its_views_with_their_models(tmp_path):
     info = make_module(tmp_path, {"views/v.xml": VIEWS_XML, "tests/__init__.py": ""})
     assert index_module(info).views == (("acme.view_thing_form", "acme.thing"),
                                         ("sale.view_order_form_acme", "sale.order"))
+
+
+
+def test_load_index_writes_through_a_unique_temp_name(tmp_path, monkeypatch):
+    """Two lanes may index the same module of a shared cache at once: each writes its own temp file."""
+    import os
+    import threading
+    from pathlib import Path
+
+    write_files(tmp_path / "acme", {"__manifest__.py": manifest(), "__init__.py": ""})
+    info = module_info(tmp_path / "acme")
+    temps = []
+    real = Path.replace
+
+    def spy(self, target):
+        temps.append(self.name)
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", spy)
+    load_index({"acme": info}, tmp_path / "cache", cacheable=lambda i: True)
+
+    assert temps == [f"acme.json.{os.getpid()}.{threading.get_ident()}.tmp"]
