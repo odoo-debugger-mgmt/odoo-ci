@@ -224,6 +224,14 @@ need it, but they take memory. To keep baselines to quiet times, use `background
 `background_idle_minutes` below; with baselines only at night you can raise `background_workers` up to
 `workers`. `scripts/measure_two_lanes.py` measures the slowdown on your machine (see its `--help`).
 
+How many workers: each one is an Odoo process with its own PostgreSQL connection and, for tours, its own
+Chrome, and a full run starts its at_install part beside them. The default (a quarter of the cores, at
+most 3: 3 on 12 cores, 2 on 8) leaves your machine usable while a full run goes. Fewer workers never
+change a result (each worker tests its own copy of the database) and make tours less likely to time out on
+a busy machine; they only make a run longer, about in proportion: a full suite measured at 32 min on 5
+workers takes about 45 min on 3, 65 min on 2. On a machine that does nothing else, raise `workers` (5 was
+the old default). `odoo-ci daemon restart --when-idle` picks up a change.
+
 Until it exists, a quick check reruns just your failures on the base branch.
 When the daily fetch moves the Odoo sources, the template and the baseline carry over when the
 update touches neither the framework (`odoo/`, outside `addons`) nor a module of your project's
@@ -249,6 +257,7 @@ When the project's background baseline is already running, you choose:
 The config keys, in `[general]`:
 
 ```toml
+workers = 3                         # foreground lane workers; 1 or more (default: a quarter of the cores, at most 3)
 background_workers = 2              # background lane workers; 1 or more, at most `workers`
 background_min_available_gb = 6     # start a background run or process only with this much MemAvailable
 background_stop_available_gb = 2    # below this for 30 s, cancel the running background run (< the start gate;

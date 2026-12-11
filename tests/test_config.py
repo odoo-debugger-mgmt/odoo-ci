@@ -258,7 +258,26 @@ def test_background_runs_any_time_by_default(tmp_path):
     assert background_gate(cfg, datetime(2026, 10, 23, 12, 0), datetime(2026, 10, 23, 12, 0).timestamp()) is None
 
 
-def test_background_keys_default_and_clamp(tmp_path):
+@pytest.mark.parametrize("cpus, workers", [(None, 1), (1, 1), (4, 1), (8, 2), (12, 3), (16, 3), (64, 3)])
+def test_default_workers_is_a_quarter_of_the_cores_at_most_3(tmp_path, monkeypatch, cpus, workers):
+    """The machine is the developer's workstation too: each worker is an Odoo process, its PostgreSQL
+    backend and a Chrome for tours, and a full run adds the at_install part beside them."""
+    monkeypatch.setattr("os.cpu_count", lambda: cpus)
+    path = tmp_path / "config.toml"
+    path.write_text(MINIMAL)
+    assert load_config(path).workers == workers
+
+
+@pytest.mark.parametrize("line", ["workers = 0", "workers = -2", "workers = true", 'workers = "3"', "workers = 2.5"])
+def test_workers_is_validated(tmp_path, line):
+    path = tmp_path / "config.toml"
+    path.write_text(f"[general]\n{line}\n" + MINIMAL)
+    with pytest.raises(ConfigError, match="workers must be a whole number of 1 or more"):
+        load_config(path)
+
+
+def test_background_keys_default_and_clamp(tmp_path, monkeypatch):
+    monkeypatch.setattr("os.cpu_count", lambda: 12)  # default workers 3: background_workers is not clamped
     path = tmp_path / "config.toml"
     path.write_text(MINIMAL)
     cfg = load_config(path)
@@ -319,9 +338,12 @@ def test_background_gate_says_which_gate(tmp_path):
     assert background_gate(cfg, night, None) is None
 
 
-def test_config_init_header_names_background_workers():
+def test_config_init_header_names_this_machines_default_workers(monkeypatch):
+    monkeypatch.setattr("os.cpu_count", lambda: 8)
     lines = config_text({}, "test").splitlines()
-    assert lines[lines.index("# workers = 5") + 1] == "# background_workers = 2"
+    workers = next(i for i, line in enumerate(lines) if line.startswith("# workers = "))
+    assert lines[workers].startswith("# workers = 2 ")  # this machine's default, then what it means
+    assert lines[workers + 1].startswith("# background_workers = 2")
 
 
 @pytest.mark.parametrize("value", ["20-7", "25:00-07:00", "20:00", 20, "08:00-08:00"])

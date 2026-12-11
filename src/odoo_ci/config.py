@@ -100,7 +100,10 @@ class Config:
 
 
 def _default_workers() -> int:
-    return max(1, min((os.cpu_count() or 2) // 2, 5))
+    """A quarter of the cores, at most 3: the machine is the developer's workstation, not a runbot host.
+    Each worker is an Odoo process, its PostgreSQL backend and a Chrome for tours, and a full run adds
+    the at_install part beside them (5 workers kept a 12-core laptop at load 13; 2026-12-11)."""
+    return max(1, min((os.cpu_count() or 4) // 4, 3))
 
 
 def load_config(path: Path = CONFIG_PATH) -> Config:
@@ -144,7 +147,7 @@ def _config_from(raw: dict, path: Path) -> Config:
     data_dir = Path(general.get("data_dir", "~/.local/share/odoo-ci")).expanduser()
     add_filesystem_roots([data_dir, Path.home(), *(v.venv for v in versions.values()),
                           *(src.path for v in versions.values() for src in v.sources.values())])
-    workers = int(general.get("workers", _default_workers()))
+    workers = _count(general.get("workers", _default_workers()), "workers", path)
     min_gb = _gigabytes(general.get("background_min_available_gb", 6), "background_min_available_gb", path)
     if "background_stop_available_gb" in general:
         stop_gb = _gigabytes(general["background_stop_available_gb"], "background_stop_available_gb", path)
@@ -243,7 +246,9 @@ def _minutes(value, name: str, where) -> int:
 
 def _count(value, name: str, where) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ConfigError(f"{where}: {name} must be a whole number of 1 or more, not {value!r}")
+        raise ConfigError(f"{where}: {name} must be a whole number of 1 or more, not {value!r}",
+                          hint=f"write it without quotes, e.g. `{name} = 2` under [general], or remove it "
+                               "for the default")
     return value
 
 
@@ -281,7 +286,12 @@ def _hook_mode(value, where) -> str:
     return value
 
 
-CONFIG_HEADER = ("[general]", "# workers = 5", "# background_workers = 2", "", "[postgres]", '# host = "localhost"', "")
+def config_header() -> tuple[str, ...]:
+    """The commented `[general]` and `[postgres]` keys `config init` writes, with this machine's default workers."""
+    return ("[general]",
+            f"# workers = {_default_workers()}  # test processes of your runs; default: a quarter of the cores, at most 3",
+            "# background_workers = 2  # of background baselines; at most `workers`",
+            "", "[postgres]", '# host = "localhost"', "")
 
 
 def odools_versions(odools_path: Path) -> dict[str, dict]:
@@ -317,7 +327,7 @@ def versions_text(versions: dict[str, dict]) -> str:
 
 
 def config_text(versions: dict[str, dict], origin: str) -> str:
-    header = [f"# Written by `odoo-ci config init` from {origin}. Edit freely.", *CONFIG_HEADER]
+    header = [f"# Written by `odoo-ci config init` from {origin}. Edit freely.", *config_header()]
     return "\n".join(header) + "\n" + versions_text(versions)
 
 

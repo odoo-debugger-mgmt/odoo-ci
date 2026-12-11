@@ -128,7 +128,9 @@ The daemon auto-starts on the first CLI call (pidfile + port file), like cc's da
    --test-tags -post_install`, like runbot's at_install build, in parallel with the
    workers. LRU GC of `odooci_*`
    DBs/filestores/worktrees with a disk cap.
-7. **Worker pool** — N workers (default `min(cores/2, 5)`; Chrome for tours costs
+7. **Worker pool** — N workers (default `min(cores/2, 5)`; since 2026-12-11 `min(cores/4, 3)`, at
+   least 1: the machine is a workstation, and 5 workers plus the at_install part kept a 12-core laptop
+   at load 13; Chrome for tours costs
    ~300–500 MB each), each with its own DB clone and unique `--http-port` (the clone's
    `web.base.url` is moved from the template's `http://localhost:8069` to that port: runbot
    installs and tests on one port, 8069 in its container). Shards by

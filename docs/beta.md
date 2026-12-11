@@ -88,6 +88,9 @@ uv tool uninstall odoo-ci
 ```
 
 ## Known issues in this beta
+- Your runs use a quarter of your cores as workers, at most 3. A full run takes longer than with more
+  workers but leaves the machine usable; to change it, set `workers = N` in `[general]` of
+  `~/.config/odoo-ci/config.toml`, then `odoo-ci daemon restart --when-idle`.
 - The default of 2 background workers has not been measured on many machines yet. If your own runs
   feel slow while a baseline runs, set `background_workers = 1` in `[general]`.
 - `odoo-ci status N` shows a background baseline that waits (for its hours, idle time or memory) as
