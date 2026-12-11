@@ -1,4 +1,4 @@
-# odoo-ci beta (0.2.0b1)
+# odoo-ci beta (0.2.0b2)
 
 A local runbot for Odoo PS client repos. It runs the tests psxrunbot runs, on your machine, from a
 cached database, in parallel workers, and tells you which failures are yours and which already fail
@@ -24,19 +24,19 @@ odoo-ci never modifies your checkouts. It reads them, runs `git fetch`, and expo
 From the repository (needs read access to it):
 
 ```bash
-uv tool install --managed-python --python 3.12 git+ssh://git@github.com/odoo-debugger-mgmt/odoo-ci@v0.2.0b1
+uv tool install --managed-python --python 3.12 git+ssh://git@github.com/odoo-debugger-mgmt/odoo-ci@v0.2.0b2
 ```
 
-Or from a bundle folder (`odoo-ci-0.2.0b1-<commit>`), which pins every dependency:
+Or from a bundle folder (`odoo-ci-0.2.0b2-<commit>`), which pins every dependency:
 
 ```bash
-uv tool install --managed-python --python 3.12 ./odoo_ci-0.2.0b1-py3-none-any.whl -c constraints.txt
+uv tool install --managed-python --python 3.12 ./odoo_ci-0.2.0b2-py3-none-any.whl -c constraints.txt
 ```
 
 Then, once:
 
 ```bash
-odoo-ci --version       # odoo-ci 0.2.0b1
+odoo-ci --version       # odoo-ci 0.2.0b2
 odoo-ci config init     # writes ~/.config/odoo-ci/config.toml from the checkouts it finds
 odoo-ci doctor          # checks the setup; every problem comes with the command that fixes it
 odoo-ci sources fetch   # fetches odoo, enterprise and design-themes for each configured version

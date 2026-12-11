@@ -1,6 +1,6 @@
 [project]
 name = "odoo-ci"
-version = "0.2.0b1"
+version = "0.2.0b2"
 description = "Local, change-aware runbot for Odoo PS client repos"
 requires-python = ">=3.12"
 dependencies = [

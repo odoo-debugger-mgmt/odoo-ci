@@ -21,4 +21,4 @@ def test_the_package_and_the_code_name_the_same_version():
 
 
 def test_the_beta_build_is_versioned():
-    assert __version__ == "0.2.0b1"
+    assert __version__ == "0.2.0b2"
